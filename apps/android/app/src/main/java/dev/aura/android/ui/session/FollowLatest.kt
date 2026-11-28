@@ -1,6 +1,5 @@
 package dev.aura.android.ui.session
 
-import androidx.compose.foundation.lazy.LazyListLayoutInfo
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -13,7 +12,11 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
+import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
 
@@ -25,23 +28,63 @@ private const val END_INDEX = 1_000_000
 private const val END_OFFSET = 1_000_000
 
 /**
- * Keeps a transcript (top to bottom, the latest last) at its end while the
- * user is there, and counts what came while they read further up.
+ * Whether a transcript follows its end, decided by the user's scrolling alone.
  *
- * A top-down list keeps what is on screen where it is when items below it
- * grow, so reading further up while a reply streams in, nothing moves. At the
- * end, it follows the list's own layout: whenever a reply or a new entry
- * leaves the bottom out of view, the end is asked for again, applied in the
- * next layout without animation, so the bottom stays anchored. It never moves
- * the list while the user scrolls, and stops following when they leave the end.
+ * It follows from the start. Any scroll of the user's towards older entries,
+ * a drag or a fling, stops it at once; it follows again only when a scroll of
+ * the user's ends with the list strictly at its end, or when they jump there.
+ * A scroll towards newer entries alone never stops it.
+ * What the list does by itself (growing as a reply streams, rows changing
+ * height, a reload) never changes it: a layout that happens to be at or near
+ * the end at some moment is no reason to pull the user back down.
  */
 @Stable
-class FollowLatest internal constructor(private val list: LazyListState, private val scope: CoroutineScope) {
-    /** The end of the transcript is in view. */
-    val atLatest: Boolean by derivedStateOf { atEnd(list.layoutInfo) }
+class FollowRule {
+    /** Whether the end is followed. */
+    var pinned by mutableStateOf(true)
+        private set
 
-    /** Whether the end is followed: the user was at it when they last stopped scrolling. */
-    internal var pinned by mutableStateOf(true)
+    private var userScrolled = false
+
+    /** The user scrolled, by drag or fling; [towardOlder] when up through the transcript. */
+    fun userScrolled(towardOlder: Boolean) {
+        userScrolled = true
+        if (towardOlder) pinned = false
+    }
+
+    /** A scroll ended; [atEnd] when the last entry is wholly in view. Only the user's scrolls count. */
+    fun settled(atEnd: Boolean) {
+        if (!userScrolled) return
+        userScrolled = false
+        if (atEnd) pinned = true
+    }
+
+    /** The user asked for the latest. */
+    fun jumped() {
+        userScrolled = false
+        pinned = true
+    }
+
+    /** Whether to move the list to its end now: followed, not mid-scroll, and the end out of view. */
+    fun shouldFollow(scrolling: Boolean, behind: Boolean): Boolean = pinned && !scrolling && behind
+}
+
+/**
+ * Keeps a transcript (top to bottom, the latest last) at its end while the
+ * user follows it ([FollowRule]), and counts what came while they read further up.
+ *
+ * A top-down list keeps what is on screen where it is when items below it
+ * grow, so reading further up while a reply streams in, nothing moves. While
+ * following, whenever a reply or a new entry leaves the bottom out of view,
+ * the end is asked for again, applied in the next layout without animation.
+ * [connection] must be on the list, to see the user's scrolls.
+ */
+@Stable
+class FollowLatest internal constructor(val list: LazyListState, private val scope: CoroutineScope) {
+    internal val rule = FollowRule()
+
+    /** Whether to offer the way back to the latest: not following, and the end out of view. */
+    val behind: Boolean by derivedStateOf { !rule.pinned && list.canScrollForward }
 
     private var seen by mutableIntStateOf(-1)
     private var count by mutableIntStateOf(0)
@@ -49,9 +92,18 @@ class FollowLatest internal constructor(private val list: LazyListState, private
     /** Entries that came since the user scrolled away from the latest. */
     val unread: Int get() = if (seen < 0) 0 else (count - seen).coerceAtLeast(0)
 
+    /** Sees the user's scrolls: the list passes its drags and flings through it before scrolling. */
+    val connection = object : NestedScrollConnection {
+        override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
+            // Top to bottom: content moving down (y > 0) brings older entries into view.
+            if (available.y != 0f) rule.userScrolled(towardOlder = available.y > 0f)
+            return Offset.Zero
+        }
+    }
+
     /** Back to the latest, and following it again. */
     fun jump() {
-        pinned = true
+        rule.jumped()
         seen = count
         scope.launch { list.scrollToItem(lastIndex(), END_OFFSET) }
     }
@@ -62,41 +114,35 @@ class FollowLatest internal constructor(private val list: LazyListState, private
     @Composable
     fun Track(count: Int) {
         this.count = count
-        LaunchedEffect(count) { if (pinned) seen = count }
+        LaunchedEffect(count) { if (rule.pinned) seen = count }
     }
 
-    internal suspend fun follow() {
-        // Strictly at the end, not just near it: the last line is never left under the composer.
-        snapshotFlow { pinned && !list.isScrollInProgress && list.canScrollForward }
-            .distinctUntilChanged()
-            .collect { behind -> if (behind) list.requestScrollToItem(lastIndex(), END_OFFSET) }
-    }
-
-    internal fun settled() {
-        pinned = atLatest
-        if (pinned) seen = count
-    }
-
-    internal companion object {
-        /** Within this much of the bottom counts as at the latest. */
-        const val NEAR_PX = 48
-
-        /** Whether [info] shows the end of the list (or the list is empty). */
-        fun atEnd(info: LazyListLayoutInfo): Boolean {
-            val last = info.visibleItemsInfo.lastOrNull() ?: return true
-            return last.index == info.totalItemsCount - 1 && last.offset + last.size <= info.viewportEndOffset + NEAR_PX
+    internal suspend fun run() = coroutineScope {
+        launch {
+            snapshotFlow { list.isScrollInProgress }.collect { scrolling ->
+                if (!scrolling) {
+                    rule.settled(atEnd = !list.canScrollForward)
+                    if (rule.pinned) seen = count
+                }
+            }
         }
+        // Strictly at the end, not just near it: the last line is never left under the composer.
+        snapshotFlow { rule.shouldFollow(list.isScrollInProgress, list.canScrollForward) }
+            .distinctUntilChanged()
+            .collect { follow -> if (follow) list.requestScrollToItem(lastIndex(), END_OFFSET) }
     }
 }
 
+/**
+ * The [FollowLatest] of the transcript shown under [key] (a session, or a
+ * worker's tab): each opens at its latest once, and keeps where the user left
+ * it when they come back to it, through reloads and tab switches.
+ */
 @Composable
-fun rememberFollowLatest(list: LazyListState): FollowLatest {
+fun rememberFollowLatest(key: String): FollowLatest {
     val scope = rememberCoroutineScope()
-    val follow = remember(list) { FollowLatest(list, scope) }
-    LaunchedEffect(follow) {
-        // Whether to follow is the user's: decided each time their scrolling ends.
-        launch { snapshotFlow { list.isScrollInProgress }.collect { scrolling -> if (!scrolling) follow.settled() } }
-        follow.follow()
-    }
+    val all = remember { HashMap<String, FollowLatest>() }
+    val follow = all.getOrPut(key) { FollowLatest(latestListState(), scope) }
+    LaunchedEffect(follow) { follow.run() }
     return follow
 }

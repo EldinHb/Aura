@@ -167,8 +167,8 @@ fun SessionScreen(
     var moving by remember { mutableStateOf(false) }
     var newWorkspace by remember { mutableStateOf(false) }
     val workspaces by vm.workspaces.collectAsStateWithLifecycle()
-    val list = remember(shownId) { latestListState() }
-    val follow = rememberFollowLatest(list)
+    val follow = rememberFollowLatest(shownId)
+    val list = follow.list
 
     Scaffold(
         modifier = Modifier.nestedScroll(scrollBehavior.nestedScrollConnection),
@@ -240,7 +240,7 @@ fun SessionScreen(
             }
         },
         floatingActionButton = {
-            AnimatedVisibility(visible = !showTeam && transcript != null && !follow.atLatest, enter = scaleIn() + fadeIn(), exit = scaleOut() + fadeOut()) {
+            AnimatedVisibility(visible = !showTeam && transcript != null && follow.behind, enter = scaleIn() + fadeIn(), exit = scaleOut() + fadeOut()) {
                 JumpToLatest(follow.unread, onClick = follow::jump)
             }
         },
@@ -276,7 +276,7 @@ fun SessionScreen(
                 // Top to bottom, the latest last; the list state opens at the end (see FollowLatest).
                 LazyColumn(
                     state = list,
-                    modifier = Modifier.fillMaxSize(),
+                    modifier = Modifier.fillMaxSize().nestedScroll(follow.connection),
                     contentPadding = PaddingValues(top = padding.calculateTopPadding() + Spacing.s, bottom = padding.calculateBottomPadding() + Spacing.m),
                     verticalArrangement = Arrangement.spacedBy(Spacing.m),
                 ) {
