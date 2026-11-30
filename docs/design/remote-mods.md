@@ -1,6 +1,7 @@
 # Remote mods — design
 
-Status: design, not implemented. Builds on [remote.md](remote.md) (protocol,
+Status: implemented on `feat/remote-mods` (backend: aura-mods, aura-rpc,
+aurad, aura-cli, aura-remote-client, mods/teams; desktop: apps/desktop). Builds on [remote.md](remote.md) (protocol,
 threat model, desktop client) and [../mods/SPEC.md](../mods/SPEC.md).
 
 ## 1. What it is
@@ -164,8 +165,8 @@ Everything else on the bus (`mods.changed`, `approval.request`,
   A new trait, injected through `RpcServer::start_full`:
   ```rust
   pub trait RemoteModGate: Send + Sync {
-      /// The grant generation when `name` may be called now; None: refused.
-      fn admit(&self, mod_id: &str, name: &str) -> Result<u64, RemoteRefusal>;
+      /// The grant generation when `name` may be called now; Err: the refusal's `data.code`.
+      fn admit(&self, mod_id: &str, name: &str) -> Result<u64, &'static str>;
       /// Still allowed, with the same generation, when the answer is ready.
       fn still_admits(&self, mod_id: &str, name: &str, generation: u64) -> bool;
       fn forwards(&self, notification: &Value) -> bool;
@@ -357,7 +358,7 @@ one of them).
 ## 10. Docs to update
 
 - `docs/design/remote.md`: §2 (paired devices may use opted-in, allowed mods),
-  §5 (`data.reason`), §8 (new table rows, `mod.<id>.<name>`), notifications
+  §5 (`data.code`), §8 (new table rows, `mod.<id>.<name>`), notifications
   list, §9 (`mods.*` except the three), §11 ("Always this computer: mods" →
   except remote mods of the shown computer).
 - `docs/mods/SPEC.md` (manifest `remote`, `Caller`, `ctx.computer`),

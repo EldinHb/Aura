@@ -773,6 +773,14 @@ in the system keychain. The window shows one computer at a time; the inbox and t
 badge count every connected computer, and what a remote does not allow is hidden or
 says so.
 
+**Mods on another computer.** While the window shows a paired computer, it can use
+that computer's mods: for example Teams, signed in on a managed Mac, read and answered
+from a personal PC. A mod is offered only if it says so in its `mod.json` and you turn
+on **Allow paired computers to use this mod** in Settings › Mods on the computer it
+runs on; its sign-in and data stay there. The window asks before it runs the other
+computer's mod code (unless it is the same as the copy shipped here). See
+[`docs/design/remote-mods.md`](docs/design/remote-mods.md).
+
 The protocol, the threat model and the exact methods remote clients may call are in
 [`docs/design/remote.md`](docs/design/remote.md).
 

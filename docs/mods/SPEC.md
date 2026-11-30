@@ -187,7 +187,7 @@ export default function activate(aura: DaemonApi): void | (() => void | Promise<
 
 | API | Permission | Notes |
 | --- | --- | --- |
-| `aura.rpc.handle(name, fn)` | none | Exposes `mod.<id>.<name>` to the UI half, the CLI and other mods (if allowed). `fn(params, caller)` returns JSON |
+| `aura.rpc.handle(name, fn)` | none | Exposes `mod.<id>.<name>` to the UI half, the CLI and other mods (if allowed), and to paired computers for the names in `remote.rpc`. `fn(params, caller)` returns JSON; `caller` is `{kind: "user"}`, `{kind: "session", sessionId}`, `{kind: "mod", id, via?}` or `{kind: "remote", deviceId, deviceName}` |
 | `aura.emit(name, payload)` | none | Broadcasts notification `mod.<id>.<name>` to UI clients |
 | `aura.storage.kv` `get/set/delete/list` | none | Small values; backed by core `settings` under `mod:<id>:` |
 | `aura.storage.collection(name)` `get/put/delete/all` | none | JSON documents; backed by `feature_records` namespace `mod:<id>:<name>` |
@@ -411,6 +411,14 @@ What the first draft did not foresee and the build added:
   preview replaces. The same view and props (or `props.key`) always shows the tab
   it already has.
 - Lagging notification clients get `notifications.lagged` and refresh.
+- **Remote mods** ([../design/remote-mods.md](../design/remote-mods.md)): a
+  manifest `remote` section (`rpc`, `events`, `settings`, `inbox`, `notify`)
+  offers a mod to paired computers once the user allows it in Settings › Mods
+  (`mods.remote_set`, window only to turn on). New `Caller` kinds `remote` and
+  `mod` with `via` (a remote call's origin, kept across `aura.mods.call`, where
+  the target's own offer applies). In the UI API, `ctx.computer` (`{id, name,
+  remote, fallback}`) and `ctx.onComputerChange`: one instance of a UI half per
+  computer, the shown computer's in global slots.
 - The data migration is store migration v5 (`crates/aura-store/src/lib.rs`);
   pre-review workspaces now live in `<data dir>/mod-data/pull-requests/`, and
   the old `<data dir>/review-workspaces/` folder can be deleted.

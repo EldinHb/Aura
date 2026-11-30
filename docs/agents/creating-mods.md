@@ -116,6 +116,7 @@ packages. Put helpers in the same file.
 | `dependsOn` | no | Other mods this one needs, with a semver range. They start first; if one is missing this mod fails with a clear error |
 | `permissions` | no | What the daemon half may do; see below. Leave out what you do not need |
 | `settings` | no | Settings the user edits in Settings › Mods. `type`: `string`, `number`, `boolean`, `select` (with `options`) or `string[]`. Optional `description`, `default` |
+| `remote` | no | What paired computers may use of this mod; see [Remote use](#remote-use). Absent: nothing |
 
 Paths must stay inside the mod's folder. A manifest error (bad JSON, missing
 file, wrong id) shows in `aura mods list` with the reason.
@@ -138,6 +139,49 @@ Every permission is enforced by Aura in Rust; a call without it rejects with
 
 Without any permission a mod still has: RPC, `emit`, storage, settings, its
 own files (`aura.fs`), the inbox, notifications and timers.
+
+### Remote use
+
+Another computer that the user paired with this one (Aura's remote access) can
+show this computer and use its mods, but only a mod that offers itself, and only
+after the user turns on "Allow paired computers to use this mod" in Settings ›
+Mods **on this computer** (off by default, bundled mods too). The daemon half
+keeps running here, with its sign-ins and data; the other computer loads the UI
+half from here (after its user approves that code) and calls the names you list.
+
+```json
+"remote": {
+  "rpc": ["status", "list", "send"],
+  "events": ["changed"],
+  "settings": ["pollSeconds"],
+  "inbox": true,
+  "notify": true
+}
+```
+
+- `rpc`, `events`: exactly the `aura.rpc.handle` and `aura.emit` names paired
+  computers may use (letters, digits, `_`; no wildcards). Anything else is
+  refused (`not_allowed`) or not sent.
+- `settings`: setting keys whose values they may read (never change).
+- `inbox`, `notify`: your `aura.inbox` items and `aura.notify` notifications go
+  to them too.
+- **Leave out** what signs in or out, changes this computer's set-up, or only
+  makes sense on this computer (opening a browser here, local files).
+- A call from a paired computer has `caller.kind === "remote"` with `deviceId`
+  and `deviceName`; a call another mod makes while handling one has
+  `caller.via` (set by Aura). `remoteOrigin(caller)` from `@aura/mod-sdk/daemon`
+  gives the device either way: refuse there what must stay on this computer,
+  even if it is listed by mistake. A mod you call while handling a remote call
+  must offer that name to paired computers itself.
+- In the UI half, `ctx.computer.remote` is true when it runs for a paired
+  computer (say where to sign in instead of offering a button), and
+  `ctx.computer.fallback` when this computer's copy is shown while the window
+  shows a paired computer that does not offer the mod: ask before acting as
+  the user.
+- A new version that lists more names gets them only after the user allows
+  them again; fewer names apply at once.
+
+Design and protocol: [docs/design/remote-mods.md](../design/remote-mods.md).
 
 ## Approval
 

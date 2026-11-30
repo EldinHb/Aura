@@ -93,6 +93,8 @@ names the variable that is missing or wrong, and agents get no Teams tools.
   target is the chat id) and the commands (Open chat…, Sign in, Sign out, Refresh, Open latest
   unread, Mark all as read, Mark as unread, Open in Teams). `when` context keys: `mod.teams.signedIn`,
   `mod.teams.hasUnread`, `mod.teams.chatOpen`.
+- `src/ui/computer.ts`: `ctx.computer` as a hook: Teams on a paired computer (`remote`), or this
+  computer's shown under one (`fallback`).
 - `src/ui/store.ts`: one zustand store of the status, the chat list and a sign-in in progress,
   kept in step with the `status`, `auth` and `chats` events; `markRead` is optimistic.
 - `src/ui/TeamsSection.tsx`: the sidebar section: the states `unconfigured` (the error, naming
@@ -233,8 +235,9 @@ names the variable that is missing or wrong, and agents get no Teams tools.
 ## Contract
 
 Types are in `src/shared/types.ts` (import them in the UI half). Errors reject the RPC with a
-message for people and a `code`: `unconfigured`, `signed_out`, `invalid`, `sign_in_failed`, or
-Graph's own (the message says what Graph answered).
+message for people and a `code`: `unconfigured`, `signed_out`, `invalid`, `sign_in_failed`,
+`local_only` (a sign-in RPC from a paired computer), or Graph's own (the message says what Graph
+answered).
 
 | RPC (`ctx.rpc`) | Params | Answer |
 | --- | --- | --- |
@@ -250,7 +253,7 @@ Graph's own (the message says what Graph answered).
 | `markUnread` | `{chatId}` | `true`: the chat's last message is unread again (Graph `markChatUnreadForUser` without a read time); not announced |
 | `viewing` | `{viewerId, chatId \| null, focused}` | `true`. One viewer's report (a window or view; `viewerId` random, stable while it lives). New messages in a chat get no desktop notification while ANY live viewer shows it focused (events, unread state and inbox as usual); every viewed chat (at most `MAX_WATCHED_CHATS` = 5) is watched for edits. Send it when the chat or the focus changes and again at least every `pollSeconds`; a viewer's report older than two poll intervals is ignored; `chatId: null` when it shows none or closes. Without `viewerId`: one shared viewer (older UIs) |
 | `refresh` | | `ChatsSnapshot`, read now |
-| `agentSends` | `{chatId}` | `AgentSend[]` `{messageId, chatId, sessionId, text, at, approval?}` (`approval`: `"user"` approved in Aura, `"setting"` sent under "allow"; missing on older records) |
+| `agentSends` | `{chatId}` | `AgentSend[]` `{messageId, chatId, sessionId, text, at, approval?, approvedBy?}` (`approval`: `"user"` approved in Aura here, `"remote"` approved in Aura on a paired computer (`approvedBy: {deviceId, deviceName}`), `"setting"` sent under "allow"; missing on older records) |
 | `pendingSends` | | `SendRequest[]` `{id, chatId, chatTitle, text, sessionId, at, expiresAt}`, oldest first: agents' messages waiting for the user. Survives a UI reload, not a daemon restart |
 | `approveSend` | `{id}` | `TeamsMessage`: sends the request's stored text to its stored chat (other params are ignored); rejects with `invalid` when the request is no longer open, or with the send's error (the request then ends `failed`) |
 | `rejectSend` | `{id}` | `true`; the agent is told the user declined |
@@ -276,6 +279,18 @@ countdown, else null.
 `ChatSummary`: `{id, title, kind: oneOnOne|group|meeting, members[{userId, displayName, me}],
 lastMessage{id, from, fromId, text, at, system} | null, unread, unreadCount (null: unknown), webUrl}`.
 The title is the topic, else the other member (1:1), else the other members' names.
+
+**Paired computers** (Aura's remote access, [docs/design/remote-mods.md](../../docs/design/remote-mods.md)):
+once the user turns on "Allow paired computers to use this mod" in Settings › Mods on the computer
+Teams runs on, a desktop that shows that computer may call every RPC above except `signIn`,
+`completeSignIn`, `cancelSignIn` and `signOut`, and gets every event, the setting `pollSeconds`,
+the inbox items and the notifications (`remote` in `mod.json`). The daemon half also refuses the
+four sign-in RPCs to a paired computer and to calls another mod makes for one (`code:
+"local_only"`). The sign-in and its tokens never leave the computer Teams runs on; the paired
+computer's window shows where to sign in. An agent's message approved there is recorded as
+`approval: "remote"` with the computer's id and name. This computer's Teams shown while the window
+shows a paired computer without Teams (`ctx.computer.fallback`) sends and answers approvals only
+after the user chose "Send from This PC's Teams" in that view.
 
 Agent tools (see below) are registered only while the mod is configured (both variables
 present and GUIDs, on macOS or Windows): `unconfigured` offers agents no Teams tools at all; configured but
@@ -346,6 +361,12 @@ Aura. That boundary does not hold against anything that runs as the user on this
 - **The RPCs.** `send`, `messages`, `markRead` and the rest are open to the desktop app and to
   the `aura` CLI alike (`aura mods call teams send '{…}'`): the RPC caller type says "user" for
   both and cannot tell them apart. An agent with shell access can call them and skip the approval.
+- **Paired computers**, when the user allowed it: they read chats, send as the user and approve
+  agents' messages, with the caller type `remote` (so the sign-in RPCs are refused to them). That
+  is no more than such a computer could already reach through this computer's agents, but now
+  direct; approvals made there are recorded with the computer's id. Tokens never go to them (no
+  allowed RPC or event carries one). Revoking the computer, or switching the mod's remote use
+  off, ends its calls and events at once; an answer that finishes later is dropped.
 - **What it does protect against:** an agent that only has its tools (no shell), a page in the
   browser (the redirect listener checks `state`, answers one sign-in only, and listens on loopback
   only), tokens leaking into logs, storage, events, the UI or process listings, and work left

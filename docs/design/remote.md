@@ -53,7 +53,10 @@ starts) or without a terminal on stdin.
 - **A paired device is the user** for what the allowlist permits: it can read
   every session and send agents messages, and agents can run commands. It can
   not change settings, read the file system directly, manage mods, delete
-  sessions, update Aura or manage remote access itself.
+  sessions, update Aura or manage remote access itself. It may use a mod only
+  when the mod offers itself (`remote` in its mod.json) **and** the user
+  allowed it in Settings › Mods on this computer, and only the names the mod
+  lists ([remote-mods.md](remote-mods.md)).
 - **An agent on the desktop opening remote access**: a session's tools
   (session tokens) may only turn remote access off and revoke devices;
   enabling, moving (bind/port) and pairing are refused with -32003. The CLI
@@ -119,7 +122,7 @@ error and closes the connection.
 | -32601  | unknown method | stays |
 | -32602  | bad params (message says what) | stays |
 | -32000  | internal / the operation failed (message says why) | stays |
-| -32003  | forbidden: method not allowed for remote clients, or a parameter not allowed (e.g. `session.create` outside a known project) | stays |
+| -32003  | forbidden: method not allowed for remote clients, or a parameter not allowed (e.g. `session.create` outside a known project). Mod calls say why in `data.code`: `not_offered`, `not_allowed`, `revoked`, `too_large` | stays |
 | -32010  | not authenticated yet: call `remote.pair` or `remote.auth` first | **closed** |
 | -32011  | auth failed: unknown or revoked device, or wrong token | **closed** |
 | -32012  | pair code invalid, expired or already used | **closed** |
@@ -225,6 +228,21 @@ snake_case field names unless noted.
 | `template.create` | `TemplateInput` | `SessionTemplate` — a preset of `session.create`'s options; `name` 1–60 characters, unique ignoring case. A session started from it is still a remote `session.create`, with every check below (a template's folder outside the known projects is refused then) |
 | `template.update` | `{id, ...TemplateInput}` | `SessionTemplate` |
 | `template.delete` | `{id}` | `true` |
+| `mods.remote_list` | `{}` | `RemoteModInfo[]`: the mods offered to paired devices, with what each offers |
+| `mods.remote_ui` | `{id}` | `{id, version, rev, js, css, uiSha256}`: an offered mod's UI half |
+| `mods.remote_inbox` | `{}` | `{modId, items}[]` of offered mods that share their inbox |
+| `mod.<id>.<name>` | the mod's | the mod's: only names the mod offers and the user allowed |
+
+### Mods for paired devices
+`REMOTE_MOD_METHODS` and `REMOTE_MOD_PREFIX` in `crates/aura-rpc/src/remote.rs`;
+the mod host decides per call (`RemoteModGate`). Params at most 1 MB
+(-32602 `too_large`), answers at most 8 MB (-32000 `too_large`); at most 8 mod
+calls running per connection and 32 for all, 120 per 10 s per connection, one
+`mods.remote_ui` at a time: more get -32000 `busy` with `retryAfterSecs`. An
+answer that is ready after the device was revoked, the user switched the mod
+off (even off and on again) or the name left its list is replaced by -32003
+`revoked`. Shapes, the user's switch and the client side:
+[remote-mods.md](remote-mods.md).
 
 ### Git, read-only, for remote clients
 The session's changes, read in its own folder only: the device names a
@@ -304,6 +322,10 @@ After authentication the connection receives, unasked:
   `turn.usage` is what that turn spent; `usage.session` has it with costs.
 - `lagged` — `{count}`: the client fell behind and events were dropped;
   re-fetch `session.list` and the open session's `session.history`.
+- Of offered mods only: `mod.<id>.<event>` for the events the mod offers,
+  `mods.notify` and `mods.inbox.changed` when it shares them,
+  `mods.settings.changed` for the settings it offers, `mods.remote_changed`
+  (re-read `mods.remote_list`) and `notifications.lagged`.
 
 A typical client: `remote.auth` → `session.list` + `session.pending` →
 keep the list fresh from `session_*` events (terminal-mode sessions are listed and can be stopped,
@@ -315,7 +337,7 @@ but not typed into); for an open session,
 ## 9. Not allowed remotely (examples)
 
 `daemon.shutdown`, `daemon.window_hello`, `usage.daily`, `usage.set_daily`, `settings.*`, `fs.*`, `pty.*`,
-`mods.*`, `git.*`, `session.delete`, `session.delete_many`, `workspace.delete`, `workspace.touch`, `session.set`,
+`mods.*` (but the three above), `git.*`, `session.delete`, `session.delete_many`, `workspace.delete`, `workspace.touch`, `session.set`,
 `session.set_system_prompt`, `prompts.*`, `specialists.*`, `schedules.*`,
 `autonomy.set`, `remote.configure` and the other `remote.*` management
 methods, the update methods, and session-tool methods (`orchestrator.*`
@@ -432,8 +454,9 @@ Shell commands: `remotes_list`, `remote_device_name`, `remote_pair`,
   computer's is saved across restarts. Transcripts reload on return.
 - **Always this computer**: settings (all tabs but Templates, including
   remote access itself), the daily usage summary (its setting and its
-  notification; a remote's dashboard leaves it out), mods, themes, scheduled
-  tasks, updates (`localClient`).
+  notification; a remote's dashboard leaves it out), mods (except a shown
+  remote's mods that it offers: [remote-mods.md](remote-mods.md)), themes,
+  scheduled tasks, updates (`localClient`).
 - **Inbox and badge**: every connected computer's sessions are tracked in the
   background (`session.list` + `session_*` events); the count and the Dock
   badge add them up, and the inbox lists other computers' approvals and
