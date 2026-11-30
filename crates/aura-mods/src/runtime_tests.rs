@@ -246,43 +246,41 @@ fn a_ui_half_is_syntax_checked_without_running_it() {
 }
 
 #[tokio::test]
-async fn a_full_syntax_check_queue_says_busy_at_once() {
+async fn a_full_syntax_check_queue_makes_the_caller_wait_its_turn() {
     use crate::runtime::SyntaxChecker;
     let checker = std::sync::Arc::new(SyntaxChecker::new(2));
     let held = checker.hold();
-    // Two may wait; they do, for as long as the thread is held.
-    let waiting: Vec<_> = (0..2)
-        .map(|i| {
-            let checker = checker.clone();
-            tokio::spawn(async move {
-                checker
-                    .check(
-                        &format!("w{i}.js"),
-                        "export default 1;".into(),
-                        Duration::from_secs(10),
-                    )
-                    .await
-            })
-        })
-        .collect();
-    // Let both reach the queue.
+    // Two fill the queue; they wait, for as long as the thread is held.
+    let check = |name: &'static str, limit: Duration| {
+        let checker = checker.clone();
+        tokio::spawn(async move { checker.check(name, "export default 1;".into(), limit).await })
+    };
+    let queued = [
+        check("q0.js", Duration::from_secs(10)),
+        check("q1.js", Duration::from_secs(10)),
+    ];
     tokio::time::sleep(Duration::from_millis(100)).await;
+    // The queue is full. With a short deadline: given up on time.
     let started = std::time::Instant::now();
-    let e = checker
-        .check(
-            "third.js",
-            "export default 1;".into(),
-            Duration::from_secs(10),
-        )
+    let e = check("short.js", Duration::from_millis(200))
         .await
+        .unwrap()
         .unwrap_err();
-    assert!(e.starts_with("third.js: Aura is busy"), "{e}");
-    assert!(started.elapsed() < Duration::from_secs(1), "at once");
-    // Released: the ones that waited are checked as usual.
+    assert!(e.starts_with("short.js: checking it took longer"), "{e}");
+    let waited = started.elapsed();
+    assert!(
+        waited >= Duration::from_millis(200) && waited < Duration::from_secs(2),
+        "{waited:?}"
+    );
+    // With time to spare: waits for a place, then is checked as usual.
+    let patient = check("patient.js", Duration::from_secs(10));
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert!(!patient.is_finished(), "waits while the queue is full");
     drop(held);
-    for w in waiting {
-        assert_eq!(w.await.unwrap(), Ok(()));
+    for q in queued {
+        assert_eq!(q.await.unwrap(), Ok(()));
     }
+    assert_eq!(patient.await.unwrap(), Ok(()));
 }
 
 #[tokio::test]

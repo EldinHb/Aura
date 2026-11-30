@@ -518,27 +518,38 @@ enum CheckJob {
         source: String,
         deadline: Instant,
         reply: oneshot::Sender<Result<(), String>>,
+        /// Its place in the queue, given back when the thread is done with it.
+        _place: tokio::sync::OwnedSemaphorePermit,
     },
     /// Say so on the first channel, then keep the thread busy until the
     /// sender of the second drops.
     #[cfg(test)]
-    Hold(mpsc::Sender<()>, mpsc::Receiver<()>),
+    Hold(
+        mpsc::Sender<()>,
+        mpsc::Receiver<()>,
+        tokio::sync::OwnedSemaphorePermit,
+    ),
 }
 
 /// One thread that syntax-checks, one file at a time, with a bounded queue in
 /// front. A parse cannot be stopped once QuickJS has it, so a slow or crafted
 /// file can occupy this one thread, never more: a check that finds the queue
-/// full is told so at once, a caller's deadline holds while it waits, and a
-/// check whose caller has given up is dropped unread.
+/// full waits for a place, a caller's deadline holds throughout (waiting for a
+/// place, in the queue, being checked), and a check whose caller has given up
+/// is dropped unread.
 pub struct SyntaxChecker {
     jobs: mpsc::SyncSender<CheckJob>,
+    /// One per check the thread has (working on or queued): `queue + 1`.
+    places: Arc<tokio::sync::Semaphore>,
 }
 
 impl SyntaxChecker {
     /// A checker whose thread lets `queue` checks wait while it works on one.
     /// The thread ends with the checker (after the parse it is on).
     pub fn new(queue: usize) -> Self {
-        let (jobs, inbox) = mpsc::sync_channel::<CheckJob>(queue);
+        // Room for every place (see `places`): the thread gives a place back
+        // when it is done with a check, before it takes the next one out.
+        let (jobs, inbox) = mpsc::sync_channel::<CheckJob>(queue + 1);
         std::thread::Builder::new()
             .name("aura-syntax-check".into())
             .spawn(move || {
@@ -549,6 +560,7 @@ impl SyntaxChecker {
                             source,
                             deadline,
                             reply,
+                            _place,
                         } => {
                             if reply.is_closed() || Instant::now() >= deadline {
                                 continue;
@@ -560,7 +572,7 @@ impl SyntaxChecker {
                             let _ = reply.send(r);
                         }
                         #[cfg(test)]
-                        CheckJob::Hold(holding, until) => {
+                        CheckJob::Hold(holding, until, _place) => {
                             let _ = holding.send(());
                             let _ = until.recv();
                         }
@@ -568,7 +580,10 @@ impl SyntaxChecker {
                 }
             })
             .expect("start the syntax checker thread");
-        Self { jobs }
+        Self {
+            jobs,
+            places: Arc::new(tokio::sync::Semaphore::new(queue + 1)),
+        }
     }
 
     /// Check `source` as `name` (see [`check_module_syntax`]): an answer by
@@ -581,31 +596,40 @@ impl SyntaxChecker {
                 MAX_CHECKED_SOURCE / 1024
             ));
         }
+        let took_longer = || {
+            Err(format!(
+                "{name}: checking it took longer than {} s; Aura did not load it",
+                limit.as_secs_f32()
+            ))
+        };
+        let deadline = Instant::now() + limit;
+        let until = tokio::time::Instant::from_std(deadline);
+        // A place, waiting for one while the queue is full.
+        let place = match tokio::time::timeout_at(until, self.places.clone().acquire_owned()).await
+        {
+            Ok(Ok(place)) => place,
+            Ok(Err(_)) => return Err(format!("{name}: the syntax checker has stopped")),
+            Err(_) => return took_longer(),
+        };
         let (reply, answer) = oneshot::channel();
         let job = CheckJob::Check {
             name: name.to_string(),
             source,
-            deadline: Instant::now() + limit,
+            deadline,
             reply,
+            _place: place,
         };
-        match self.jobs.try_send(job) {
-            Ok(()) => {}
-            Err(mpsc::TrySendError::Full(_)) => {
-                return Err(format!(
-                    "{name}: Aura is busy checking other files; try again in a moment"
-                ))
-            }
-            Err(mpsc::TrySendError::Disconnected(_)) => {
-                return Err(format!("{name}: the syntax checker has stopped"))
-            }
+        // Never full: there is a slot for every place.
+        if self.jobs.try_send(job).is_err() {
+            return Err(format!("{name}: the syntax checker has stopped"));
         }
-        match tokio::time::timeout(limit, answer).await {
+        match tokio::time::timeout_at(until, answer).await {
             Ok(Ok(r)) => r,
-            Ok(Err(_)) => Err(format!("{name}: the syntax check failed")),
-            Err(_) => Err(format!(
-                "{name}: checking it took longer than {} s; Aura did not load it",
-                limit.as_secs_f32()
-            )),
+            // Dropped unanswered: the thread skips a check whose deadline has
+            // passed, which can be a moment before this timer fires.
+            Ok(Err(_)) if Instant::now() >= deadline => took_longer(),
+            Ok(Err(_)) => Err(format!("{name}: the syntax checker has stopped")),
+            Err(_) => took_longer(),
         }
     }
 
@@ -615,7 +639,10 @@ impl SyntaxChecker {
     pub(crate) fn hold(&self) -> mpsc::Sender<()> {
         let (holding, held) = mpsc::channel();
         let (release, until) = mpsc::channel();
-        self.jobs.send(CheckJob::Hold(holding, until)).unwrap();
+        let place = self.places.clone().try_acquire_owned().unwrap();
+        self.jobs
+            .send(CheckJob::Hold(holding, until, place))
+            .unwrap();
         held.recv().unwrap();
         release
     }
