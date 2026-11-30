@@ -191,9 +191,27 @@ type Host = {
   again: boolean;
   /** Stops following the client's notifications and state. */
   stop: () => void;
+  /** Which start of this computer's instances it is; a later start (or a stop) makes it stale. */
+  generation: number;
 };
 
 const hosts = new Map<string, Host>();
+/** Per computer, bumped by every start and stop of its instances. */
+const generations = new Map<string, number>();
+
+function nextGeneration(computer: string): number {
+  const g = (generations.get(computer) ?? 0) + 1;
+  generations.set(computer, g);
+  return g;
+}
+
+/**
+ * Whether `h` is still its computer's current set of instances. Checked after every await:
+ * an answer that arrives after the computer was revoked, removed or paired again changes nothing.
+ */
+function current(h: Host): boolean {
+  return hosts.get(h.computer) === h && generations.get(h.computer) === h.generation;
+}
 
 function hostClient(h: Host): RpcClient {
   const c = h.client();
@@ -434,6 +452,7 @@ function makeCtx(h: Host, info: Info, track: (d: () => void) => () => void) {
 type Source = { js: string | null; css: string | null; version: string; rev?: number };
 
 function setUiError(h: Host, id: string, error: string | null) {
+  if (!current(h)) return;
   const patch = (errs: Record<string, string>) => {
     const { [id]: _gone, ...rest } = errs;
     void _gone;
@@ -444,12 +463,14 @@ function setUiError(h: Host, id: string, error: string | null) {
 }
 
 function publishLoaded(h: Host) {
+  if (!current(h)) return;
   const loaded = [...h.loaded.keys()];
   if (h.remote) putRemote(h.computer, () => ({ loaded }));
   else useMods.setState({ loaded });
 }
 
 async function load(h: Host, info: Info, src: Source) {
+  if (!current(h)) return;
   const rev = src.rev ?? 0;
   const old = h.loaded.get(info.id);
   // The daemon bumps `rev` when the UI half must load again (mod.json changed, an explicit reload).
@@ -494,6 +515,12 @@ async function load(h: Host, info: Info, src: Source) {
   h.loaded.set(info.id, entry);
   try {
     const module = await importUi(src.js);
+    // Stopped, unloaded or replaced while importing: its code never activates.
+    if (!current(h) || h.loaded.get(info.id) !== entry) {
+      if (h.loaded.get(info.id) === entry) h.loaded.delete(info.id);
+      entry.dispose();
+      return;
+    }
     const activate = module.default;
     if (typeof activate !== "function") throw new Error("ui.js must default-export activate(ctx)");
     const deactivate = activate(makeCtx(h, info, track));
@@ -549,11 +576,12 @@ async function syncLocal(h: Host) {
   } catch {
     return; // An older daemon without mods, or not connected.
   }
+  if (!current(h)) return;
   useMods.setState({ mods: list });
   const wanted = new Set(list.filter((m) => m.hasUi && m.status?.state === "running").map((m) => m.id));
   for (const id of [...h.loaded.keys()]) if (!wanted.has(id)) unload(h, id);
   for (const m of dependencyOrder(list)) {
-    if (!wanted.has(m.id)) continue;
+    if (!wanted.has(m.id) || !current(h)) continue;
     await hostClient(h)
       .call<Source>("mods.ui_source", { id: m.id })
       .then((src) => load(h, m, src))
@@ -571,6 +599,7 @@ async function syncRemote(h: Host) {
     // An older Aura there, not connected, or refused: nothing it offers is loaded.
     list = [];
   }
+  if (!current(h)) return;
   const waiting: Record<string, string> = {};
   const trusted = new Map<string, RemoteModInfo>();
   for (const m of list) {
@@ -582,10 +611,13 @@ async function syncRemote(h: Host) {
   for (const id of [...h.loaded.keys()]) if (!trusted.has(id)) unload(h, id);
   for (const m of trusted.values()) {
     try {
+      if (!current(h)) return;
       const src = await hostClient(h).call<Source & { uiSha256?: string | null }>("mods.remote_ui", { id: m.id });
+      if (!current(h)) return;
       if (!src.js) continue;
       // What runs is what arrived: its own hash must be trusted, whatever the list said.
       const got = await uiSha256(src.js, src.css);
+      if (!current(h)) return;
       if (!mayLoad(got, bundledHash(m.id), approvedHash(h.computer, m.id))) {
         unload(h, m.id);
         setUiError(h, m.id, `${computerName(h.computer)} sent other window code than the one trusted; not loaded`);
@@ -637,6 +669,8 @@ function putInbox(computer: string, items: ModInboxEntry[]) {
 async function refreshInbox(h: Host) {
   try {
     const list = await hostClient(h).call<Array<{ modId: string; items: InboxItem[] }>>(h.remote ? "mods.remote_inbox" : "mods.inbox");
+    // A late answer for a computer since revoked, removed or paired again.
+    if (!current(h)) return;
     putInbox(h.computer, list.map((e) => ({ ...e, computer: h.computer })));
   } catch {
     /* an older daemon, or not connected */
@@ -668,7 +702,17 @@ function notifyFrom(h: Host, p: { modId?: string; title?: unknown; body?: unknow
 }
 
 function startHost(computer: string, client: () => RpcClient | null): Host {
-  const h: Host = { computer, remote: computer !== LOCAL, client, loaded: new Map(), settingListeners: new Map(), syncing: null, again: false, stop: () => {} };
+  const h: Host = {
+    computer,
+    remote: computer !== LOCAL,
+    client,
+    loaded: new Map(),
+    settingListeners: new Map(),
+    syncing: null,
+    again: false,
+    stop: () => {},
+    generation: nextGeneration(computer),
+  };
   hosts.set(computer, h);
   const c = client();
   if (!c) return h;
@@ -711,6 +755,8 @@ function stopHost(computer: string) {
   h.stop();
   for (const id of [...h.loaded.keys()]) unload(h, id);
   hosts.delete(computer);
+  // Whatever of it is still awaited (a list, a UI half, inbox items) is stale from now on.
+  nextGeneration(computer);
   putInbox(computer, []);
   if (h.remote)
     useMods.setState((s) => {

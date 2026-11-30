@@ -41,8 +41,11 @@ function fakeClient(answers: Record<string, Handler>) {
 /** Each UI "code" is a name; the importer gives it an activate that registers a section and a command. */
 const imported: string[] = [];
 const ctxs = new Map<string, Record<string, unknown> & { rpc: (n: string) => Promise<unknown>; storage: { set(k: string, v: unknown): void }; settings: { set(k: string, v: unknown): Promise<void> } }>();
+/** When set, importing waits for it (a slow import). */
+let importGate: Promise<void> | null = null;
 async function importer(js: string) {
   imported.push(js);
+  if (importGate) await importGate;
   return {
     default: (ctx: never) => {
       const c = ctx as { ui: { sidebarSection(d: unknown): void }; commands: { register(d: unknown): void } };
@@ -100,7 +103,14 @@ function start(local: RpcClient) {
 
 const loadedOn = (computer: string) => (computer === LOCAL ? useMods.getState().loaded : useMods.getState().remotes[computer]?.loaded ?? []);
 
+function gate() {
+  let open!: () => void;
+  const p = new Promise<void>((r) => (open = r));
+  return { p, open };
+}
+
 beforeEach(() => {
+  importGate = null;
   imported.length = 0;
   ran.length = 0;
   ctxs.clear();
@@ -285,5 +295,64 @@ describe("a remote's instances", () => {
     clientsChanged();
     expect(loadedOn("mac")).toEqual([]);
     expect(useModInbox.getState().items.map((e) => e.computer)).toEqual(["local"]);
+  });
+});
+
+describe("a remote revoked while its answers are on their way", () => {
+  async function pendingMac(hold: "ui" | "import" | "inbox") {
+    const sha = await uiSha256("mac-teams", null);
+    const ui = gate();
+    const inbox = gate();
+    const local = fakeClient({ "mods.list": () => [], "mods.inbox": () => [] });
+    const mac = fakeClient({
+      "mods.remote_list": () => [offered("teams", sha, "user")],
+      "mods.remote_ui": async () => {
+        if (hold === "ui") await ui.p;
+        return { id: "teams", version: "0.2.0", rev: 0, js: "mac-teams", css: null, uiSha256: sha };
+      },
+      "mods.remote_inbox": async () => {
+        if (hold === "inbox") await inbox.p;
+        return [{ modId: "teams", items: [{ id: "m1", title: "Late", at: "2026-11-30T00:00:00Z", unread: true }] }];
+      },
+    });
+    const imp = gate();
+    if (hold === "import") importGate = imp.p;
+    useComputers.setState({ remotes: [remote({ modTrust: { teams: sha } })] });
+    remoteClients.set("mac", mac.client);
+    start(local.client);
+    return { mac, release: () => (hold === "ui" ? ui.open() : hold === "inbox" ? inbox.open() : imp.open()) };
+  }
+  const revoke = () => useComputers.setState({ remotes: [remote({ state: { kind: "revoked", reason: "removed" } })] });
+  const settle = () => new Promise((r) => setTimeout(r, 20));
+
+  it("never imports a UI half whose answer arrives after the revoke, nor brings its state back", async () => {
+    const { mac, release } = await pendingMac("ui");
+    await vi.waitFor(() => expect(mac.calls.some(([m]) => m === "mods.remote_ui")).toBe(true));
+    revoke();
+    release();
+    await settle();
+    expect(imported).toEqual([]);
+    expect(useMods.getState().remotes.mac).toBeUndefined();
+    expect(slots.sidebarSection.list().filter((e) => e.computer === "mac")).toEqual([]);
+  });
+
+  it("never activates a UI half whose import finishes after the revoke", async () => {
+    const { release } = await pendingMac("import");
+    await vi.waitFor(() => expect(imported).toEqual(["mac-teams"]));
+    revoke();
+    release();
+    await settle();
+    expect(ctxs.has("mac-teams")).toBe(false);
+    expect(slots.sidebarSection.list().filter((e) => e.computer === "mac")).toEqual([]);
+    expect(useMods.getState().remotes.mac).toBeUndefined();
+  });
+
+  it("drops inbox items that arrive after the revoke", async () => {
+    const { mac, release } = await pendingMac("inbox");
+    await vi.waitFor(() => expect(mac.calls.some(([m]) => m === "mods.remote_inbox")).toBe(true));
+    revoke();
+    release();
+    await settle();
+    expect(useModInbox.getState().items.filter((e) => e.computer === "mac")).toEqual([]);
   });
 });
