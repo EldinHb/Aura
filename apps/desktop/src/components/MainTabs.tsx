@@ -9,7 +9,7 @@ import { useStore } from "../state/store";
 import type { Tab } from "../state/tabs";
 import { runCommand } from "../lib/commands";
 import { statusClass } from "../lib/sessionStatus";
-import { useModViewTitle } from "../mods/Slots";
+import { useModViewTitle, useViewElsewhere } from "../mods/Slots";
 import { useShortcut } from "../hooks/useKeyboard";
 import { TabActiveContext } from "./tabActive";
 import "./tabs.css";
@@ -18,8 +18,11 @@ import "./tabs.css";
 export function useTabTitle(tab: Tab): string {
   const sessionTitle = useStore((s) => (tab.kind === "session" ? s.sessions[tab.sessionId]?.title : undefined));
   const viewTitle = useModViewTitle(tab.kind === "mod" ? tab.modId : "", tab.kind === "mod" ? tab.viewId : "", tab.kind === "mod" ? tab.computer : undefined);
+  // A mod view of another computer's instance than the one shown (this computer's, under a remote) says whose it is, whoever titled it.
+  const elsewhere = useViewElsewhere(tab.kind === "mod" ? tab.computer : undefined);
   if (tab.kind === "session") return sessionTitle ?? "Session";
-  return tab.title ?? viewTitle ?? tab.viewId;
+  const title = tab.title ?? viewTitle ?? tab.viewId;
+  return elsewhere ? `${title} · ${elsewhere}` : title;
 }
 
 export function MainTabs() {

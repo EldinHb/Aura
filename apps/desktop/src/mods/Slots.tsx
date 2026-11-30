@@ -221,13 +221,16 @@ export function ModView({ modId, viewId, props, close, active, computer }: { mod
   );
 }
 
-/** The registered title of a mod's view, or null when its instance is not loaded; " · This PC" while another computer is shown. */
+/** The registered title of a mod's view, or null when its instance is not loaded. */
 export function useModViewTitle(modId: string, viewId: string, computer?: string): string | null {
   const views = useSlot(slots.view);
+  return views.find((x) => x.key === entryKey(computer ?? LOCAL, modId, viewId))?.title ?? null;
+}
+
+/** The name of the computer a mod view tab's instance runs on while another computer is shown (its tab says so); null otherwise. */
+export function useViewElsewhere(computer?: string): string | null {
   const on = computer ?? LOCAL;
-  const elsewhere = useElsewhere(on);
-  const title = views.find((x) => x.key === entryKey(on, modId, viewId))?.title ?? null;
-  return title && elsewhere ? `${title} · ${computerName(on)}` : title;
+  return useElsewhere(on) ? computerName(on) : null;
 }
 
 export function useModViewOpen(): boolean {

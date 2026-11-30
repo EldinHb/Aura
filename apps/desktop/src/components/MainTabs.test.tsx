@@ -63,6 +63,21 @@ it("titles a mod's tab by its props' title, else by the view's registered title"
   act(() => unregister());
 });
 
+it("says whose a mod view tab is while another computer is shown, whoever titled it", async () => {
+  const { localName } = await import("../state/computers");
+  const unregister = slots.view.register("teams", "chat", { title: "Teams", component: () => null });
+  act(() => st().openTab({ kind: "mod", modId: "teams", viewId: "chat", props: { key: "c1", title: "Ann Example" } }, { preview: false }));
+  act(() => st().openTab({ kind: "mod", modId: "teams", viewId: "chat", props: { key: "c2" } }, { preview: false }));
+  render(<MainTabs />);
+  const titles = () => screen.getAllByRole("tab").map((t) => t.textContent);
+  expect(titles()).toEqual(expect.arrayContaining(["Ann Example", "Teams"]));
+  // This computer's views while a paired computer is shown.
+  act(() => useStore.setState({ computer: "mac" }));
+  expect(titles()).toEqual(expect.arrayContaining([`Ann Example · ${localName()}`, `Teams · ${localName()}`]));
+  act(() => useStore.setState({ computer: "local" }));
+  act(() => unregister());
+});
+
 it("activates, keeps and closes tabs with the mouse through their commands", async () => {
   render(<MainTabs />);
   fireEvent.click(screen.getByRole("tab", { name: /Title a/ }));
