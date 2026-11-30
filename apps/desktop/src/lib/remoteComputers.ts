@@ -32,6 +32,8 @@ export type RemoteComputer = {
   deviceId: string;
   pairedAt: string;
   state: LinkState;
+  /** The remote's mods whose window code the user let run here: mod id → the SHA-256 approved (docs/design/remote-mods.md §6). Absent from an older shell. */
+  modTrust?: Record<string, string>;
 };
 
 export type PairRequest = {
@@ -121,6 +123,9 @@ export const remotesApi = {
   remove: (id: string) => invoke<void>("remote_remove", { id }),
   bridge: (id: string) => invoke<{ port: number; token: string }>("remote_bridge", { id }),
   retry: (id: string) => invoke<void>("remote_retry", { id }),
+  /** Let remote `remoteId`'s mod `modId` run its window code here while that code's hash is `sha256`. */
+  trustMod: (remoteId: string, modId: string, sha256: string) => invoke<RemoteComputer>("remote_mod_trust", { remoteId, modId, sha256 }),
+  untrustMod: (remoteId: string, modId: string) => invoke<RemoteComputer>("remote_mod_untrust", { remoteId, modId }),
   /** Every change to the list or a state. Returns what stops listening. */
   onChange: async (f: (list: RemoteComputer[]) => void): Promise<() => void> => {
     if (!isTauri()) return () => {};

@@ -118,6 +118,36 @@ pub async fn remote_bridge(
         .map_err(|e| format!("{e:#}"))
 }
 
+/// Let remote `remoteId`'s mod `modId` run its window code in this window while that code
+/// hashes to `sha256` (docs/design/remote-mods.md §6).
+#[tauri::command]
+pub async fn remote_mod_trust(
+    app: AppHandle,
+    state: State<'_, Remotes>,
+    remote_id: String,
+    mod_id: String,
+    sha256: String,
+) -> Result<RemoteView, String> {
+    hub(&app, &state)
+        .await?
+        .trust_mod(&remote_id, &mod_id, &sha256)
+        .map_err(|e| format!("{e:#}"))
+}
+
+/// Take back the trust in remote `remoteId`'s mod `modId`.
+#[tauri::command]
+pub async fn remote_mod_untrust(
+    app: AppHandle,
+    state: State<'_, Remotes>,
+    remote_id: String,
+    mod_id: String,
+) -> Result<RemoteView, String> {
+    hub(&app, &state)
+        .await?
+        .untrust_mod(&remote_id, &mod_id)
+        .map_err(|e| format!("{e:#}"))
+}
+
 /// Try remote `id` again at the next connection instead of waiting out the backoff.
 #[tauri::command]
 pub async fn remote_retry(

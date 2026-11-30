@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { describe, expect, it, vi } from "vitest";
-import { REMOTE_ALLOWED_METHODS, commandWorksRemotely, refusalMessage, remoteAllows, remoteCreateParams } from "./remoteCapabilities";
+import { REMOTE_ALLOWED_METHODS, REMOTE_MOD_METHODS, REMOTE_MOD_PREFIX, commandWorksRemotely, refusalMessage, remoteAllows, remoteCreateParams } from "./remoteCapabilities";
 import { RemoteRpcClient, ERR_FORBIDDEN } from "./remoteClient";
 import { RpcClient, RpcError } from "./rpc";
 import { evaluateWhen, listCommands, registerCommands, runCommand, setCommandErrorHandler, setRemoteShown, type CommandContext } from "./commands";
@@ -13,6 +13,17 @@ describe("the allowlist", () => {
     const daemon = [...block.matchAll(/"([a-z_.A-Z]+)"/g)].map((m) => m[1]);
     expect(daemon.length).toBeGreaterThan(10);
     expect([...REMOTE_ALLOWED_METHODS].sort()).toEqual([...daemon].sort());
+  });
+
+  it("mirrors the daemon's REMOTE_MOD_METHODS and REMOTE_MOD_PREFIX", () => {
+    const rust = readFileSync(resolve(__dirname, "../../../../crates/aura-rpc/src/remote.rs"), "utf8");
+    const at = rust.indexOf("pub const REMOTE_MOD_METHODS");
+    const block = rust.slice(at, rust.indexOf("];", at));
+    expect([...REMOTE_MOD_METHODS].sort()).toEqual([...block.matchAll(/"([a-z_.]+)"/g)].map((m) => m[1]).sort());
+    expect(rust).toContain(`pub const REMOTE_MOD_PREFIX: &str = "${REMOTE_MOD_PREFIX}";`);
+    for (const m of [...REMOTE_MOD_METHODS, "mod.teams.chats", "mod.teams.send"]) expect(remoteAllows(m)).toBe(true);
+    // The rest of mods.* stays this computer's.
+    for (const m of ["mods.list", "mods.ui_source", "mods.remote_set", "mods.approve", "mods.settings.set"]) expect(remoteAllows(m)).toBe(false);
   });
 
   it("allows sessions and refuses terminals, files, git and settings", () => {

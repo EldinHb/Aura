@@ -595,6 +595,8 @@ pub fn run() {
             remotes::remote_device_name,
             remotes::remote_pair,
             remotes::remote_rename,
+            remotes::remote_mod_trust,
+            remotes::remote_mod_untrust,
             remotes::remote_remove,
             remotes::remote_bridge,
             remotes::remote_retry

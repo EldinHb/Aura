@@ -47,10 +47,20 @@ export const REMOTE_ALLOWED_METHODS: readonly string[] = [
   "template.delete",
 ];
 
-const allowed = new Set(REMOTE_ALLOWED_METHODS);
+/**
+ * What a paired device may ask of the remote's mods (docs/design/remote-mods.md §4): the
+ * mods it offers, their UI halves and inbox items. Kept equal to the daemon's REMOTE_MOD_METHODS
+ * by remoteCapabilities.test.ts.
+ */
+export const REMOTE_MOD_METHODS: readonly string[] = ["mods.remote_list", "mods.remote_ui", "mods.remote_inbox"];
+
+/** A mod's own methods (`mod.<id>.<name>`): let through, the remote decides per name. */
+export const REMOTE_MOD_PREFIX = "mod.";
+
+const allowed = new Set([...REMOTE_ALLOWED_METHODS, ...REMOTE_MOD_METHODS]);
 
 export function remoteAllows(method: string): boolean {
-  return allowed.has(method);
+  return allowed.has(method) || method.startsWith(REMOTE_MOD_PREFIX);
 }
 
 /** The hint shown wherever something is hidden or refused on a remote computer. */
