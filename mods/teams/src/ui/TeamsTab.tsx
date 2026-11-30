@@ -1,61 +1,72 @@
-// "Teams" in the sidebar: the sign-in while signed out, then the chats, newest activity first,
-// unread ones with a dot and a bold title. Aura draws the heading (the section's `title`); the
-// unread count is the first line under it, as the heading has no place for a badge.
-import { useEffect, useId, useMemo, useRef, useState, type KeyboardEvent } from "react";
+// The "Teams" sidebar tab: the sign-in while signed out, then the chats, newest activity first,
+// unread ones with a dot and a bold title. It fills the sidebar under the tab bar: what is not up
+// to date, the agent messages waiting and the filter stay at the top, the list scrolls under them.
+// The unread count is the tab's badge (ui.tsx).
+import { useEffect, useId, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 import clsx from "clsx";
-import type { SidebarSectionProps } from "@aura/mod-sdk/ui";
+import type { SidebarTabProps } from "@aura/mod-sdk/ui";
 import { ExternalLink, exactTime, relTime, timeAgo, useListNav } from "@aura/host";
 import type { ChatSummary } from "../shared/types";
 import { ChatAvatar } from "./Avatar";
 import { getCtx } from "./ctx";
 import { useComputer } from "./computer";
 import { previewOf } from "./format";
-import { cancelSignIn, completeSignIn, load, message, openChat, refresh, signIn, toggleRead, unreadChats, useTeams } from "./store";
+import { ChatGlyph } from "./StatusItem";
+import { cancelSignIn, completeSignIn, load, message, openChat, refresh, signIn, toggleRead, useTeams } from "./store";
 
-/** Rows shown while the list is folded. */
-export const FOLDED_ROWS = 8;
-/** `ctx.storage` key: whether the list shows every chat. */
-export const EXPANDED_KEY = "expanded";
-
-export function TeamsSection({ focused }: Partial<SidebarSectionProps>) {
+export function TeamsTab({ focused }: Partial<SidebarTabProps>) {
   const status = useTeams((s) => s.status);
   const loadError = useTeams((s) => s.loadError);
   const authError = useTeams((s) => s.authError);
   const computer = useComputer();
   if (!status) {
-    if (loadError) return <section className="teams-section" aria-label="Teams"><LoadFailed reason={loadError} retry={() => void load()} /></section>;
-    return <section className="teams-section" aria-label="Teams" aria-busy><Skeleton /></section>;
+    if (loadError) return <section className="teams-tab" aria-label="Teams"><Centered><LoadFailed reason={loadError} retry={() => void load()} /></Centered></section>;
+    return <section className="teams-tab" aria-label="Teams" aria-busy><Skeleton /></section>;
   }
   let body;
   // Teams on a paired computer: its set-up and sign-in are there.
   if (computer.remote && (status.state === "unconfigured" || status.state === "signedOut" || status.state === "signingIn")) {
     return (
-      <section className="teams-section" aria-label="Teams">
-        <OnHost name={computer.name} state={status.state} reason={status.state === "unconfigured" ? status.error : authError ?? (status.errorKind === "auth" ? status.error : null)} />
+      <section className="teams-tab" aria-label="Teams">
+        <Centered>
+          <OnHost name={computer.name} state={status.state} reason={status.state === "unconfigured" ? status.error : authError ?? (status.errorKind === "auth" ? status.error : null)} />
+        </Centered>
       </section>
     );
   }
   switch (status.state) {
     case "unconfigured":
       body = (
-        <div className="teams-pad">
-          <p className="notice error teams-note" role="alert">{status.error ?? "Teams is not set up."}</p>
-          {!/README/.test(status.error ?? "") && <p className="teams-hint">Set it up as the Teams mod's README describes (Setup), then restart Aura's background service.</p>}
-        </div>
+        <Centered>
+          <div className="teams-pad">
+            <p className="notice error teams-note" role="alert">{status.error ?? "Teams is not set up."}</p>
+            {!/README/.test(status.error ?? "") && <p className="teams-hint">Set it up as the Teams mod's README describes (Setup), then restart Aura's background service.</p>}
+          </div>
+        </Centered>
       );
       break;
     case "signedOut":
-      body = <SignedOut reason={authError ?? (status.errorKind === "auth" ? status.error : null)} />;
+      body = <Centered><SignedOut reason={authError ?? (status.errorKind === "auth" ? status.error : null)} /></Centered>;
       break;
     case "signingIn":
-      body = <SigningIn />;
+      body = <Centered><SigningIn /></Centered>;
       break;
     case "connecting":
     case "signedIn":
       body = <Chats focused={!!focused} />;
       break;
   }
-  return <section className="teams-section" aria-label="Teams">{body}</section>;
+  return <section className="teams-tab" aria-label="Teams">{body}</section>;
+}
+
+/** What the tab says while there is no list (signed out, signing in, not set up, not loading): in the middle of its height, under the chat glyph. */
+function Centered({ children }: { children: ReactNode }) {
+  return (
+    <div className="teams-center">
+      <ChatGlyph size={28} />
+      {children}
+    </div>
+  );
 }
 
 /** Teams on a paired computer that is not signed in: say where to do it. */
@@ -206,27 +217,20 @@ function Chats({ focused }: { focused: boolean }) {
   const loaded = useTeams((s) => s.loaded);
   const loadError = useTeams((s) => s.loadError);
   const activeChatId = useTeams((s) => s.activeChatId);
-  const [expanded, setExpandedRaw] = useState(() => getCtx()?.storage.get<boolean>(EXPANDED_KEY) === true);
   const [filter, setFilter] = useState("");
   const [listFocused, setListFocused] = useState(false);
   const listRef = useRef<HTMLDivElement>(null);
   const filterRef = useRef<HTMLInputElement>(null);
   const listId = useId();
-  const setExpanded = (v: boolean) => {
-    setExpandedRaw(v);
-    getCtx()?.storage.set(EXPANDED_KEY, v);
-    if (!v) setFilter("");
-  };
-  const rows = useMemo(() => (expanded ? chats.filter((c) => matches(c, filter)) : chats.slice(0, FOLDED_ROWS)), [chats, expanded, filter]);
+  const rows = useMemo(() => chats.filter((c) => matches(c, filter)), [chats, filter]);
   const open = (i: number, own = false) => {
     const chat = rows[i];
     if (chat) openChat(chat.id, own);
   };
   const nav = useListNav(rows.length, (i: number) => open(i));
-  const unread = unreadChats(chats).length;
   const flashes = useFlashes(chats);
 
-  if (!loaded && loadError) return <LoadFailed reason={loadError} retry={() => void refresh()} />;
+  if (!loaded && loadError) return <Centered><LoadFailed reason={loadError} retry={() => void refresh()} /></Centered>;
   if (!loaded) return <><StatusNotice /><Skeleton /></>;
 
   const onKeyDown = (e: KeyboardEvent<HTMLDivElement>) => {
@@ -237,8 +241,7 @@ function Chats({ focused }: { focused: boolean }) {
     } else if (e.metaKey || e.ctrlKey) {
       return;
     } else if (e.key === "/") {
-      if (!expanded) setExpanded(true);
-      requestAnimationFrame(() => filterRef.current?.focus());
+      filterRef.current?.focus();
     } else if (e.key === "r") {
       void refresh();
     } else if (e.key === "m") {
@@ -253,30 +256,31 @@ function Chats({ focused }: { focused: boolean }) {
   const optionId = (i: number) => `${listId}-${i}`;
   return (
     <>
-      <StatusNotice />
-      <WaitingLine />
-      {unread > 0 && <p className="teams-summary">{unread} unread</p>}
-      {expanded && chats.length > 0 && (
-        <div className="teams-filter">
-          <input ref={filterRef} className="teams-input" type="search" value={filter} placeholder="Filter chats…" aria-label="Filter chats" aria-controls={listId}
-            onChange={(e) => {
-              setFilter(e.target.value);
-              nav.setIndex(0);
-            }}
-            onKeyDown={(e) => {
-              if (e.key === "Escape") {
-                e.preventDefault();
-                e.stopPropagation();
-                if (filter) setFilter("");
-                else listRef.current?.focus();
-              } else if (e.key === "ArrowDown" || e.key === "Enter") {
-                e.preventDefault();
-                listRef.current?.focus();
-                if (e.key === "Enter" && rows.length) open(nav.index);
-              }
-            }} />
-        </div>
-      )}
+      <div className="teams-tab-top">
+        <StatusNotice />
+        <WaitingLine />
+        {chats.length > 0 && (
+          <div className="teams-filter">
+            <input ref={filterRef} className="teams-input" type="search" value={filter} placeholder="Filter chats…  /" aria-label="Filter chats" aria-controls={listId}
+              onChange={(e) => {
+                setFilter(e.target.value);
+                nav.setIndex(0);
+              }}
+              onKeyDown={(e) => {
+                if (e.key === "Escape") {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  if (filter) setFilter("");
+                  else listRef.current?.focus();
+                } else if (e.key === "ArrowDown" || e.key === "Enter") {
+                  e.preventDefault();
+                  listRef.current?.focus();
+                  if (e.key === "Enter" && rows.length) open(nav.index);
+                }
+              }} />
+          </div>
+        )}
+      </div>
       {chats.length === 0 ? (
         <p className="notice teams-empty">
           No chats yet. Start one in <ExternalLink href="https://teams.microsoft.com/">Teams</ExternalLink>.
@@ -284,7 +288,8 @@ function Chats({ focused }: { focused: boolean }) {
       ) : rows.length === 0 ? (
         <p className="notice teams-empty" role="status">No chats match “{filter}”</p>
       ) : (
-        <div ref={listRef} id={listId} className={clsx("teams-list", expanded && "teams-list-all")} role="listbox" aria-label="Teams chats" tabIndex={0} data-keynav
+        // `data-autofocus`: where the keyboard goes when the tab is shown.
+        <div ref={listRef} id={listId} className="teams-list" role="listbox" aria-label="Teams chats" tabIndex={0} data-keynav data-autofocus
           aria-activedescendant={rows.length ? optionId(nav.index) : undefined}
           onFocus={() => setListFocused(true)} onBlur={() => setListFocused(false)} onKeyDown={onKeyDown}>
           {rows.map((chat, i) => (
@@ -296,11 +301,6 @@ function Chats({ focused }: { focused: boolean }) {
               }} />
           ))}
         </div>
-      )}
-      {chats.length > FOLDED_ROWS && (
-        <button type="button" className="teams-more" aria-expanded={expanded} aria-controls={listId} onClick={() => setExpanded(!expanded)}>
-          {expanded ? "Show fewer" : `Show all (${chats.length})`}
-        </button>
       )}
     </>
   );
@@ -320,7 +320,7 @@ function WaitingLine() {
   );
 }
 
-/** A line under the heading when the list is not up to date: throttled, offline, signed out elsewhere. */
+/** A line at the top when the list is not up to date: throttled, offline, signed out elsewhere. */
 function StatusNotice() {
   const status = useTeams((s) => s.status)!;
   const lastSync = useTeams((s) => s.lastSync);

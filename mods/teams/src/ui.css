@@ -1,11 +1,17 @@
-/* Teams: the sidebar section, the chat view, the status-bar item and the chat picker. Every class
+/* Teams: the sidebar tab, the chat view, the status-bar item and the chat picker. Every class
    is teams- prefixed (all mods' stylesheets share one page). Aura's own classes used: .btn, .badge,
    .chip, .dot, .notice, .err-text. Colours are Aura's Material 3 tokens only, so both themes work
    without overrides; containers always come with their on-colour. */
 
-/* ---- sidebar section ---- */
-/* A child of the sidebar's flex column: it shrinks and scrolls rather than running under the status bar. */
-.teams-section { flex: 0 1 auto; min-height: 0; min-width: 0; overflow-y: auto; padding-bottom: 4px; }
+/* ---- sidebar tab ---- */
+/* Fills the tab's panel (a flex column): the head stays, the list scrolls under it. */
+.teams-tab { flex: 1; min-height: 0; min-width: 0; display: flex; flex-direction: column; }
+.teams-tab-top { flex: none; padding-top: 2px; }
+/* Signed out, signing in, not set up: in the middle of the tab, under the chat glyph. */
+.teams-center { flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 8px; padding: 24px 8px 48px; text-align: center; color: var(--fg-dim); }
+.teams-center > .teams-pad { display: flex; flex-direction: column; align-items: center; max-width: 260px; }
+.teams-center .teams-paste { align-self: stretch; text-align: left; }
+.teams-center .teams-actions { justify-content: center; }
 .teams-pad { padding: 0 16px 4px; min-width: 0; }
 .teams-note { margin: 0; font-size: var(--fs-label-m); overflow-wrap: anywhere; }
 .teams-grow { flex: 1 1 auto; min-width: 0; }
@@ -22,12 +28,10 @@
 .teams-input { width: 100%; min-width: 0; box-sizing: border-box; height: 32px; padding: 0 16px; border: none; border-radius: var(--shape-full); background: var(--md-surface-container-high); color: var(--fg); font: inherit; font-size: var(--fs-label-m); }
 .teams-input:hover { background: var(--md-surface-container-highest); }
 .teams-input:focus { outline: none; box-shadow: 0 0 0 2px var(--md-primary); background: var(--md-surface-container-highest); }
-.teams-summary { margin: 0; padding: 0 16px 4px; font-size: var(--fs-label-s); color: var(--fg-dim); }
-.teams-filter { padding: 0 8px 4px; }
+.teams-filter { padding: 0 8px 6px; }
 .teams-empty { margin: 0; padding: 4px 12px 8px; }
 
-.teams-list { padding: 0 8px; min-width: 0; outline: none; }
-.teams-list-all { max-height: 60vh; overflow-y: auto; }
+.teams-list { flex: 1; min-height: 0; overflow-y: auto; padding: 0 8px 8px; min-width: 0; outline: none; }
 .teams-row { position: relative; display: grid; grid-template-columns: 28px 1fr; gap: 10px; align-items: start; padding: 8px 12px; margin: 2px 0; border-radius: var(--shape-lg); cursor: default; transition: background-color 0.12s; }
 .teams-row:hover { background: var(--hover-layer); }
 .teams-row:active { background: var(--pressed-layer); }
@@ -46,8 +50,6 @@
 .teams-unread .teams-preview { color: var(--fg-muted); }
 .teams-row.selected .teams-preview, .teams-row.selected .teams-age { color: color-mix(in srgb, var(--md-on-secondary-container) 78%, transparent); }
 .teams-placeholder { font-style: italic; color: var(--fg-dim); }
-.teams-more { display: block; margin: 0 8px; padding: 4px 12px; border: none; border-radius: var(--shape-full); background: none; font: inherit; font-size: var(--fs-label-s); font-weight: 500; color: var(--md-primary); cursor: pointer; text-align: left; }
-.teams-more:hover { background: color-mix(in srgb, var(--md-primary) 8%, transparent); }
 .teams-flash { position: absolute; inset: 0; border-radius: inherit; background: var(--md-secondary-container); opacity: 0; pointer-events: none; animation: teams-flash 0.12s ease-out 1 reverse; }
 @keyframes teams-flash { from { opacity: 0; } to { opacity: 0.8; } }
 
@@ -203,7 +205,7 @@ a.teams-file:hover { border-color: var(--md-outline); color: var(--fg); }
 .teams-pick-text { display: flex; flex-direction: column; min-width: 0; }
 
 /* Keyboard focus inside the mod, as Aura's own controls draw it. */
-.teams-row:focus-visible, .teams-more:focus-visible, .teams-waiting:focus-visible, .teams-status:focus-visible, .teams-link-btn:focus-visible, .teams-agent-session:focus-visible { outline: 2px solid var(--md-primary); outline-offset: 1px; }
+.teams-row:focus-visible, .teams-waiting:focus-visible, .teams-status:focus-visible, .teams-link-btn:focus-visible, .teams-agent-session:focus-visible { outline: 2px solid var(--md-primary); outline-offset: 1px; }
 
 @media (prefers-reduced-motion: reduce) {
   .teams-row, .teams-composer textarea { transition: none; }

@@ -9,7 +9,7 @@ import { ChatView } from "./ChatView";
 import { setCtx } from "./ctx";
 import { openInboxItem } from "./InboxItem";
 import { connect, initialState, useTeams } from "./store";
-import { TeamsSection } from "./TeamsSection";
+import { TeamsTab } from "./TeamsTab";
 
 const NOW = Date.parse("2026-11-30T10:00:00Z");
 const request = (over: Partial<SendRequest> = {}): SendRequest => ({
@@ -125,7 +125,7 @@ describe("agent send approval", () => {
 
   it("the sidebar says how many wait and opens the chat", async () => {
     const fake = await setup([request(), request({ id: "r2", chatId: "chat-b" })]);
-    render(<TeamsSection focused />);
+    render(<TeamsTab focused />);
     fireEvent.click(screen.getByRole("button", { name: "2 agent messages waiting for approval" }));
     expect(fake.views.at(-1)).toMatchObject({ id: "chat", props: { chatId: "chat-a" } });
   });

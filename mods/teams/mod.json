@@ -1,7 +1,7 @@
 {
   "id": "teams",
   "name": "Teams",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "apiVersion": 1,
   "description": "Read and send your Microsoft Teams chats in Aura, with desktop notifications for new messages, and tools for agents to list, read and send chats as you (sending waits for your approval by default). Signs in with your Microsoft account (the app registration comes from AURA_TEAMS_CLIENT_ID and AURA_TEAMS_TENANT_ID); the sign-in is kept in the macOS Keychain or, on Windows, with Windows data protection.",
   "author": "Aura",

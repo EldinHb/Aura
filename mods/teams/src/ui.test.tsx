@@ -1,9 +1,8 @@
 // @vitest-environment jsdom
 // The UI half's wiring: what it registers, the status-bar item, the commands, and opening a
 // chat from a notification or an inbox item.
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it } from "vitest";
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
-import { focused as focusedRegions } from "./test/host";
 import { EVENTS, RPC, type ChatSummary, type TeamsStatus } from "./shared/types";
 import { chat, fakeCtx, status } from "./test/ctx";
 import { activate } from "./ui";
@@ -19,19 +18,16 @@ async function start(s: TeamsStatus, chats: ChatSummary[] = [], extra: Record<st
 
 describe("teams UI half", () => {
   let dispose: (() => void) | undefined;
-  beforeEach(() => {
-    focusedRegions.length = 0;
-  });
   afterEach(() => {
     cleanup();
     dispose?.();
     dispose = undefined;
   });
 
-  it("registers the section, view, status item, picker and inbox renderer, and sets context keys", async () => {
+  it("registers the sidebar tab, view, status item, picker and inbox renderer, and sets context keys", async () => {
     const f = await start(status(), [chat({ id: "a", unread: true })]);
     dispose = f.dispose;
-    expect(f.slots.sidebarSection.map((d) => d.title)).toEqual(["Teams"]);
+    expect(f.slots.sidebarTab.map((d) => [d.id, d.title])).toEqual([["chats", "Teams"]]);
     expect(f.slots.view.map((d) => d.id)).toEqual(["chat"]);
     expect(f.slots.statusBarItem.map((d) => d.id)).toEqual(["unread"]);
     expect(f.slots.dialog.map((d) => d.id)).toEqual(["pick"]);
@@ -39,6 +35,23 @@ describe("teams UI half", () => {
     expect([...f.commands.keys()].sort()).toEqual(["latestUnread", "markAllRead", "markUnread", "open", "openInTeams", "refresh", "signIn", "signOut"]);
     expect(f.context.get("signedIn")).toBe(true);
     expect(f.context.get("hasUnread")).toBe(true);
+  });
+
+  it("the unread chat count is the tab's badge", async () => {
+    const f = await start(status(), [chat({ id: "a", unread: true }), chat({ id: "b", unread: true }), chat({ id: "c" })]);
+    dispose = f.dispose;
+    expect(f.badges.get("chats")).toEqual({ badge: 2, label: "2 unread chats" });
+    act(() => f.emit(EVENTS.chats, { chats: [chat({ id: "a", unread: true })], lastSync: null }));
+    expect(f.badges.get("chats")).toEqual({ badge: 1, label: "1 unread chat" });
+    act(() => f.emit(EVENTS.chats, { chats: [chat({ id: "a" })], lastSync: null }));
+    expect(f.badges.get("chats")).toEqual({ badge: 0, label: "0 unread chats" });
+  });
+
+  it("Sign in shows the Teams tab", async () => {
+    const f = await start(status({ state: "signedOut" }), [], { [RPC.signIn]: { authUrl: "https://login.microsoftonline.com/a", redirectUri: "http://localhost:1", listening: true } });
+    dispose = f.dispose;
+    await act(async () => f.commands.get("signIn")!.run());
+    expect(f.shownTabs).toEqual(["chats"]);
   });
 
   it("a notification click and an inbox item open the chat", async () => {
@@ -76,9 +89,6 @@ describe("teams UI half", () => {
 
 describe("StatusItem", () => {
   let dispose: (() => void) | undefined;
-  beforeEach(() => {
-    focusedRegions.length = 0;
-  });
   afterEach(() => {
     cleanup();
     dispose?.();
@@ -102,10 +112,10 @@ describe("StatusItem", () => {
     fireEvent.click(button);
     expect(f.views.at(-1)?.props.chatId).toBe("x");
     fireEvent.click(button, { shiftKey: true });
-    expect(focusedRegions).toEqual(["sidebar"]);
+    expect(f.shownTabs).toEqual(["chats"]);
   });
 
-  it("with nothing unread: icon only, and a click focuses the sidebar", async () => {
+  it("with nothing unread: icon only, and a click shows the Teams tab", async () => {
     const f = await start(status(), [chat({ id: "z" })]);
     dispose = f.dispose;
     render(<StatusItem />);
@@ -113,7 +123,7 @@ describe("StatusItem", () => {
     expect(button.querySelector(".badge")).toBeNull();
     fireEvent.click(button);
     expect(f.views).toHaveLength(0);
-    expect(focusedRegions).toEqual(["sidebar"]);
+    expect(f.shownTabs).toEqual(["chats"]);
   });
 
   it("caps the count at 99+", async () => {

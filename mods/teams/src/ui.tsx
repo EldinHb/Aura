@@ -1,6 +1,7 @@
-// The teams mod's UI half: "Teams" in the sidebar (sign-in, then the chats), a chat in a
-// main-area tab (`chat` view), the unread count in the status bar, the commands, and opening a
-// chat from a notification or an inbox item. Desktop notifications come from the daemon half.
+// The teams mod's UI half: a "Teams" sidebar tab (sign-in, then the chats; the unread count as
+// its badge), a chat in a main-area tab (`chat` view), the unread count in the status bar, the
+// commands, and opening a chat from a notification or an inbox item. Desktop notifications come
+// from the daemon half.
 import { defineUi, type UiApi } from "@aura/mod-sdk/ui";
 import { openExternal } from "@aura/host";
 import "./ui.css";
@@ -8,9 +9,9 @@ import { setCtx } from "./ui/ctx";
 import { ChatView } from "./ui/ChatView";
 import { ChatPicker, PICKER_DIALOG } from "./ui/ChatPicker";
 import { openInboxItem, TeamsInboxItem } from "./ui/InboxItem";
-import { focusSection, openLatestUnread, StatusItem } from "./ui/StatusItem";
+import { openLatestUnread, showTab, StatusItem, TAB_ID } from "./ui/StatusItem";
 import { CHAT_VIEW, connect, initialState, markRead, markUnread, message, openChat, refresh, signIn, signOut, unreadChats, useTeams } from "./ui/store";
-import { TeamsSection } from "./ui/TeamsSection";
+import { TeamsTab } from "./ui/TeamsTab";
 import { computerNow } from "./ui/computer";
 
 const KEYWORDS = ["teams", "chat", "microsoft", "message"];
@@ -28,11 +29,19 @@ export function activate(ctx: UiApi) {
   const report = (what: string) => (e: unknown) => ctx.toast(`${what}: ${message(e)}`, "error");
   const unreadKey = useTeams.subscribe((s) => ctx.context.set("hasUnread", unreadChats(s.chats).length > 0));
   const activeKey = useTeams.subscribe((s) => ctx.context.set("chatOpen", s.activeChatId !== null));
+  let unread = -1;
+  const badge = (n: number) => {
+    if (n === unread) return;
+    unread = n;
+    ctx.ui.setSidebarTabBadge(TAB_ID, n, `${n} unread chat${n === 1 ? "" : "s"}`);
+  };
+  const unreadBadge = useTeams.subscribe((s) => badge(unreadChats(s.chats).length));
   const off = [
     connect(),
     unreadKey,
     activeKey,
-    ctx.ui.sidebarSection({ id: "chats", title: "Teams", order: 50, component: TeamsSection }),
+    unreadBadge,
+    ctx.ui.sidebarTab({ id: TAB_ID, title: "Teams", order: 50, component: TeamsTab }),
     ctx.ui.view({ id: CHAT_VIEW, title: "Teams", component: ChatView }),
     ctx.ui.statusBarItem({ id: "unread", order: 50, component: StatusItem }),
     ctx.ui.dialog({ id: PICKER_DIALOG, component: ChatPicker }),
@@ -57,7 +66,7 @@ export function activate(ctx: UiApi) {
       when: "!mod.teams.signedIn, !mod.teams.remote",
       run: async () => {
         if (onHost()) return;
-        focusSection();
+        showTab();
         await signIn().catch(report("Could not start the Teams sign-in"));
       },
     }),

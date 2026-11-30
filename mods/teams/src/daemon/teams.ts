@@ -36,10 +36,10 @@ import { ListenerUnavailable, startListener, sweepAuthFolders, type ListenerOpti
 import { authorizeUrl, newPkce, parseRedirectUrl, randomPort, type Pkce, type RandomUuid, type RedirectQuery } from "./pkce";
 import { platformFor, type Platform } from "./platform";
 
-export const NOT_SIGNED_IN = "Teams is not signed in — ask the user to sign in in Aura's Teams section.";
+export const NOT_SIGNED_IN = "Teams is not signed in — ask the user to sign in in Aura's Teams tab.";
 /** An agent's message stopped because the session it was asked under ended. */
 export const ACCOUNT_CHANGED = "Teams was signed out or switched to another account after the message was asked for; it was not sent.";
-const EXPIRED = "Your Teams sign-in has expired or was revoked. Sign in again in Aura's Teams section.";
+const EXPIRED = "Your Teams sign-in has expired or was revoked. Sign in again in Aura's Teams tab.";
 
 /** Chats read per sync: two pages of 50, newest activity first (unread ones are near the top). */
 export const CHAT_PAGES = 2;

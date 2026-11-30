@@ -6,17 +6,17 @@ import { EVENTS, RPC, type ChatSummary, type TeamsStatus } from "../shared/types
 import { chat, fakeCtx, status } from "../test/ctx";
 import { setCtx } from "./ctx";
 import { connect, initialState, useTeams } from "./store";
-import { EXPANDED_KEY, FOLDED_ROWS, TeamsSection } from "./TeamsSection";
+import { TeamsTab } from "./TeamsTab";
 
 async function mount(s: TeamsStatus, chats: ChatSummary[] = [], extra: Record<string, unknown> = {}) {
   const fake = fakeCtx({ [RPC.status]: s, [RPC.chats]: { chats, lastSync: s.lastSync }, ...extra });
   const off = connect();
-  const view = render(<TeamsSection focused />);
+  const view = render(<TeamsTab focused />);
   await act(async () => {});
   return { ...fake, ...view, off };
 }
 
-describe("TeamsSection", () => {
+describe("TeamsTab", () => {
   beforeEach(() => useTeams.setState(initialState));
   afterEach(() => {
     cleanup();
@@ -94,7 +94,6 @@ describe("TeamsSection", () => {
     expect(options[0].classList.contains("teams-unread")).toBe(true);
     expect(options[0].querySelector(".teams-unread-dot")).not.toBeNull();
     expect(options[1].querySelector(".teams-unread-dot")).toBeNull();
-    expect(screen.getByText("1 unread")).toBeTruthy();
   });
 
   it("opens a chat on click (own tab with a modifier) and from the keyboard", async () => {
@@ -126,20 +125,23 @@ describe("TeamsSection", () => {
     expect(rpc).toHaveBeenCalledWith(RPC.refresh, undefined);
   });
 
-  it("shows 8 chats, then all with a filter", async () => {
-    const chats = Array.from({ length: 12 }, (_, i) => chat({ id: `c${i}`, title: i === 10 ? "Zed Zulu" : `Chat ${i}` }));
-    const { storage } = await mount(status(), chats);
-    expect(screen.getAllByRole("option")).toHaveLength(FOLDED_ROWS);
-    expect(screen.queryByLabelText("Filter chats")).toBeNull();
-    fireEvent.click(screen.getByRole("button", { name: "Show all (12)" }));
-    expect(storage.get(EXPANDED_KEY)).toBe(true);
-    expect(screen.getAllByRole("option")).toHaveLength(12);
+  it("lists every chat under the filter, the waiting line above it; the list takes the keyboard", async () => {
+    const chats = Array.from({ length: 30 }, (_, i) => chat({ id: `c${i}`, title: i === 10 ? "Zed Zulu" : `Chat ${i}` }));
+    await mount(status(), chats, { [RPC.pendingSends]: [{ id: "r1", chatId: "c3", chatTitle: "Chat 3", text: "hi", sessionId: "s1", at: "2026-11-30T10:00:00Z", expiresAt: "2026-11-30T10:15:00Z" }] });
+    expect(screen.getAllByRole("option")).toHaveLength(30);
+    expect(screen.queryByRole("button", { name: /Show all/ })).toBeNull();
+    const list = screen.getByRole("listbox");
+    expect(list.hasAttribute("data-autofocus")).toBe(true);
+    const head = document.querySelector<HTMLElement>(".teams-tab-top")!;
+    expect(within(head).getByRole("button", { name: "1 agent message waiting for approval" })).toBeTruthy();
+    expect(within(head).getByLabelText("Filter chats")).toBeTruthy();
+    expect(head.compareDocumentPosition(list) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    fireEvent.keyDown(list, { key: "/" });
+    expect(document.activeElement).toBe(screen.getByLabelText("Filter chats"));
     fireEvent.change(screen.getByLabelText("Filter chats"), { target: { value: "zulu" } });
     expect(screen.getAllByRole("option").map((o) => o.querySelector(".teams-title")?.textContent)).toEqual(["Zed Zulu"]);
     fireEvent.change(screen.getByLabelText("Filter chats"), { target: { value: "nobody" } });
     expect(screen.getByRole("status").textContent).toBe("No chats match “nobody”");
-    fireEvent.click(screen.getByRole("button", { name: "Show fewer" }));
-    expect(screen.getAllByRole("option")).toHaveLength(FOLDED_ROWS);
   });
 
   it("empty: points to Teams", async () => {

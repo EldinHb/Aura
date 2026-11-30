@@ -100,7 +100,7 @@ function Handle($stream, [string]$text) {
     return $null
   }
   if ($query['state'] -ne $state) {
-    Respond $stream '400 Bad Request' (Page "This is not Aura's current sign-in" "Start the sign-in again in Aura's Teams section.")
+    Respond $stream '400 Bad Request' (Page "This is not Aura's current sign-in" "Start the sign-in again in Aura's Teams tab.")
     return $null
   }
   if ($query.ContainsKey('error')) {

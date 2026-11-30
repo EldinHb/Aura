@@ -1,5 +1,5 @@
 // A stand-in for "@aura/host" in this mod's UI tests (see vitest.config.ts): Aura's store with
-// the fields the mod reads, the list and dialog pieces it uses, and links and focus recorded
+// the fields the mod reads, the list and dialog pieces it uses, and links recorded
 // instead of opened.
 import type { ComponentProps, ReactNode } from "react";
 import { create } from "zustand";
@@ -16,15 +16,9 @@ export const useStore = create<{
 
 /** URLs opened in the system browser. */
 export const opened: string[] = [];
-/** Regions `setFocus` was asked for. */
-export const focused: string[] = [];
 
 export async function openExternal(url: string) {
   opened.push(url);
-}
-
-export function setFocus(region: string) {
-  focused.push(region);
 }
 
 export function ExternalLink({ href, children, ...props }: ComponentProps<"a"> & { href: string }) {

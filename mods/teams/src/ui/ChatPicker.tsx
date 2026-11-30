@@ -5,7 +5,7 @@ import { KeyList, Modal, relTime, useListNav } from "@aura/host";
 import { ChatAvatar } from "./Avatar";
 import { previewOf } from "./format";
 import { openChat, useTeams } from "./store";
-import { matches } from "./TeamsSection";
+import { matches } from "./TeamsTab";
 
 export const PICKER_DIALOG = "pick";
 

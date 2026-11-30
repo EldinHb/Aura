@@ -88,7 +88,8 @@ names the variable that is missing or wrong, and agents get no Teams tools.
 
 - `src/daemon.ts`, `src/daemon/`: the daemon half (Graph, sign-in, polling, agent tools).
 - `src/shared/types.ts`: the contract below.
-- `src/ui.tsx`: the UI half's `activate`: the "Teams" sidebar section, the `chat` view, the
+- `src/ui.tsx`: the UI half's `activate`: the "Teams" sidebar tab `chats` (beside Sessions and
+  Scheduled, with the number of unread chats as its badge), the `chat` view, the
   status-bar item `unread`, the chat picker dialog, the inbox renderer, notification clicks (the
   target is the chat id) and the commands (Open chat…, Sign in, Sign out, Refresh, Open latest
   unread, Mark all as read, Mark as unread, Open in Teams). `when` context keys: `mod.teams.signedIn`,
@@ -97,12 +98,16 @@ names the variable that is missing or wrong, and agents get no Teams tools.
   computer's shown under one (`fallback`).
 - `src/ui/store.ts`: one zustand store of the status, the chat list and a sign-in in progress,
   kept in step with the `status`, `auth` and `chats` events; `markRead` is optimistic.
-- `src/ui/TeamsSection.tsx`: the sidebar section: the states `unconfigured` (the error, naming
-  the variable), `signedOut` (Sign in → `signIn` → `openExternal(authUrl)`), `signingIn` (Cancel,
-  and a field for the browser's address → `completeSignIn`, open at once when `listening` is
-  false), `connecting`, `signedIn` (chats newest first, unread dot and weight, 8 rows then "Show
-  all" with a filter; keys ↑/↓ Home End, Enter, Shift+Enter or ⌘/Ctrl+Enter for an own tab, `/`, `r`, `m` toggles read/unread); a countdown to
-  `retryAt` while throttled or offline.
+- `src/ui/TeamsTab.tsx`: the sidebar tab, filling the sidebar under the tab bar: the states
+  `unconfigured` (the error, naming the variable), `signedOut` (Sign in → `signIn` →
+  `openExternal(authUrl)`), `signingIn` (Cancel, and a field for the browser's address →
+  `completeSignIn`, open at once when `listening` is false), each in the middle of the tab;
+  `connecting`, `signedIn`: at the top what is not up to date (a countdown to `retryAt` while
+  throttled or offline), "N agent messages waiting for approval" and the filter, then every
+  chat, newest first, unread dot and weight, scrolling under them. Showing the tab puts the
+  keyboard in the list; keys ↑/↓ Home End, Enter, Shift+Enter or ⌘/Ctrl+Enter for an own tab,
+  `/` to the filter, `r`, `m` toggles read/unread. Clicking the status-bar item with nothing
+  unread (or with Shift), and Sign in, show the tab.
 - `src/ui/ChatView.tsx`, `useChat.ts`, `Composer.tsx`: a chat in a main-area tab (props
   `{key: chatId, chatId, title}`): messages oldest first with day separators, "Load older" with
   `before`, live additions from `newMessages`/`agentSent`/`chats`, the agent-sent label (the
@@ -344,7 +349,7 @@ plain text.
 
 The descriptions tell agents that these are the user's real chats, that messages go out under the
 user's name, and to confirm with the user when the text was not dictated by them. Signed out,
-every tool fails with "Teams is not signed in — ask the user to sign in in Aura's Teams section."
+every tool fails with "Teams is not signed in — ask the user to sign in in Aura's Teams tab."
 
 ## Threat model
 

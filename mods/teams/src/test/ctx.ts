@@ -1,6 +1,6 @@
 // A stand-in `ctx` (UiApi) for the teams mod's UI tests: daemon calls through a vi.fn whose
-// answers a test sets per RPC, events delivered with `emit`, and the views, dialogs, toasts and
-// context keys it was asked for recorded for the test to read.
+// answers a test sets per RPC, events delivered with `emit`, and the views, dialogs, toasts,
+// context keys, sidebar tab badges and tabs shown it was asked for recorded for the test to read.
 import { vi } from "vitest";
 import type { CommandDef, UiApi } from "@aura/mod-sdk/ui";
 import type { ChatSummary, TeamsMessage, TeamsStatus } from "../shared/types";
@@ -20,6 +20,8 @@ export function fakeCtx(answers: Record<string, Answer> = {}) {
   const context = new Map<string, unknown>();
   const commands = new Map<string, CommandDef>();
   const slots: Record<string, any[]> = {};
+  const badges = new Map<string, { badge: number | string | null; label?: string }>();
+  const shownTabs: string[] = [];
   const rpc = vi.fn(async (name: string, params?: any): Promise<any> => {
     const a = answers[name];
     return typeof a === "function" ? (a as (p: any) => unknown)(params) : a;
@@ -54,7 +56,9 @@ export function fakeCtx(answers: Record<string, Answer> = {}) {
     settings: { get: (k: string) => settings[k], set: async () => {}, onChange: () => () => {} },
     context: { set: (k: string, v: unknown) => void context.set(k, v) },
     ui: {
-      sidebarSection: slot("sidebarSection"),
+      sidebarTab: slot("sidebarTab"),
+      setSidebarTabBadge: (id: string, badge: number | string | null, label?: string) => void badges.set(id, { badge, label }),
+      showSidebarTab: (id: string) => void shownTabs.push(id),
       view: slot("view"),
       statusBarItem: slot("statusBarItem"),
       dialog: slot("dialog"),
@@ -77,6 +81,8 @@ export function fakeCtx(answers: Record<string, Answer> = {}) {
     context,
     commands,
     slots,
+    badges,
+    shownTabs,
     storage,
     settings,
     answers,

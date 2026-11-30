@@ -10,16 +10,16 @@ import { activate } from "../ui";
 import { ChatView } from "./ChatView";
 import { setCtx } from "./ctx";
 import { connect, initialState, useTeams } from "./store";
-import { TeamsSection } from "./TeamsSection";
+import { TeamsTab } from "./TeamsTab";
 
 const MAC = { id: "server-1", name: "Studio Mac", remote: true, fallback: false };
 let off: (() => void) | null = null;
 
-async function section(s: TeamsStatus) {
+async function tab(s: TeamsStatus) {
   const fake = fakeCtx({ [RPC.status]: s, [RPC.chats]: { chats: [], lastSync: null } });
   fake.setComputer(MAC);
   off = connect();
-  render(<TeamsSection focused />);
+  render(<TeamsTab focused />);
   await act(async () => {});
   return fake;
 }
@@ -34,26 +34,26 @@ describe("Teams on a paired computer", () => {
   });
 
   it("signed out: says to sign in on that computer, offers no sign-in here", async () => {
-    const f = await section(status({ state: "signedOut" }));
+    const f = await tab(status({ state: "signedOut" }));
     expect(screen.getByText("Sign in to Teams on Studio Mac. Its chats then show here.")).toBeTruthy();
     expect(screen.queryByRole("button")).toBeNull();
     expect(f.rpc).not.toHaveBeenCalledWith(RPC.signIn, expect.anything());
   });
 
   it("unconfigured or signing in: points there too", async () => {
-    await section(status({ state: "unconfigured", error: "AURA_TEAMS_CLIENT_ID is not set", errorKind: "config" }));
+    await tab(status({ state: "unconfigured", error: "AURA_TEAMS_CLIENT_ID is not set", errorKind: "config" }));
     expect(screen.getByText(/Teams is not set up on Studio Mac/)).toBeTruthy();
     expect(screen.getByText("AURA_TEAMS_CLIENT_ID is not set")).toBeTruthy();
     cleanup();
     off?.();
     useTeams.setState(initialState);
-    await section(status({ state: "signingIn" }));
+    await tab(status({ state: "signingIn" }));
     expect(screen.getByText("Signing in to Teams on Studio Mac… finish it there.")).toBeTruthy();
     expect(screen.queryByRole("button")).toBeNull();
   });
 
   it("an expired sign-in: sign in again there", async () => {
-    await section(status({ state: "signedIn", errorKind: "auth", error: "The sign-in expired" }));
+    await tab(status({ state: "signedIn", errorKind: "auth", error: "The sign-in expired" }));
     expect(screen.getByText("Sign in again on Studio Mac.")).toBeTruthy();
     expect(screen.queryByRole("button", { name: "Sign in again" })).toBeNull();
   });

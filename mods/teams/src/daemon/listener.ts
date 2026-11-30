@@ -101,7 +101,7 @@ def handle(conn, data):
         return None
     if query.get("state") != state:
         respond(conn, "400 Bad Request", page("This is not Aura's current sign-in",
-                "Start the sign-in again in Aura's Teams section."))
+                "Start the sign-in again in Aura's Teams tab."))
         return None
     if "error" in query:
         respond(conn, "200 OK", page("Sign-in did not finish",
