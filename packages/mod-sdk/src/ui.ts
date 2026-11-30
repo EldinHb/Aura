@@ -173,6 +173,17 @@ export interface UiApi {
   activeView(): { id: string; props: any } | null;
   openDialog(id: string, props?: unknown): void;
 
+  /**
+   * The computer this instance of the UI half belongs to. `remote`: it runs on a paired computer
+   * the window shows (its daemon half, sign-ins and data are there; only the names in its
+   * `remote` section work). `fallback`: this computer's instance, shown while the window shows a
+   * paired computer that does not offer this mod: say so before anything that acts as the user
+   * (Aura labels its pieces with `name`). Read it when you act; it changes as the window switches.
+   */
+  readonly computer: { readonly id: string; readonly name: string; readonly remote: boolean; readonly fallback: boolean };
+  /** Called when `computer.fallback` changes. */
+  onComputerChange(fn: (computer: UiApi["computer"]) => void): Disposer;
+
   /** Which window this UI half runs in: the main one, or a detached session window. Announce things from "main" only. */
   readonly window: "main" | "session";
   /** A desktop notification; clicking it calls `onNotificationClick` with `target`. */

@@ -83,6 +83,83 @@ impl Permissions {
     }
 }
 
+/// Most names in one list of a `remote` section.
+pub const MAX_REMOTE_NAMES: usize = 64;
+
+/// `mod.json`'s `remote` section: what paired computers may use of this mod,
+/// once the user also allowed it on this computer (see
+/// docs/design/remote-mods.md). Absent: never offered to paired computers.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct RemoteSpec {
+    /// `aura.rpc.handle` names paired computers may call.
+    pub rpc: Vec<String>,
+    /// `aura.emit` names forwarded to them.
+    pub events: Vec<String>,
+    /// Setting keys whose values they may read.
+    pub settings: Vec<String>,
+    /// Its `aura.inbox` items go to them.
+    pub inbox: bool,
+    /// Its `aura.notify` notifications go to them.
+    pub notify: bool,
+}
+
+impl RemoteSpec {
+    /// What both `self` and `other` allow: per list the names in both, the
+    /// switches only when both are on. Order follows `self`.
+    pub fn intersect(&self, other: &RemoteSpec) -> RemoteSpec {
+        let both = |a: &[String], b: &[String]| -> Vec<String> {
+            a.iter().filter(|n| b.contains(n)).cloned().collect()
+        };
+        RemoteSpec {
+            rpc: both(&self.rpc, &other.rpc),
+            events: both(&self.events, &other.events),
+            settings: both(&self.settings, &other.settings),
+            inbox: self.inbox && other.inbox,
+            notify: self.notify && other.notify,
+        }
+    }
+
+    /// Whether `self` allows nothing `granted` does not.
+    pub fn within(&self, granted: &RemoteSpec) -> bool {
+        self.intersect(granted) == *self
+    }
+
+    fn validate(&self, id: &str, settings: &[Setting]) -> Result<()> {
+        for (what, names) in [
+            ("rpc", &self.rpc),
+            ("events", &self.events),
+            ("settings", &self.settings),
+        ] {
+            if names.len() > MAX_REMOTE_NAMES {
+                bail!(
+                    "{id}: remote.{what} lists {} names; the limit is {MAX_REMOTE_NAMES}",
+                    names.len()
+                );
+            }
+            for (i, n) in names.iter().enumerate() {
+                if !valid_remote_name(n) {
+                    bail!("{id}: remote.{what} name {n:?} must be 1–64 letters, digits or underscores");
+                }
+                if names[..i].contains(n) {
+                    bail!("{id}: remote.{what} lists {n:?} twice");
+                }
+            }
+        }
+        for key in &self.settings {
+            if !settings.iter().any(|s| &s.key == key) {
+                bail!("{id}: remote.settings names {key:?}, which is not one of its settings");
+            }
+        }
+        Ok(())
+    }
+}
+
+/// A name in a `remote` list: an RPC, event or setting name, exactly.
+pub fn valid_remote_name(n: &str) -> bool {
+    !n.is_empty() && n.len() <= 64 && n.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Setting {
@@ -121,6 +198,9 @@ pub struct Manifest {
     pub permissions: Permissions,
     #[serde(default)]
     pub settings: Vec<Setting>,
+    /// What paired computers may use; None: never offered to them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub remote: Option<RemoteSpec>,
 }
 
 pub fn valid_id(id: &str) -> bool {
@@ -206,6 +286,9 @@ impl Manifest {
         if self.daemon.is_none() && self.ui.is_none() {
             bail!("{}: a mod needs a daemon or a ui entry", self.id);
         }
+        if let Some(r) = &self.remote {
+            r.validate(&self.id, &self.settings)?;
+        }
         Ok(())
     }
 
@@ -278,6 +361,77 @@ mod tests {
             ..approved.clone()
         };
         assert!(!other.within(&approved));
+    }
+
+    fn manifest(remote: serde_json::Value) -> Manifest {
+        serde_json::from_value(serde_json::json!({
+            "id": "m", "name": "M", "version": "1.0.0", "apiVersion": 1, "ui": "ui.js",
+            "settings": [{"key": "poll", "type": "number", "label": "Poll"}],
+            "remote": remote,
+        }))
+        .unwrap()
+    }
+
+    fn validate(remote: serde_json::Value) -> Result<()> {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("ui.js"), "export default () => {}").unwrap();
+        manifest(remote).validate(dir.path())
+    }
+
+    #[test]
+    fn remote_section_parses_with_defaults() {
+        let m = manifest(serde_json::json!({"rpc": ["status"]}));
+        let r = m.remote.unwrap();
+        assert_eq!(r.rpc, vec!["status"]);
+        assert!(r.events.is_empty() && r.settings.is_empty() && !r.inbox && !r.notify);
+        let none: Manifest = serde_json::from_value(serde_json::json!({
+            "id": "m", "name": "M", "version": "1.0.0", "apiVersion": 1, "ui": "ui.js"
+        }))
+        .unwrap();
+        assert!(none.remote.is_none());
+    }
+
+    #[test]
+    fn remote_names_are_checked() {
+        assert!(
+            validate(serde_json::json!({"rpc": ["status", "send_now"], "settings": ["poll"]}))
+                .is_ok()
+        );
+        for bad in [
+            serde_json::json!({"rpc": ["*"]}),
+            serde_json::json!({"rpc": ["a.b"]}),
+            serde_json::json!({"rpc": [""]}),
+            serde_json::json!({"events": ["x", "x"]}),
+            serde_json::json!({"settings": ["missing"]}),
+            serde_json::json!({"rpc": (0..65).map(|i| format!("n{i}")).collect::<Vec<_>>()}),
+        ] {
+            assert!(validate(bad.clone()).is_err(), "{bad} should be refused");
+        }
+    }
+
+    #[test]
+    fn remote_specs_intersect() {
+        let manifest = RemoteSpec {
+            rpc: vec!["a".into(), "b".into(), "c".into()],
+            events: vec!["e".into()],
+            settings: vec!["s".into()],
+            inbox: true,
+            notify: true,
+        };
+        let granted = RemoteSpec {
+            rpc: vec!["b".into(), "a".into()],
+            events: vec![],
+            settings: vec!["s".into()],
+            inbox: true,
+            notify: false,
+        };
+        let eff = manifest.intersect(&granted);
+        assert_eq!(eff.rpc, vec!["a", "b"]);
+        assert!(eff.events.is_empty());
+        assert_eq!(eff.settings, vec!["s"]);
+        assert!(eff.inbox && !eff.notify);
+        assert!(!manifest.within(&granted));
+        assert!(eff.within(&granted));
     }
 
     #[test]

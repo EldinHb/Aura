@@ -22,6 +22,24 @@ export interface ModSetting {
   options?: Array<{ value: string; label: string }>;
 }
 
+/**
+ * What paired computers may use of this mod (docs/design/remote-mods.md). Absent: never offered
+ * to them. Even then the user must also turn on "Allow paired computers to use this mod" on this
+ * computer; until then, nothing is. Names are exact (letters, digits, `_`), no wildcards.
+ */
+export interface ModRemote {
+  /** `aura.rpc.handle` names paired computers may call. Leave out anything that signs in, signs out or changes this computer's set-up. */
+  rpc?: string[];
+  /** `aura.emit` names forwarded to them. */
+  events?: string[];
+  /** Setting keys whose values they may read (never write). */
+  settings?: string[];
+  /** Its `aura.inbox` items go to them. */
+  inbox?: boolean;
+  /** Its `aura.notify` notifications go to them. */
+  notify?: boolean;
+}
+
 export interface ModManifest {
   id: string;
   name: string;
@@ -35,4 +53,5 @@ export interface ModManifest {
   dependsOn?: Record<string, string>;
   permissions?: ModPermissions;
   settings?: ModSetting[];
+  remote?: ModRemote;
 }

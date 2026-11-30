@@ -779,6 +779,24 @@ declare namespace Aura {
     options?: Array<{ value: string; label: string }>;
   }
 
+  /**
+   * What paired computers may use of this mod (docs/design/remote-mods.md). Absent: never offered
+   * to them. Even then the user must also turn on "Allow paired computers to use this mod" on this
+   * computer; until then, nothing is. Names are exact (letters, digits, `_`), no wildcards.
+   */
+  export interface ModRemote {
+    /** `aura.rpc.handle` names paired computers may call. Leave out anything that signs in, signs out or changes this computer's set-up. */
+    rpc?: string[];
+    /** `aura.emit` names forwarded to them. */
+    events?: string[];
+    /** Setting keys whose values they may read (never write). */
+    settings?: string[];
+    /** Its `aura.inbox` items go to them. */
+    inbox?: boolean;
+    /** Its `aura.notify` notifications go to them. */
+    notify?: boolean;
+  }
+
   export interface ModManifest {
     id: string;
     name: string;
@@ -792,6 +810,7 @@ declare namespace Aura {
     dependsOn?: Record<string, string>;
     permissions?: ModPermissions;
     settings?: ModSetting[];
+    remote?: ModRemote;
   }
 
   // ---- The daemon half: activate(aura: DaemonApi) ----
@@ -809,11 +828,18 @@ declare namespace Aura {
   export type Disposer = () => void;
   export type Json = null | boolean | number | string | Json[] | { [key: string]: Json };
 
+  /** A paired computer that (directly or through other mods) made a call. `deviceId` identifies it; `deviceName` is its own claim, for people. */
+  export type RemoteOrigin = { deviceId: string; deviceName: string };
+
   /** Who called an `aura.rpc.handle` method. */
   export type Caller =
     | { kind: "user" } // the desktop app or the `aura` CLI
-    | { kind: "mod"; id: string } // another mod through aura.mods.call
-    | { kind: "session"; sessionId: string }; // an orchestrator tool call
+    | { kind: "mod"; id: string; via?: RemoteOrigin } // another mod through aura.mods.call; `via`: a paired computer's call led to it (set by Aura, not by that mod)
+    | { kind: "session"; sessionId: string } // an orchestrator tool call
+    | ({ kind: "remote" } & RemoteOrigin); // a paired computer, for a name in this mod's `remote.rpc`
+
+  /** The paired computer behind a call, directly or through other mods; null for the user, a session or a local mod. */
+  export function remoteOrigin(caller: Caller | undefined | null): RemoteOrigin | null;
 
   /** Error thrown by host calls. `code` is stable; `message` is for people. */
   export interface HostError extends Error {
@@ -1269,6 +1295,17 @@ declare namespace Aura {
     /** The mod view that is open, if it is one of this mod's. */
     activeView(): { id: string; props: any } | null;
     openDialog(id: string, props?: unknown): void;
+
+    /**
+     * The computer this instance of the UI half belongs to. `remote`: it runs on a paired computer
+     * the window shows (its daemon half, sign-ins and data are there; only the names in its
+     * `remote` section work). `fallback`: this computer's instance, shown while the window shows a
+     * paired computer that does not offer this mod: say so before anything that acts as the user
+     * (Aura labels its pieces with `name`). Read it when you act; it changes as the window switches.
+     */
+    readonly computer: { readonly id: string; readonly name: string; readonly remote: boolean; readonly fallback: boolean };
+    /** Called when `computer.fallback` changes. */
+    onComputerChange(fn: (computer: UiApi["computer"]) => void): Disposer;
 
     /** Which window this UI half runs in: the main one, or a detached session window. Announce things from "main" only. */
     readonly window: "main" | "session";

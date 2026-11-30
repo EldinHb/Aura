@@ -13,11 +13,23 @@ import type { CoreEvent, CreateSessionOpts, Session } from "./core";
 export type Disposer = () => void;
 export type Json = null | boolean | number | string | Json[] | { [key: string]: Json };
 
+/** A paired computer that (directly or through other mods) made a call. `deviceId` identifies it; `deviceName` is its own claim, for people. */
+export type RemoteOrigin = { deviceId: string; deviceName: string };
+
 /** Who called an `aura.rpc.handle` method. */
 export type Caller =
   | { kind: "user" } // the desktop app or the `aura` CLI
-  | { kind: "mod"; id: string } // another mod through aura.mods.call
-  | { kind: "session"; sessionId: string }; // an orchestrator tool call
+  | { kind: "mod"; id: string; via?: RemoteOrigin } // another mod through aura.mods.call; `via`: a paired computer's call led to it (set by Aura, not by that mod)
+  | { kind: "session"; sessionId: string } // an orchestrator tool call
+  | ({ kind: "remote" } & RemoteOrigin); // a paired computer, for a name in this mod's `remote.rpc`
+
+/** The paired computer behind a call, directly or through other mods; null for the user, a session or a local mod. */
+export function remoteOrigin(caller: Caller | undefined | null): RemoteOrigin | null {
+  if (!caller) return null;
+  if (caller.kind === "remote") return { deviceId: caller.deviceId, deviceName: caller.deviceName };
+  if (caller.kind === "mod" && caller.via) return caller.via;
+  return null;
+}
 
 /** Error thrown by host calls. `code` is stable; `message` is for people. */
 export interface HostError extends Error {

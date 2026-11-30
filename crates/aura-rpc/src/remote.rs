@@ -74,6 +74,16 @@ pub const REMOTE_ALLOWED_METHODS: &[&str] = &[
     "template.delete",
 ];
 
+/// The mod methods a paired device may call (docs/design/remote-mods.md §4),
+/// besides `mod.<id>.<name>` for the names a mod offers it. Each answers only
+/// for mods that opted in (`remote` in mod.json) and that the user allowed on
+/// this computer; the mod host decides that per call.
+pub const REMOTE_MOD_METHODS: &[&str] =
+    &["mods.remote_list", "mods.remote_ui", "mods.remote_inbox"];
+
+/// The prefix of a mod's own methods (`mod.<id>.<name>`).
+pub const REMOTE_MOD_PREFIX: &str = "mod.";
+
 pub const DEFAULT_PORT: u16 = 7443;
 pub const DEFAULT_BIND: &str = "0.0.0.0";
 /// How long a pairing code works.
