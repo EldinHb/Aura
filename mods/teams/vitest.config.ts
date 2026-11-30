@@ -22,5 +22,8 @@ export default defineConfig({
     // Daemon tests run in node; UI tests opt into jsdom with `// @vitest-environment jsdom`.
     environment: "node",
     include: ["src/**/*.test.ts", "src/**/*.test.tsx"],
+    // CI's Windows runners are slow and uneven: a cold Intl call or a python3 start
+    // there took over 5 s once, while the same run passed the time before.
+    testTimeout: 30_000,
   },
 });
