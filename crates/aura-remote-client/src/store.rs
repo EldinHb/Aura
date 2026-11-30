@@ -4,7 +4,7 @@
 
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 
 /// A paired computer. `id` is its `serverId`.
@@ -26,6 +26,11 @@ pub struct RemoteEntry {
     pub device_id: String,
     /// RFC 3339.
     pub paired_at: String,
+    /// The remote's mod UI code the user let run in this app: mod id → the
+    /// `uiSha256` approved (docs/design/remote-mods.md §6). Pairing again
+    /// starts with none.
+    #[serde(default)]
+    pub mod_trust: BTreeMap<String, String>,
 }
 
 impl RemoteEntry {
@@ -118,6 +123,40 @@ impl Registry {
         Ok(e)
     }
 
+    /// Trust remote `id`'s UI code of mod `mod_id` whose `uiSha256` is
+    /// `sha256` (64 hex characters), replacing what was trusted for that mod.
+    pub fn set_mod_trust(&mut self, id: &str, mod_id: &str, sha256: &str) -> Result<RemoteEntry> {
+        if !valid_mod_id(mod_id) {
+            anyhow::bail!("{mod_id:?} is not a mod id");
+        }
+        let sha = sha256.to_ascii_lowercase();
+        if sha.len() != 64 || !sha.bytes().all(|b| b.is_ascii_hexdigit()) {
+            anyhow::bail!("a uiSha256 is 64 hexadecimal characters");
+        }
+        self.update(id, |e| {
+            e.mod_trust.insert(mod_id.to_string(), sha);
+        })
+    }
+
+    /// Stop trusting remote `id`'s UI code of mod `mod_id` (fine when it was not trusted).
+    pub fn remove_mod_trust(&mut self, id: &str, mod_id: &str) -> Result<RemoteEntry> {
+        self.update(id, |e| {
+            e.mod_trust.remove(mod_id);
+        })
+    }
+
+    fn update(&mut self, id: &str, f: impl FnOnce(&mut RemoteEntry)) -> Result<RemoteEntry> {
+        let e = self
+            .entries
+            .iter_mut()
+            .find(|e| e.id == id)
+            .with_context(|| format!("no remote computer {id}"))?;
+        f(e);
+        let e = e.clone();
+        self.save()?;
+        Ok(e)
+    }
+
     /// Forget `id`; false when it was not there.
     pub fn remove(&mut self, id: &str) -> Result<bool> {
         let before = self.entries.len();
@@ -157,6 +196,16 @@ impl Registry {
             .with_context(|| format!("writing {}", self.path.display()))?;
         Ok(())
     }
+}
+
+/// A mod id as aurad accepts one: lowercase letters, digits and dashes, not starting with a dash.
+fn valid_mod_id(id: &str) -> bool {
+    !id.is_empty()
+        && id.len() <= 64
+        && !id.starts_with('-')
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
 }
 
 /// Where device tokens are kept, by remote id.
@@ -241,7 +290,54 @@ mod tests {
             fingerprint: "ab".repeat(32),
             device_id: "dev".into(),
             paired_at: "2026-11-28T10:00:00Z".into(),
+            mod_trust: BTreeMap::new(),
         }
+    }
+
+    #[test]
+    fn mod_trust_is_kept_checked_and_dropped_on_re_pairing() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("remotes.json");
+        let mut r = Registry::load(&path).unwrap();
+        r.upsert(entry("a")).unwrap();
+        let sha = "AB".repeat(32);
+        r.set_mod_trust("a", "teams", &sha).unwrap();
+        assert!(r.set_mod_trust("a", "Teams", &"ab".repeat(32)).is_err());
+        assert!(r.set_mod_trust("a", "teams", "abc").is_err());
+        assert!(r.set_mod_trust("a", "teams", &"zz".repeat(32)).is_err());
+        assert!(r.set_mod_trust("nope", "teams", &"ab".repeat(32)).is_err());
+        let r2 = Registry::load(&path).unwrap();
+        assert_eq!(
+            r2.get("a").unwrap().mod_trust.get("teams"),
+            Some(&"ab".repeat(32))
+        );
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(text.contains("\"modTrust\""), "{text}");
+        r.remove_mod_trust("a", "teams").unwrap();
+        r.remove_mod_trust("a", "teams").unwrap();
+        assert!(r.get("a").unwrap().mod_trust.is_empty());
+        // Pairing again (a new entry for the same id) trusts nothing.
+        r.set_mod_trust("a", "teams", &"ab".repeat(32)).unwrap();
+        r.upsert(entry("a")).unwrap();
+        assert!(Registry::load(&path)
+            .unwrap()
+            .get("a")
+            .unwrap()
+            .mod_trust
+            .is_empty());
+    }
+
+    #[test]
+    fn a_file_from_before_mod_trust_loads() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("remotes.json");
+        std::fs::write(
+            &path,
+            r#"{"remotes":[{"id":"a","serverName":"S","host":"h","port":7443,"fingerprint":"f","deviceId":"d","pairedAt":"2026-11-28T10:00:00Z"}]}"#,
+        )
+        .unwrap();
+        let r = Registry::load(&path).unwrap();
+        assert!(r.get("a").unwrap().mod_trust.is_empty());
     }
 
     #[test]

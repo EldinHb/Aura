@@ -280,6 +280,32 @@ impl RemoteHub {
             .ok_or_else(|| anyhow!("no remote computer {id}"))
     }
 
+    /// Let remote `id`'s UI code of mod `mod_id`, with `uiSha256` = `sha256`,
+    /// run in this app (docs/design/remote-mods.md §6). The `remote_mod_trust` command.
+    pub fn trust_mod(&self, id: &str, mod_id: &str, sha256: &str) -> Result<RemoteView> {
+        self.inner
+            .registry
+            .lock()
+            .set_mod_trust(id, mod_id, sha256)?;
+        self.view_after_change(id)
+    }
+
+    /// Stop trusting remote `id`'s UI code of mod `mod_id`. Code that already
+    /// ran stays in the window until it reloads. The `remote_mod_untrust` command.
+    pub fn untrust_mod(&self, id: &str, mod_id: &str) -> Result<RemoteView> {
+        self.inner.registry.lock().remove_mod_trust(id, mod_id)?;
+        self.view_after_change(id)
+    }
+
+    fn view_after_change(&self, id: &str) -> Result<RemoteView> {
+        self.inner.notify();
+        self.inner
+            .list()
+            .into_iter()
+            .find(|v| v.entry.id == id)
+            .ok_or_else(|| anyhow!("no remote computer {id}"))
+    }
+
     /// Forget remote `id`: its connections end, its token leaves the keychain.
     /// The remote itself still lists this computer until it is removed there.
     pub async fn remove(&self, id: &str) -> Result<()> {
@@ -424,6 +450,8 @@ impl RemoteHub {
             fingerprint: fingerprint.to_string(),
             device_id: field("deviceId")?,
             paired_at: chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true),
+            // Trust in a computer's mod code does not carry over a new pairing.
+            mod_trust: Default::default(),
         };
         let secrets = self.inner.secrets.clone();
         let (key, value) = (id.clone(), token);
