@@ -60,6 +60,33 @@ impl Listener {
     }
 }
 
+/// `inner`, each of its polls run under [`no_spawning`]: for a library
+/// future that makes its sockets inside a poll, with no hook to make them
+/// ourselves (the HTTP client's connector). The lock is never held across
+/// an await, only while a poll runs, so children wait one poll at most.
+/// `inner` must not start a child process itself.
+pub fn no_spawning_while_polled<F: std::future::Future>(inner: F) -> NoSpawningWhilePolled<F> {
+    NoSpawningWhilePolled {
+        inner: Box::pin(inner),
+    }
+}
+
+/// See [`no_spawning_while_polled`].
+pub struct NoSpawningWhilePolled<F> {
+    inner: std::pin::Pin<Box<F>>,
+}
+
+impl<F: std::future::Future> std::future::Future for NoSpawningWhilePolled<F> {
+    type Output = F::Output;
+    fn poll(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<F::Output> {
+        let _no_children = no_spawning();
+        self.inner.as_mut().poll(cx)
+    }
+}
+
 /// Connect to `addr` over TCP, the socket made under [`no_spawning`].
 pub async fn connect_tcp(addr: SocketAddr) -> io::Result<tokio::net::TcpStream> {
     let socket = {
@@ -76,47 +103,18 @@ pub async fn connect_tcp(addr: SocketAddr) -> io::Result<tokio::net::TcpStream> 
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
-    use std::sync::atomic::{AtomicBool, Ordering};
-    use std::sync::Arc;
     use std::time::Duration;
 
-    /// Run `make_and_close` 300 times while four threads keep starting
-    /// long-running children; it returns whether its socket outlived it.
+    /// Run `make_and_close` 300 times while children keep starting; it
+    /// returns whether its socket outlived it.
     async fn with_children_starting(mut make_and_close: impl AsyncFnMut() -> bool) -> bool {
-        let stop = Arc::new(AtomicBool::new(false));
-        let spawners: Vec<_> = (0..4)
-            .map(|_| {
-                let stop = stop.clone();
-                std::thread::spawn(move || {
-                    let mut children = vec![];
-                    while !stop.load(Ordering::Relaxed) {
-                        let mut c = std::process::Command::new("/bin/sleep");
-                        c.arg("5")
-                            .stdin(std::process::Stdio::null())
-                            .stdout(std::process::Stdio::null())
-                            .stderr(std::process::Stdio::null());
-                        children.push(crate::process::spawn(&mut c).unwrap());
-                        std::thread::sleep(Duration::from_millis(2));
-                    }
-                    for mut c in children {
-                        let _ = c.kill();
-                        let _ = c.wait();
-                    }
-                })
-            })
-            .collect();
-        let mut outlived = false;
+        let _children = crate::test_support::children_starting();
         for _ in 0..300 {
             if make_and_close().await {
-                outlived = true;
-                break;
+                return true;
             }
         }
-        stop.store(true, Ordering::Relaxed);
-        for t in spawners {
-            t.join().unwrap();
-        }
-        outlived
+        false
     }
 
     /// Closed means its port is free at once: no child kept the listener.

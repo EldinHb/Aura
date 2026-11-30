@@ -462,6 +462,8 @@ dependencies = [
  "tempfile",
  "thiserror 2.0.20",
  "tokio",
+ "tower-layer",
+ "tower-service",
  "tracing",
  "uuid",
 ]

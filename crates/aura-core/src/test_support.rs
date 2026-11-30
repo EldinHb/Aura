@@ -62,6 +62,54 @@ pub fn write_script(path: &std::path::Path, content: &str) {
     );
 }
 
+/// Threads that keep starting long-running children (through
+/// [`crate::process::spawn`]) until dropped, then stop and reap them. For
+/// tests that a socket stays out of child processes: one made in the
+/// window before it is marked close-on-exec would end up in a child.
+#[cfg(unix)]
+pub struct ChildrenStarting {
+    stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    threads: Vec<std::thread::JoinHandle<()>>,
+}
+
+#[cfg(unix)]
+pub fn children_starting() -> ChildrenStarting {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let stop = std::sync::Arc::new(AtomicBool::new(false));
+    let threads = (0..4)
+        .map(|_| {
+            let stop = stop.clone();
+            std::thread::spawn(move || {
+                let mut children = vec![];
+                while !stop.load(Ordering::Relaxed) {
+                    let mut c = std::process::Command::new("/bin/sleep");
+                    c.arg("5")
+                        .stdin(std::process::Stdio::null())
+                        .stdout(std::process::Stdio::null())
+                        .stderr(std::process::Stdio::null());
+                    children.push(crate::process::spawn(&mut c).unwrap());
+                    std::thread::sleep(std::time::Duration::from_millis(2));
+                }
+                for mut c in children {
+                    let _ = c.kill();
+                    let _ = c.wait();
+                }
+            })
+        })
+        .collect();
+    ChildrenStarting { stop, threads }
+}
+
+#[cfg(unix)]
+impl Drop for ChildrenStarting {
+    fn drop(&mut self) {
+        self.stop.store(true, std::sync::atomic::Ordering::Relaxed);
+        for t in self.threads.drain(..) {
+            let _ = t.join();
+        }
+    }
+}
+
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;

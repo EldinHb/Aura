@@ -61,6 +61,8 @@ parking_lot = "0.12"
 tempfile = "3"
 bytes = "1"
 reqwest = { version = "0.13", default-features = false, features = ["rustls-no-provider", "http2", "gzip"] }
+tower-layer = "0.3"
+tower-service = "0.3"
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12", "logging"] }
 rcgen = { version = "0.13", default-features = false, features = ["crypto", "pem", "ring"] }

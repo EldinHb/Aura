@@ -46,6 +46,12 @@ pub fn no_spawning() -> parking_lot::RwLockWriteGuard<'static, ()> {
     SPAWNING.write()
 }
 
+/// Whether children are held back right now ([`no_spawning`] is held). For
+/// tests that a socket is made under it.
+pub fn no_spawning_held() -> bool {
+    SPAWNING.is_locked_exclusive()
+}
+
 /// Start `cmd` with its window hidden (see [`hide_window`]), never while a
 /// socket is half made (see [`no_spawning`]).
 pub fn spawn(cmd: &mut std::process::Command) -> std::io::Result<std::process::Child> {
