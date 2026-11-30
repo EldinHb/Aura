@@ -23,14 +23,17 @@
 //   agentSends {chatId}             → AgentSend[]
 //   pendingSends                    → SendRequest[]: agents' messages waiting for the user
 //   approveSend {id}                → TeamsMessage: sends the request's stored text to its chat
+//                                     (from a paired computer: recorded as approval "remote")
 //   rejectSend {id}                 → true
 // Events: status, auth, chats, newMessages, agentSent, messagesChanged, sendRequest,
 // sendRequestResolved.
+// Paired computers (mod.json `remote`, once allowed in Settings › Mods): everything above but
+// signIn, completeSignIn, cancelSignIn and signOut, which are also refused here for them.
 // Agent tools (every session, only while configured): teams_list_chats, teams_read_chat,
 // teams_send_message.
-import { defineDaemon, type DaemonApi } from "@aura/mod-sdk/daemon";
+import { defineDaemon, remoteOrigin, type Caller, type DaemonApi } from "@aura/mod-sdk/daemon";
 import { RPC } from "./shared/types";
-import { Teams, type TeamsOptions } from "./daemon/teams";
+import { Teams, TeamsError, type TeamsOptions } from "./daemon/teams";
 import { toolsWhileConfigured } from "./daemon/tools";
 
 /** Before 0.2 the setting was `agentsMaySend` (boolean): false becomes `agentSending: "off"`. */
@@ -41,6 +44,21 @@ export async function migrateSettings(aura: DaemonApi) {
   await aura.settings.set("agentsMaySend", null);
 }
 
+/**
+ * Signing in and out stays on the computer Teams runs on: the browser's redirect comes back to
+ * its loopback, and a paired computer must not swap or drop its account. mod.json's `remote`
+ * section leaves these out already; this refuses them for paired computers, directly or through
+ * another mod (`via`), whatever that section says.
+ */
+export function onThisComputer<P>(fn: (p: P) => unknown) {
+  return (p: P, caller?: Caller) => {
+    if (remoteOrigin(caller)) {
+      throw new TeamsError("local_only", "Teams signs in and out only on the computer it runs on: do it in Aura there.");
+    }
+    return fn(p);
+  };
+}
+
 export function activate(aura: DaemonApi, opts: TeamsOptions = {}) {
   void migrateSettings(aura).catch((e) => console.warn("teams: could not migrate agentsMaySend", e?.message));
   const teams = new Teams(aura, opts);
@@ -49,10 +67,10 @@ export function activate(aura: DaemonApi, opts: TeamsOptions = {}) {
       await teams.started();
       return teams.status();
     }),
-    aura.rpc.handle(RPC.signIn, () => teams.signIn()),
-    aura.rpc.handle(RPC.completeSignIn, (p) => teams.completeSignIn(p?.redirectUrl)),
-    aura.rpc.handle(RPC.cancelSignIn, () => teams.cancelSignIn()),
-    aura.rpc.handle(RPC.signOut, () => teams.signOut()),
+    aura.rpc.handle(RPC.signIn, onThisComputer(() => teams.signIn())),
+    aura.rpc.handle(RPC.completeSignIn, onThisComputer((p: { redirectUrl?: unknown } | undefined) => teams.completeSignIn(p?.redirectUrl))),
+    aura.rpc.handle(RPC.cancelSignIn, onThisComputer(() => teams.cancelSignIn())),
+    aura.rpc.handle(RPC.signOut, onThisComputer(() => teams.signOut())),
     aura.rpc.handle(RPC.chats, (p) => teams.chats(p?.refresh === true)),
     aura.rpc.handle(RPC.messages, (p) => teams.messages(p?.chatId, p?.before)),
     aura.rpc.handle(RPC.send, (p) => teams.send(p?.chatId, p?.text, p?.html)),
@@ -62,7 +80,8 @@ export function activate(aura: DaemonApi, opts: TeamsOptions = {}) {
     aura.rpc.handle(RPC.refresh, () => teams.chats(true)),
     aura.rpc.handle(RPC.agentSends, (p) => teams.agentSends(p?.chatId)),
     aura.rpc.handle(RPC.pendingSends, () => teams.pendingSends()),
-    aura.rpc.handle(RPC.approveSend, (p) => teams.approveSend(p?.id)),
+    // Approved on a paired computer: recorded with that computer (`approval: "remote"`).
+    aura.rpc.handle(RPC.approveSend, (p, caller) => teams.approveSend(p?.id, remoteOrigin(caller))),
     aura.rpc.handle(RPC.rejectSend, (p) => teams.rejectSend(p?.id)),
     aura.settings.onChange((key) => {
       if (key === "pollSeconds") teams.rescheduleIfPolling();

@@ -11,11 +11,20 @@ import { openInboxItem, TeamsInboxItem } from "./ui/InboxItem";
 import { focusSection, openLatestUnread, StatusItem } from "./ui/StatusItem";
 import { CHAT_VIEW, connect, initialState, markRead, markUnread, message, openChat, refresh, signIn, signOut, unreadChats, useTeams } from "./ui/store";
 import { TeamsSection } from "./ui/TeamsSection";
+import { computerNow } from "./ui/computer";
 
 const KEYWORDS = ["teams", "chat", "microsoft", "message"];
 
 export function activate(ctx: UiApi) {
   setCtx(ctx);
+  // Teams on a paired computer signs in and out there, never from here.
+  ctx.context.set("remote", computerNow().remote);
+  const onHost = () => {
+    const c = computerNow();
+    if (!c.remote) return false;
+    ctx.toast(`Teams signs in and out on ${c.name}: do it in Aura there.`, "info");
+    return true;
+  };
   const report = (what: string) => (e: unknown) => ctx.toast(`${what}: ${message(e)}`, "error");
   const unreadKey = useTeams.subscribe((s) => ctx.context.set("hasUnread", unreadChats(s.chats).length > 0));
   const activeKey = useTeams.subscribe((s) => ctx.context.set("chatOpen", s.activeChatId !== null));
@@ -45,8 +54,9 @@ export function activate(ctx: UiApi) {
       title: "Teams: Sign in",
       group: "Teams",
       keywords: [...KEYWORDS, "login", "account"],
-      when: "!mod.teams.signedIn",
+      when: "!mod.teams.signedIn, !mod.teams.remote",
       run: async () => {
+        if (onHost()) return;
         focusSection();
         await signIn().catch(report("Could not start the Teams sign-in"));
       },
@@ -56,8 +66,9 @@ export function activate(ctx: UiApi) {
       title: "Teams: Sign out",
       group: "Teams",
       keywords: [...KEYWORDS, "logout", "account"],
-      when: "mod.teams.signedIn",
+      when: "mod.teams.signedIn, !mod.teams.remote",
       run: async () => {
+        if (onHost()) return;
         const ok = await ctx.confirm({ title: "Sign out of Teams?", message: "Your chats leave Aura and the saved sign-in is removed. Agents can no longer read or send Teams chats.", danger: true });
         if (ok) await signOut().catch(report("Could not sign out of Teams"));
       },

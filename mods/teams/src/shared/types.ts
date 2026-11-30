@@ -134,10 +134,21 @@ export interface AgentSend {
   /** ISO time. */
   at: string;
   /**
-   * How the send was allowed: "user" (approved in Aura, setting `agentSending` "ask") or
-   * "setting" (`agentSending` "allow"). Missing on records from before approvals existed.
+   * How the send was allowed: "user" (approved in Aura on this computer, setting `agentSending`
+   * "ask"), "remote" (approved in Aura on a paired computer: `approvedBy`) or "setting"
+   * (`agentSending` "allow"). Missing on records from before approvals existed.
    */
-  approval?: "user" | "setting";
+  approval?: AgentSendApproval;
+  /** For `approval: "remote"`: the paired computer. `deviceId` identifies it; `deviceName` is its own claim. */
+  approvedBy?: ApprovedBy;
+}
+
+export type AgentSendApproval = "user" | "remote" | "setting";
+
+/** The paired computer that approved an agent's message (`Caller` kind `remote`). */
+export interface ApprovedBy {
+  deviceId: string;
+  deviceName: string;
 }
 
 export interface TeamsMessage {

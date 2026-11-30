@@ -6,6 +6,8 @@
 // only in `access`. Neither goes into storage, RPC answers, events, notifications or logs.
 import type { DaemonApi, InboxItem } from "@aura/mod-sdk/daemon";
 import type {
+  AgentSendApproval,
+  ApprovedBy,
   AgentSend,
   AgentSending,
   AuthEvent,
@@ -100,7 +102,9 @@ interface AuditRecord {
   sessionId: string;
   text: string;
   at: string;
-  approval: "user" | "setting";
+  approval: AgentSendApproval;
+  /** For `approval: "remote"`: the paired computer that approved it. */
+  approvedBy?: ApprovedBy;
   status: "pending" | "sent" | "failed";
   messageId?: string;
   error?: string;
@@ -899,8 +903,11 @@ export class Teams {
     return [...this.requests.values()].map((p) => p.req).sort((a, b) => a.at.localeCompare(b.at));
   }
 
-  /** The user approves: exactly the stored text goes to the stored chat. */
-  async approveSend(idRaw: unknown): Promise<TeamsMessage> {
+  /**
+   * The user approves: exactly the stored text goes to the stored chat. `by`: the paired computer
+   * the user approved it on (recorded as `approval: "remote"`); null on this computer.
+   */
+  async approveSend(idRaw: unknown, by: ApprovedBy | null = null): Promise<TeamsMessage> {
     // Off the list at once: a second approve, a reject or the timer finds nothing.
     const p = this.takeRequest(idRaw);
     if (!p) throw invalid("No agent message is waiting with that id: it was answered, it expired, or Aura restarted.");
@@ -914,7 +921,7 @@ export class Teams {
     let r: AgentSendResult;
     try {
       // Only for the account it was asked under (p.gen): checked again before it goes out.
-      r = await this.agentSendAudited(p.req.sessionId, p.req.chatId, p.req.text, "user", p.gen);
+      r = await this.agentSendAudited(p.req.sessionId, p.req.chatId, p.req.text, by ? "remote" : "user", p.gen, by);
     } catch (e) {
       done({ outcome: "failed", error: (e as Error).message });
       throw e;
@@ -935,9 +942,17 @@ export class Teams {
    * out (no record, no send), then marked sent or failed. A send that went out but whose record
    * could not be finished is still "sent", with `auditError`, so the agent does not send it twice.
    */
-  async agentSendAudited(sessionId: string, chatId: string, text: string, approval: "user" | "setting", gen: number): Promise<AgentSendResult> {
+  async agentSendAudited(
+    sessionId: string,
+    chatId: string,
+    text: string,
+    approval: AgentSendApproval,
+    gen: number,
+    approvedBy: ApprovedBy | null = null,
+  ): Promise<AgentSendResult> {
     const audit = this.aura.storage.collection<AuditRecord>(AGENT_AUDIT);
-    const rec: AuditRecord = { id: this.uuid(), chatId, sessionId, text, at: new Date(this.now()).toISOString(), approval, status: "pending" };
+    const by = approvedBy ? { approvedBy: { deviceId: approvedBy.deviceId, deviceName: approvedBy.deviceName } } : {};
+    const rec: AuditRecord = { id: this.uuid(), chatId, sessionId, text, at: new Date(this.now()).toISOString(), approval, ...by, status: "pending" };
     try {
       await audit.put(rec.id, rec);
     } catch (e) {
@@ -956,7 +971,7 @@ export class Teams {
     let auditError: string | null = null;
     try {
       await audit.put(rec.id, { ...rec, status: "sent", messageId: message.id });
-      await this.recordAgentSend({ messageId: message.id, chatId, sessionId, text, at: message.at || rec.at, approval });
+      await this.recordAgentSend({ messageId: message.id, chatId, sessionId, text, at: message.at || rec.at, approval, ...by });
     } catch (e) {
       auditError = (e as Error).message;
     }

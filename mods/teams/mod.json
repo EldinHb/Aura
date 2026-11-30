@@ -53,5 +53,36 @@
         }
       ]
     }
-  ]
+  ],
+  "remote": {
+    "rpc": [
+      "status",
+      "chats",
+      "messages",
+      "send",
+      "markRead",
+      "markUnread",
+      "viewing",
+      "refresh",
+      "agentSends",
+      "pendingSends",
+      "approveSend",
+      "rejectSend"
+    ],
+    "events": [
+      "status",
+      "auth",
+      "chats",
+      "newMessages",
+      "agentSent",
+      "messagesChanged",
+      "sendRequest",
+      "sendRequestResolved"
+    ],
+    "settings": [
+      "pollSeconds"
+    ],
+    "inbox": true,
+    "notify": true
+  }
 }

@@ -30,17 +30,18 @@ export function timeLeft(expiresAt: string, now: number): string | null {
   return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`;
 }
 
-export function ApprovalCards({ chatId, onSent }: { chatId: string; onSent: (m: TeamsMessage) => void }) {
+/** `locked`: shown, but not answerable until the user chose this computer's Teams (a fallback view). */
+export function ApprovalCards({ chatId, onSent, locked = false }: { chatId: string; onSent: (m: TeamsMessage) => void; locked?: boolean }) {
   const requests = useTeams((s) => s.requests).filter((r) => r.chatId === chatId);
   if (requests.length === 0) return null;
   return (
     <div className="teams-approvals" role="region" aria-label="Agent messages waiting for your approval">
-      {requests.map((r) => <ApprovalCard key={r.id} request={r} onSent={onSent} />)}
+      {requests.map((r) => <ApprovalCard key={r.id} request={r} onSent={onSent} locked={locked} />)}
     </div>
   );
 }
 
-function ApprovalCard({ request, onSent }: { request: SendRequest; onSent: (m: TeamsMessage) => void }) {
+function ApprovalCard({ request, onSent, locked }: { request: SendRequest; onSent: (m: TeamsMessage) => void; locked: boolean }) {
   const session = useSessionName(request.sessionId);
   const now = useNow(true);
   const left = timeLeft(request.expiresAt, now);
@@ -73,10 +74,10 @@ function ApprovalCard({ request, onSent }: { request: SendRequest; onSent: (m: T
       <div className="teams-approval-text teams-text">{request.text}</div>
       {error && <p className="teams-fail" role="alert">Not sent — {error}</p>}
       <div className="teams-approval-actions">
-        <button type="button" className="btn primary small" disabled={busy !== null || !left} onClick={() => void act("approve")}>
+        <button type="button" className="btn primary small" disabled={busy !== null || !left || locked} onClick={() => void act("approve")}>
           {busy === "approve" ? "Sending…" : "Approve and send"}
         </button>
-        <button type="button" className="btn text small" disabled={busy !== null} onClick={() => void act("reject")}>
+        <button type="button" className="btn text small" disabled={busy !== null || locked} onClick={() => void act("reject")}>
           {busy === "reject" ? "Rejecting…" : "Reject"}
         </button>
       </div>

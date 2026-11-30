@@ -26,12 +26,18 @@ export function fakeCtx(answers: Record<string, Answer> = {}) {
   });
   const confirm = vi.fn(async () => true);
   const settings: Record<string, unknown> = { pollSeconds: 30, notify: true, agentsMaySend: true };
+  let computer = { id: "local", name: "This computer", remote: false, fallback: false };
+  const computerListeners = new Set<(c: typeof computer) => void>();
   const slot = (name: string) => (def: unknown) => {
     (slots[name] ??= []).push(def);
     return () => { slots[name] = slots[name].filter((d) => d !== def); };
   };
   const api = {
     mod: { id: "teams", version: "0.1.0" },
+    get computer() {
+      return computer;
+    },
+    onComputerChange: (fn: (c: typeof computer) => void) => { computerListeners.add(fn); return () => { computerListeners.delete(fn); }; },
     window: "main",
     rpc: (name: string, params?: unknown) => rpc(name, params),
     on: (name: string, fn: Fn) => {
@@ -77,6 +83,11 @@ export function fakeCtx(answers: Record<string, Answer> = {}) {
     emit: (name: string, payload: unknown) => listeners.get(name)?.forEach((fn) => fn(payload)),
     connect: (state: "open" | "closed" | "connecting") => connection.forEach((fn) => fn(state)),
     click: (target: unknown) => clicks.forEach((fn) => fn(target)),
+    /** What `ctx.computer` says from now on; listeners hear of it. */
+    setComputer: (c: Partial<typeof computer>) => {
+      computer = { ...computer, ...c };
+      computerListeners.forEach((fn) => fn(computer));
+    },
   };
 }
 

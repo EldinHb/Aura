@@ -9,6 +9,7 @@ import type { AgentSend, MessageAttachment, TeamsMessage } from "../shared/types
 import { PersonAvatar } from "./Avatar";
 import { Composer } from "./Composer";
 import { ApprovalCards, useSessionName } from "./SendApproval";
+import { useComputer } from "./computer";
 import { clock, dayLabel, membersLine, sameDay, startsGroup } from "./format";
 import { renderBody, safeHref } from "./html";
 import { markRead, markUnread, reportViewing, useTeams, viewingEveryMs } from "./store";
@@ -70,6 +71,11 @@ function Chat({ chatId, fallbackTitle, active }: { chatId: string; fallbackTitle
   // The daemon half does not notify about the chat on screen, and watches it for edits. Each view
   // is its own viewer (a lease that lapses unless repeated); hidden or gone, it shows no chat.
   const [viewerId] = useState(() => crypto.randomUUID());
+  // This computer's Teams under a paired computer that has none: acting as the user here needs
+  // an explicit choice, once per view.
+  const computer = useComputer();
+  const [chosen, setChosen] = useState(false);
+  const gated = computer.fallback && !chosen;
   const focusedNow = useRef(focused);
   focusedNow.current = focused;
   useEffect(() => {
@@ -113,11 +119,16 @@ function Chat({ chatId, fallbackTitle, active }: { chatId: string; fallbackTitle
         </div>
       </header>
       <Messages data={data} />
-      <ApprovalCards chatId={chatId} onSent={(m) => data.add([m])} />
-      {signedIn ? (
-        <Composer title={title} onSend={data.send} />
+      <ApprovalCards chatId={chatId} onSent={(m) => data.add([m])} locked={gated} />
+      {!signedIn ? (
+        <div className="teams-composer"><p className="notice">{computer.remote ? `Sign in to Teams on ${computer.name} to send messages.` : "Sign in to Teams to send messages."}</p></div>
+      ) : gated ? (
+        <div className="teams-composer teams-fallback">
+          <p className="notice">This chat is in {computer.name}'s Teams, not on the computer this window shows.</p>
+          <button type="button" className="btn tonal small" onClick={() => setChosen(true)}>Send from {computer.name}'s Teams</button>
+        </div>
       ) : (
-        <div className="teams-composer"><p className="notice">Sign in to Teams to send messages.</p></div>
+        <Composer title={title} onSend={data.send} />
       )}
     </div>
   );

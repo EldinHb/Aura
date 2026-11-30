@@ -410,6 +410,23 @@ mod tests {
     }
 
     #[test]
+    fn the_teams_mod_offers_a_valid_remote_section_without_its_sign_in() {
+        let m: Manifest =
+            serde_json::from_str(include_str!("../../../mods/teams/mod.json")).unwrap();
+        let r = m
+            .remote
+            .clone()
+            .expect("teams offers itself to paired computers");
+        r.validate(&m.id, &m.settings).unwrap();
+        for name in ["signIn", "completeSignIn", "cancelSignIn", "signOut"] {
+            assert!(
+                !r.rpc.iter().any(|n| n == name),
+                "{name} must stay on the computer"
+            );
+        }
+    }
+
+    #[test]
     fn remote_specs_intersect() {
         let manifest = RemoteSpec {
             rpc: vec!["a".into(), "b".into(), "c".into()],

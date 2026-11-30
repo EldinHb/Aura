@@ -8,6 +8,7 @@ import { ExternalLink, exactTime, relTime, timeAgo, useListNav } from "@aura/hos
 import type { ChatSummary } from "../shared/types";
 import { ChatAvatar } from "./Avatar";
 import { getCtx } from "./ctx";
+import { useComputer } from "./computer";
 import { previewOf } from "./format";
 import { cancelSignIn, completeSignIn, load, message, openChat, refresh, signIn, toggleRead, unreadChats, useTeams } from "./store";
 
@@ -20,11 +21,20 @@ export function TeamsSection({ focused }: Partial<SidebarSectionProps>) {
   const status = useTeams((s) => s.status);
   const loadError = useTeams((s) => s.loadError);
   const authError = useTeams((s) => s.authError);
+  const computer = useComputer();
   if (!status) {
     if (loadError) return <section className="teams-section" aria-label="Teams"><LoadFailed reason={loadError} retry={() => void load()} /></section>;
     return <section className="teams-section" aria-label="Teams" aria-busy><Skeleton /></section>;
   }
   let body;
+  // Teams on a paired computer: its set-up and sign-in are there.
+  if (computer.remote && (status.state === "unconfigured" || status.state === "signedOut" || status.state === "signingIn")) {
+    return (
+      <section className="teams-section" aria-label="Teams">
+        <OnHost name={computer.name} state={status.state} reason={status.state === "unconfigured" ? status.error : authError ?? (status.errorKind === "auth" ? status.error : null)} />
+      </section>
+    );
+  }
   switch (status.state) {
     case "unconfigured":
       body = (
@@ -46,6 +56,22 @@ export function TeamsSection({ focused }: Partial<SidebarSectionProps>) {
       break;
   }
   return <section className="teams-section" aria-label="Teams">{body}</section>;
+}
+
+/** Teams on a paired computer that is not signed in: say where to do it. */
+function OnHost({ name, state, reason }: { name: string; state: "unconfigured" | "signedOut" | "signingIn"; reason: string | null }) {
+  const what =
+    state === "unconfigured"
+      ? `Teams is not set up on ${name}. Set it up there, as the Teams mod's README describes.`
+      : state === "signingIn"
+        ? `Signing in to Teams on ${name}… finish it there.`
+        : `Sign in to Teams on ${name}. Its chats then show here.`;
+  return (
+    <div className="teams-pad">
+      <p className="teams-desc" role="status">{what}</p>
+      {reason && <p className="teams-reason">{reason}</p>}
+    </div>
+  );
 }
 
 function LoadFailed({ reason, retry }: { reason: string; retry: () => void }) {
@@ -301,6 +327,7 @@ function StatusNotice() {
   const loadError = useTeams((s) => s.loadError);
   const refreshing = useTeams((s) => s.refreshing);
   const retry = useRetryIn(status.retryAt);
+  const computer = useComputer();
   if (status.state === "connecting") return <p className="notice teams-note teams-pad" role="status"><span className="dot info pulse" aria-hidden /> Connecting to Teams…</p>;
   if (status.errorKind === "rateLimited") {
     return <p className="notice warn teams-note teams-pad" role="status">Teams is slowing us down — {retry}</p>;
@@ -320,7 +347,7 @@ function StatusNotice() {
     return (
       <div className="teams-pad">
         <p className="notice error teams-note" role="alert">{status.error ?? "The sign-in expired."}</p>
-        <button type="button" className="btn tonal small" onClick={() => void signIn().catch((e) => getCtx()?.toast(message(e), "error"))}>Sign in again</button>
+        {computer.remote ? <p className="teams-hint">Sign in again on {computer.name}.</p> : <button type="button" className="btn tonal small" onClick={() => void signIn().catch((e) => getCtx()?.toast(message(e), "error"))}>Sign in again</button>}
       </div>
     );
   }
