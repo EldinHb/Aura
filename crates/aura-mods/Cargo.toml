@@ -19,6 +19,8 @@ uuid = { workspace = true }
 chrono = { workspace = true }
 parking_lot = { workspace = true }
 reqwest = { workspace = true }
+tower-layer = { workspace = true }
+tower-service = { workspace = true }
 rustls = { workspace = true }
 base64 = "0.22"
 semver = "1"

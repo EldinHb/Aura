@@ -51,9 +51,7 @@ impl Client {
             .stdout(std::process::Stdio::piped())
             .stderr(std::process::Stdio::null())
             .kill_on_drop(true);
-        aura_core::process::hide_window_tokio(&mut cmd);
-        let mut child = cmd
-            .spawn()
+        let mut child = aura_core::process::spawn_tokio(&mut cmd)
             .with_context(|| format!("spawn {binary} app-server"))?;
         let stdin = child.stdin.take().context("stdin")?;
         let stdout = child.stdout.take().context("stdout")?;

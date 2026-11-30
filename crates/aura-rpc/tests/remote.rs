@@ -223,12 +223,37 @@ impl Remote {
 // ---------------------------------------------------------------------------
 // The daemon side.
 
+/// A loopback port to configure remote access on: free now, and not handed to
+/// anyone else who does not ask for it by number.
+///
+/// Binding port 0 and dropping the listener gives a port from the OS's
+/// ephemeral range, and the OS hands it out again as soon as it is free: to a
+/// parallel test's daemon binding port 0, say, while this test's daemon is
+/// restarting on it, which then cannot listen ("Address already in use"). So
+/// pick below every OS's ephemeral range (Linux from 32768, macOS and Windows
+/// from 49152), one port per call in this process. Each process starts in its
+/// own block of ports, by pid, so test processes running at the same time
+/// mostly keep apart too; the bind check skips any port that is in use.
 fn free_port() -> u16 {
-    std::net::TcpListener::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .port()
+    held_port().0
+}
+
+/// Like [`free_port`], with the port still bound by the returned listener.
+fn held_port() -> (u16, std::net::TcpListener) {
+    use std::sync::atomic::{AtomicU32, Ordering};
+    const FIRST: u32 = 20_000;
+    const COUNT: u32 = 12_000;
+    const BLOCK: u32 = 64;
+    static NEXT: AtomicU32 = AtomicU32::new(0);
+    let start = std::process::id() % (COUNT / BLOCK) * BLOCK;
+    loop {
+        let n = NEXT.fetch_add(1, Ordering::Relaxed);
+        assert!(n < COUNT, "no free test port left");
+        let port = (FIRST + (start + n) % COUNT) as u16;
+        if let Ok(held) = std::net::TcpListener::bind(("127.0.0.1", port)) {
+            return (port, held);
+        }
+    }
 }
 
 struct Daemon {
@@ -779,8 +804,7 @@ async fn config_devices_and_certificate_survive_a_restart_and_apply_live() {
 async fn a_taken_port_shows_as_an_error() {
     let dir = tempfile::tempdir().unwrap();
     let d = daemon(dir.path()).await;
-    let taken = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    let port = taken.local_addr().unwrap().port();
+    let (port, taken) = held_port();
     let status = d
         .local
         .call(
@@ -805,6 +829,30 @@ async fn a_taken_port_shows_as_an_error() {
         .await
         .unwrap();
     assert_eq!(status["listening"], json!(true), "{status}");
+}
+
+#[tokio::test]
+async fn a_port_that_comes_free_a_moment_later_is_listened_on() {
+    // As when the daemon this one replaces is still exiting, or a child
+    // process forked just before the old listener closed still holds it.
+    let dir = tempfile::tempdir().unwrap();
+    let d = daemon(dir.path()).await;
+    let (port, held) = held_port();
+    let release = std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_millis(200));
+        drop(held);
+    });
+    let status = d
+        .local
+        .call(
+            "remote.configure",
+            json!({"enabled": true, "bindAddress": "127.0.0.1", "port": port}),
+        )
+        .await
+        .unwrap();
+    release.join().unwrap();
+    assert_eq!(status["listening"], json!(true), "{status}");
+    assert_eq!(status["error"], Value::Null, "{status}");
 }
 
 #[tokio::test]

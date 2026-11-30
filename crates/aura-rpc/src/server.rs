@@ -128,7 +128,7 @@ impl RpcServer {
         remote_mods: Option<Arc<dyn crate::remote::RemoteModGate>>,
     ) -> Result<RpcServer> {
         std::fs::create_dir_all(data_dir)?;
-        let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await?;
+        let listener = aura_core::net::Listener::bind(([127, 0, 0, 1], 0).into())?;
         let port = listener.local_addr()?.port();
         let token = random_token();
         let info = DaemonInfo {
@@ -160,14 +160,7 @@ impl RpcServer {
             .route("/ws", get(ws_handler))
             .route("/healthz", get(|| async { "ok" }))
             .with_state(state);
-        let mut rx = shutdown.subscribe();
-        let handle = tokio::spawn(async move {
-            let _ = axum::serve(listener, app)
-                .with_graceful_shutdown(async move {
-                    let _ = rx.recv().await;
-                })
-                .await;
-        });
+        let handle = tokio::spawn(serve_local(listener, app, shutdown.subscribe()));
         Ok(RpcServer {
             info,
             shutdown,
@@ -176,9 +169,62 @@ impl RpcServer {
         })
     }
 
+    /// Wait until the daemon has shut down (after `shutdown` was sent),
+    /// remote access included: once this returns, its listener is closed.
     pub async fn wait(self) {
         let _ = self.handle.await;
+        self.remote.shutdown().await;
     }
+}
+
+/// Serve the local listener until `shutdown`, then let the requests in
+/// flight finish (as `axum::serve` with graceful shutdown did; an upgraded
+/// WebSocket is on its own by then). Accepting through
+/// [`aura_core::net::Listener`] keeps the connections out of child processes.
+async fn serve_local(
+    listener: aura_core::net::Listener,
+    app: Router,
+    mut shutdown: broadcast::Receiver<()>,
+) {
+    let (stop, stopping) = tokio::sync::watch::channel(());
+    // Every connection holds a receiver; all are gone when the last ends.
+    let (open, open_rx) = tokio::sync::watch::channel(());
+    loop {
+        let tcp = tokio::select! {
+            _ = shutdown.recv() => break,
+            accepted = listener.accept() => match accepted {
+                Ok((tcp, _)) => tcp,
+                Err(e) => {
+                    // Out of file descriptors and the like: do not spin.
+                    tracing::warn!("accept failed: {e}");
+                    tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+                    continue;
+                }
+            },
+        };
+        let service = hyper_util::service::TowerToHyperService::new(app.clone());
+        let mut stopping = stopping.clone();
+        let open = open_rx.clone();
+        tokio::spawn(async move {
+            let builder =
+                hyper_util::server::conn::auto::Builder::new(hyper_util::rt::TokioExecutor::new());
+            let conn =
+                builder.serve_connection_with_upgrades(hyper_util::rt::TokioIo::new(tcp), service);
+            tokio::pin!(conn);
+            tokio::select! {
+                _ = conn.as_mut() => {}
+                _ = stopping.changed() => {
+                    conn.as_mut().graceful_shutdown();
+                    let _ = conn.await;
+                }
+            }
+            drop(open);
+        });
+    }
+    drop(listener);
+    let _ = stop.send(());
+    drop(open_rx);
+    open.closed().await;
 }
 
 fn random_token() -> String {

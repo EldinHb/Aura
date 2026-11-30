@@ -55,7 +55,12 @@ impl RpcClient {
         timeout: std::time::Duration,
     ) -> Result<Self> {
         let url = format!("ws://127.0.0.1:{port}/ws?token={token}");
-        let (ws, _) = tokio::time::timeout(timeout, tokio_tungstenite::connect_async(&url))
+        // Our own socket (see aura_core::net), then the WebSocket over it.
+        let connect = async {
+            let tcp = aura_core::net::connect_tcp(([127, 0, 0, 1], port).into()).await?;
+            anyhow::Ok(tokio_tungstenite::client_async(&url, tcp).await?)
+        };
+        let (ws, _) = tokio::time::timeout(timeout, connect)
             .await
             .map_err(|_| anyhow!("aurad on port {port} did not answer within {timeout:?}"))??;
         let (mut sink, mut stream) = ws.split();

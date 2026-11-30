@@ -91,12 +91,32 @@ async fn daemon(dir: &Path) -> Daemon {
     Daemon { server, local }
 }
 
+/// A loopback port to configure remote access on: free now, and not handed to
+/// anyone else who does not ask for it by number.
+///
+/// Binding port 0 and dropping the listener gives a port from the OS's
+/// ephemeral range, and the OS hands it out again as soon as it is free: to a
+/// parallel test's daemon binding port 0, say, while this test's daemon is
+/// restarting on it, which then cannot listen ("Address already in use"). So
+/// pick below every OS's ephemeral range (Linux from 32768, macOS and Windows
+/// from 49152), one port per call in this process. Each process starts in its
+/// own block of ports, by pid, so test processes running at the same time
+/// mostly keep apart too; the bind check skips any port that is in use.
 fn free_port() -> u16 {
-    std::net::TcpListener::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .port()
+    use std::sync::atomic::{AtomicU32, Ordering};
+    const FIRST: u32 = 20_000;
+    const COUNT: u32 = 12_000;
+    const BLOCK: u32 = 64;
+    static NEXT: AtomicU32 = AtomicU32::new(0);
+    let start = std::process::id() % (COUNT / BLOCK) * BLOCK;
+    loop {
+        let n = NEXT.fetch_add(1, Ordering::Relaxed);
+        assert!(n < COUNT, "no free test port left");
+        let port = (FIRST + (start + n) % COUNT) as u16;
+        if std::net::TcpListener::bind(("127.0.0.1", port)).is_ok() {
+            return port;
+        }
+    }
 }
 
 /// Remote access on, on loopback. Returns (port, fingerprint).

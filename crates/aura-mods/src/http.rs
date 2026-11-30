@@ -49,10 +49,7 @@ impl Http {
         if let Some(c) = self.client.get() {
             return Ok(c);
         }
-        let _ = rustls::crypto::ring::default_provider().install_default();
-        let c = reqwest::Client::builder()
-            .user_agent(concat!("Aura/", env!("CARGO_PKG_VERSION")))
-            .connect_timeout(Duration::from_secs(15))
+        let c = client_builder()
             .build()
             .map_err(|e| ModError::failed(format!("start the HTTP client: {e}")))?;
         Ok(self.client.get_or_init(|| c))
@@ -191,4 +188,113 @@ pub fn host_of(url: &str) -> Result<String, ModError> {
         .host_str()
         .map(|h| h.to_ascii_lowercase())
         .ok_or_else(|| ModError::invalid(format!("{url} has no host")))
+}
+
+/// How the HTTP client is set up.
+fn client_builder() -> reqwest::ClientBuilder {
+    let _ = rustls::crypto::ring::default_provider().install_default();
+    reqwest::Client::builder()
+        .user_agent(concat!("Aura/", env!("CARGO_PKG_VERSION")))
+        .connect_timeout(Duration::from_secs(15))
+        .connector_layer(NoSpawningLayer)
+}
+
+/// Wraps the HTTP client's connector (DNS, proxy, TCP and TLS, all as
+/// reqwest does them) so that its polls run under
+/// [`aura_core::process::no_spawning`]: the connector makes its socket inside
+/// a poll, and a child process started before the socket is marked
+/// close-on-exec (macOS does that in a second step) would keep the
+/// connection open. See [`aura_core::net::no_spawning_while_polled`].
+#[derive(Clone, Copy)]
+struct NoSpawningLayer;
+
+impl<S> tower_layer::Layer<S> for NoSpawningLayer {
+    type Service = NoSpawning<S>;
+    fn layer(&self, inner: S) -> NoSpawning<S> {
+        NoSpawning(inner)
+    }
+}
+
+#[derive(Clone)]
+struct NoSpawning<S>(S);
+
+impl<S: tower_service::Service<R>, R> tower_service::Service<R> for NoSpawning<S> {
+    type Response = S::Response;
+    type Error = S::Error;
+    type Future = aura_core::net::NoSpawningWhilePolled<S::Future>;
+
+    fn poll_ready(
+        &mut self,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<Result<(), S::Error>> {
+        self.0.poll_ready(cx)
+    }
+
+    fn call(&mut self, req: R) -> Self::Future {
+        let _no_children = aura_core::process::no_spawning();
+        aura_core::net::no_spawning_while_polled(self.0.call(req))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::Arc;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    /// Records, when asked for a name, whether children were held back,
+    /// and answers with `addr`. The resolver runs inside the connector, as
+    /// the making of the socket does.
+    struct Recording {
+        addr: std::net::SocketAddr,
+        held: Arc<Mutex<Vec<bool>>>,
+    }
+
+    impl reqwest::dns::Resolve for Recording {
+        fn resolve(&self, _: reqwest::dns::Name) -> reqwest::dns::Resolving {
+            let (addr, held) = (self.addr, self.held.clone());
+            Box::pin(async move {
+                held.lock().push(aura_core::process::no_spawning_held());
+                let addrs: reqwest::dns::Addrs = Box::new(std::iter::once(addr));
+                Ok(addrs)
+            })
+        }
+    }
+
+    /// The client connects (resolving, making its socket) while children
+    /// are held back; requests still work through it.
+    #[tokio::test]
+    async fn the_client_connects_while_no_child_can_start() {
+        let server = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = server.local_addr().unwrap();
+        tokio::spawn(async move {
+            while let Ok((mut s, _)) = server.accept().await {
+                tokio::spawn(async move {
+                    let mut buf = [0u8; 4096];
+                    let mut req = vec![];
+                    while !req.windows(4).any(|w| w == b"\r\n\r\n") {
+                        match s.read(&mut buf).await {
+                            Ok(0) | Err(_) => return,
+                            Ok(n) => req.extend_from_slice(&buf[..n]),
+                        }
+                    }
+                    let _ = s
+                        .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok")
+                        .await;
+                });
+            }
+        });
+        let held = Arc::new(Mutex::new(vec![]));
+        let client = client_builder()
+            .dns_resolver(Arc::new(Recording {
+                addr,
+                held: held.clone(),
+            }))
+            .build()
+            .unwrap();
+        let url = format!("http://aura-test.invalid:{}/", addr.port());
+        let body = client.get(&url).send().await.unwrap().text().await.unwrap();
+        assert_eq!(body, "ok");
+        assert_eq!(*held.lock(), vec![true]);
+    }
 }

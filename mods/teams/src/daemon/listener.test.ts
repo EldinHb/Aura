@@ -8,6 +8,7 @@ import { describe, expect, it } from "vitest";
 import { createTestHost } from "@aura/mod-sdk/testing";
 import { LISTENER_PY, ListenerUnavailable, parseListenerOutput, startListener } from "./listener";
 import { fakePython } from "../test/fixtures";
+import { listenOnFreePort } from "../test/listen";
 import { raw } from "../test/net";
 import { haveProgram } from "../test/shells";
 
@@ -69,13 +70,6 @@ function get(port: number, path: string, host = "127.0.0.1"): Promise<{ status: 
   });
 }
 
-async function until(fn: () => boolean, ms = 5000) {
-  const end = Date.now() + ms;
-  while (!fn()) {
-    if (Date.now() > end) throw new Error("timed out");
-    await new Promise((r) => setTimeout(r, 20));
-  }
-}
 
 describe.skipIf(!python)("the real python3 helper", () => {
   function run(port: number, state: string, wait = 20) {
@@ -87,27 +81,11 @@ describe.skipIf(!python)("the real python3 helper", () => {
     const exit = new Promise<{ code: number | null; out: string }>((r) => child.on("exit", (code) => r({ code, out })));
     return { dir, exit };
   }
-  /** A port from the dynamic range; on a busy machine it may be taken, see `listening`. */
-  const port = () => 49152 + Math.floor(Math.random() * 16000);
-  /**
-   * The helper on a random port, once it is listening (`ready`) or has ended for another reason
-   * than the port; started again on another port when that one is taken (it says port_in_use).
-   * A random port alone made these tests fail now and then on a busy machine.
-   */
-  async function listening(state: string, wait = 20, pick: () => number = port) {
-    for (let i = 0; i < 5; i++) {
-      const p = pick();
-      const r = run(p, state, wait);
-      const ended = { out: null as string | null };
-      void r.exit.then((e) => (ended.out = e.out));
-      await until(() => ended.out !== null || existsSync(join(r.dir, "ready")));
-      if (ended.out === null || !ended.out.includes("port_in_use")) return { ...r, port: p };
-    }
-    throw new Error("every port tried was taken");
-  }
+  /** A listener on a free port (another one is tried when the port is taken or reserved). */
+  const start = (state: string, wait = 20) => listenOnFreePort((port) => run(port, state, wait));
 
   it("answers only the sign-in with the right state, then prints the query and exits", async () => {
-    const { dir, exit, port: p } = await listening("goodstate");
+    const { port: p, dir, exit } = await start("goodstate");
     expect(readFileSync(join(dir, "ready"), "utf8")).toBe(String(p));
     expect((await get(p, "/favicon.ico")).status).toBe(404);
     expect((await get(p, "/?code=x&state=bad")).status).toBe(400);
@@ -122,7 +100,7 @@ describe.skipIf(!python)("the real python3 helper", () => {
   });
 
   it("answers 400 to a request it cannot parse and keeps listening", async () => {
-    const { exit, port: p } = await listening("s");
+    const { port: p, exit } = await start("s");
     expect(await raw(p, "GET //[ HTTP/1.1\r\nHost: x\r\n\r\n")).toMatch(/^HTTP\/1\.1 400 /);
     expect(await raw(p, "\x00\xff garbage\r\n\r\n")).toMatch(/^HTTP\/1\.1 (400|405) /);
     expect((await get(p, "/?code=c&state=s")).status).toBe(200);
@@ -130,7 +108,7 @@ describe.skipIf(!python)("the real python3 helper", () => {
   });
 
   it("escapes Entra's error description in its page", async () => {
-    const { exit, port: p } = await listening("s");
+    const { port: p, exit } = await start("s");
     const r = await get(p, "/?error=access_denied&error_description=%3Cscript%3Ex%3C%2Fscript%3E&state=s");
     expect(r.body).toContain("&lt;script&gt;");
     expect(r.body).not.toContain("<script>");
@@ -138,7 +116,8 @@ describe.skipIf(!python)("the real python3 helper", () => {
   });
 
   it("says port_in_use when the port is taken, and stops on a cancel file", async () => {
-    const first = await listening("s");
+    const first = await start("s");
+    // A second listener on the port the first one holds.
     const second = await run(first.port, "s").exit;
     expect(second.code).toBe(3);
     expect(JSON.parse(second.out)).toEqual({ error: "port_in_use" });
@@ -146,18 +125,8 @@ describe.skipIf(!python)("the real python3 helper", () => {
     expect(JSON.parse((await first.exit).out)).toEqual({ error: "cancelled" });
   });
 
-  it("the tests' own start tries another port when one is taken", async () => {
-    const taken = await listening("s");
-    const tries = [taken.port, port()];
-    const other = await listening("s", 20, () => tries.shift() ?? port());
-    expect(other.port).not.toBe(taken.port);
-    expect(existsSync(join(other.dir, "ready"))).toBe(true);
-    for (const r of [taken, other]) writeFileSync(join(r.dir, "cancel"), "1");
-    await Promise.all([taken.exit, other.exit]);
-  });
-
   it("times out", async () => {
-    const { exit } = await listening("s", 0.3);
+    const { exit } = await start("s", 0.3);
     expect(JSON.parse((await exit).out)).toEqual({ error: "timeout" });
   });
 });

@@ -28,6 +28,55 @@ pub fn hide_window_tokio(cmd: &mut Command) -> &mut Command {
     cmd
 }
 
+/// Held (shared) while a child process starts, and (exclusive) while a socket
+/// that no child may inherit is created.
+///
+/// macOS cannot create a socket that is closed on exec in one step: it is
+/// created, then marked. A child started by another thread in between keeps
+/// the socket for as long as it runs; for the remote-access listener that
+/// means its port stays taken (and open) after Aura closes it. Every child
+/// that `aurad` starts goes through [`spawn`], [`spawn_tokio`] or [`output`]
+/// (terminals too: `aura-pty` closes every inherited descriptor in the child).
+static SPAWNING: parking_lot::RwLock<()> = parking_lot::const_rwlock(());
+
+/// Hold while creating a socket (or accepting a connection) that no child
+/// process may inherit; children wait to start until it is dropped. Keep it
+/// for the system calls only.
+pub fn no_spawning() -> parking_lot::RwLockWriteGuard<'static, ()> {
+    SPAWNING.write()
+}
+
+/// Whether children are held back right now ([`no_spawning`] is held). For
+/// tests that a socket is made under it.
+pub fn no_spawning_held() -> bool {
+    SPAWNING.is_locked_exclusive()
+}
+
+/// Start `cmd` with its window hidden (see [`hide_window`]), never while a
+/// socket is half made (see [`no_spawning`]).
+pub fn spawn(cmd: &mut std::process::Command) -> std::io::Result<std::process::Child> {
+    hide_window(cmd);
+    let _starting = SPAWNING.read();
+    cmd.spawn()
+}
+
+/// [`spawn`] for a tokio command.
+pub fn spawn_tokio(cmd: &mut Command) -> std::io::Result<Child> {
+    hide_window_tokio(cmd);
+    let _starting = SPAWNING.read();
+    cmd.spawn()
+}
+
+/// Run `cmd` to the end, like [`std::process::Command::output`]: no stdin,
+/// stdout and stderr captured. Started with [`spawn`].
+pub fn output(cmd: &mut std::process::Command) -> std::io::Result<std::process::Output> {
+    use std::process::Stdio;
+    cmd.stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    spawn(cmd)?.wait_with_output()
+}
+
 pub struct ProcessGroup {
     id: u32,
 }
@@ -43,7 +92,7 @@ impl Drop for ProcessGroup {
         {
             let mut cmd = std::process::Command::new("taskkill");
             cmd.args(["/PID", &self.id.to_string(), "/T", "/F"]);
-            let _ = hide_window(&mut cmd).spawn();
+            let _ = spawn(&mut cmd);
         }
     }
 }
@@ -51,8 +100,7 @@ pub fn spawn_job(command: &mut Command) -> Result<(Child, ProcessGroup)> {
     #[cfg(unix)]
     command.process_group(0);
     command.kill_on_drop(true);
-    hide_window_tokio(command);
-    let child = command.spawn()?;
+    let child = spawn_tokio(command)?;
     let group = ProcessGroup {
         id: child.id().expect("new child has a process ID"),
     };
@@ -79,12 +127,9 @@ pub fn terminate(pid: u32, force: bool) -> bool {
 pub fn process_name(pid: u32) -> Option<String> {
     #[cfg(unix)]
     {
-        let out = std::process::Command::new("ps")
-            .args(["-o", "comm=", "-p", &pid.to_string()])
-            .stdin(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .output()
-            .ok()?;
+        let out =
+            output(std::process::Command::new("ps").args(["-o", "comm=", "-p", &pid.to_string()]))
+                .ok()?;
         let name = String::from_utf8_lossy(&out.stdout).trim().to_string();
         (out.status.success() && !name.is_empty()).then_some(name)
     }
@@ -367,7 +412,7 @@ fn max_files_per_process() -> Option<u64> {
     (ok && value > 0).then_some(value as u64)
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(all(unix, not(target_os = "macos")))]
 fn max_files_per_process() -> Option<u64> {
     None
 }
