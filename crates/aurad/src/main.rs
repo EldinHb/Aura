@@ -206,18 +206,30 @@ async fn main() -> Result<()> {
         let scheduler = scheduler.clone();
         let mods = mod_host.clone();
         Box::pin(async move {
-            if let Some(result) = scheduler.handle(&call.method, call.params.clone()).await? {
-                return Ok(Some(result));
-            }
-            match mods
-                .handle_as(
+            // A paired device reaches the mods it may use, and nothing else here.
+            let handled = if let Some(device) = &call.remote {
+                mods.handle_remote(
+                    &call.method,
+                    &call.params,
+                    aura_mods::RemoteOrigin {
+                        device_id: device.device_id.clone(),
+                        device_name: device.device_name.clone(),
+                    },
+                )
+                .await
+            } else {
+                if let Some(result) = scheduler.handle(&call.method, call.params.clone()).await? {
+                    return Ok(Some(result));
+                }
+                mods.handle_as(
                     &call.method,
                     &call.params,
                     call.session.as_deref(),
                     call.window,
                 )
                 .await
-            {
+            };
+            match handled {
                 Ok(Some(result)) => return Ok(Some(result)),
                 Ok(None) => {}
                 // A mod's error keeps its code and data for the caller.
@@ -233,6 +245,9 @@ async fn main() -> Result<()> {
                     })
                 }
             }
+            if call.remote.is_some() {
+                anyhow::bail!("{} is not available to paired computers", call.method);
+            }
             git_methods(&call.method, call.params).await
         })
     });
@@ -242,6 +257,7 @@ async fn main() -> Result<()> {
         Some(ext),
         Some(notifications.clone()),
         window_secret,
+        Some(Arc::new(ModGate(mods.clone()))),
     )
     .await?;
     tracing::info!(
@@ -443,6 +459,22 @@ async fn git_methods(method: &str, params: Value) -> Result<Option<Value>> {
     })
     .await??;
     Ok(res)
+}
+
+/// The mod host as remote access's judge of which mods paired devices may
+/// use (docs/design/remote-mods.md §4).
+struct ModGate(aura_mods::ModHost);
+
+impl aura_rpc::remote::RemoteModGate for ModGate {
+    fn admit(&self, mod_id: &str, name: &str) -> std::result::Result<u64, &'static str> {
+        self.0.remote_admit(mod_id, name).map_err(|r| r.code())
+    }
+    fn still_admits(&self, mod_id: &str, name: &str, generation: u64) -> bool {
+        self.0.remote_still_admits(mod_id, name, generation)
+    }
+    fn forwards(&self, notification: &serde_json::Value) -> bool {
+        self.0.remote_forwards(notification)
+    }
 }
 
 #[cfg(test)]

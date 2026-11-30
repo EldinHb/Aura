@@ -84,6 +84,32 @@ pub const REMOTE_MOD_METHODS: &[&str] =
 /// The prefix of a mod's own methods (`mod.<id>.<name>`).
 pub const REMOTE_MOD_PREFIX: &str = "mod.";
 
+/// Largest params of a mod call from a paired device.
+pub const MAX_REMOTE_MOD_PARAMS: usize = 1024 * 1024;
+/// Largest answer of a mod call delivered to a paired device.
+pub const MAX_REMOTE_MOD_RESULT: usize = 8 * 1024 * 1024;
+/// Mod calls one remote connection may have running at once.
+pub const REMOTE_MOD_CALLS_PER_CONNECTION: usize = 8;
+/// Mod calls all remote connections together may have running at once.
+pub const REMOTE_MOD_CALLS_TOTAL: usize = 32;
+/// Mod calls one remote connection may start per [`REMOTE_MOD_RATE_WINDOW`].
+pub const REMOTE_MOD_RATE: u32 = 120;
+pub const REMOTE_MOD_RATE_WINDOW: Duration = Duration::from_secs(10);
+
+/// Which mods paired devices may use, and what of them: the mod host
+/// (docs/design/remote-mods.md §4). Asked on every call, reply and
+/// notification, never cached per connection.
+pub trait RemoteModGate: Send + Sync {
+    /// Whether `mod.<mod_id>.<name>` may be called now. Ok holds the mod's
+    /// grant generation; Err the `data.code` of the refusal.
+    fn admit(&self, mod_id: &str, name: &str) -> std::result::Result<u64, &'static str>;
+    /// Whether the answer to a call admitted under `generation` may still be
+    /// delivered: allowed now, and the grant unchanged since.
+    fn still_admits(&self, mod_id: &str, name: &str, generation: u64) -> bool;
+    /// Whether a notification of the bus (`{method, params}`) may go to paired devices.
+    fn forwards(&self, notification: &serde_json::Value) -> bool;
+}
+
 pub const DEFAULT_PORT: u16 = 7443;
 pub const DEFAULT_BIND: &str = "0.0.0.0";
 /// How long a pairing code works.
@@ -627,6 +653,16 @@ impl RemoteService {
         drop(i);
         let _ = self.kill.send(Kill::Device(device_id.to_string()));
         Ok(())
+    }
+
+    /// The name a paired device gave itself, if it is still paired.
+    pub(crate) fn device_name(&self, device_id: &str) -> Option<String> {
+        self.inner
+            .lock()
+            .devices
+            .iter()
+            .find(|d| d.device_id == device_id)
+            .map(|d| d.name.clone())
     }
 
     pub(crate) fn device_exists(&self, device_id: &str) -> bool {

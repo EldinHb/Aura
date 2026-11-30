@@ -31,6 +31,17 @@ pub struct ExtCall {
     /// secret (`daemon.window_hello`) that the desktop shell gave this daemon
     /// on stdin when it spawned it. Only such a connection may grant approvals.
     pub window: bool,
+    /// The paired device that made the call, when it came over the remote
+    /// listener (only `mods.remote_*` and `mod.<id>.<name>`, already admitted).
+    pub remote: Option<RemoteCaller>,
+}
+
+/// A paired device, as a mod sees it (`Caller` kind `remote`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RemoteCaller {
+    pub device_id: String,
+    /// The name the device gave itself when it paired.
+    pub device_name: String,
 }
 
 /// A fresh random secret (64 hex characters), for tokens and the window secret.
@@ -75,6 +86,8 @@ pub struct AppState {
     pub window_secret: Option<Arc<String>>,
     /// Remote access: the opt-in TLS listener for paired devices.
     pub remote: Arc<crate::remote::RemoteService>,
+    /// Which mods paired devices may use; None: none.
+    pub remote_mods: Option<Arc<dyn crate::remote::RemoteModGate>>,
 }
 
 pub struct RpcServer {
@@ -101,7 +114,7 @@ impl RpcServer {
         ext: Option<ExtHandler>,
         notifications: Option<broadcast::Sender<Value>>,
     ) -> Result<RpcServer> {
-        Self::start_full(manager, data_dir, ext, notifications, None).await
+        Self::start_full(manager, data_dir, ext, notifications, None, None).await
     }
 
     /// Like [`start_with_notifications`](Self::start_with_notifications), with
@@ -112,6 +125,7 @@ impl RpcServer {
         ext: Option<ExtHandler>,
         notifications: Option<broadcast::Sender<Value>>,
         window_secret: Option<String>,
+        remote_mods: Option<Arc<dyn crate::remote::RemoteModGate>>,
     ) -> Result<RpcServer> {
         std::fs::create_dir_all(data_dir)?;
         let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await?;
@@ -137,6 +151,7 @@ impl RpcServer {
             shutdown: shutdown.clone(),
             window_secret: window_secret.map(Arc::new),
             remote: crate::remote::RemoteService::load(data_dir),
+            remote_mods,
         };
         // Off unless the user turned it on; a failure shows in `remote.status`.
         state.remote.apply(&state).await;
@@ -234,6 +249,12 @@ struct RemoteConn {
     slot: parking_lot::Mutex<Option<crate::remote::UnauthSlot>>,
     /// Its `session.git_*` reads running now (see [`REMOTE_GIT_READS_PER_CONNECTION`]).
     git_reads: Arc<tokio::sync::Semaphore>,
+    /// Its mod calls running now (see `REMOTE_MOD_CALLS_PER_CONNECTION`).
+    mod_calls: Arc<tokio::sync::Semaphore>,
+    /// Its `mods.remote_ui` reads running now: one at a time.
+    ui_reads: Arc<tokio::sync::Semaphore>,
+    /// Mod calls started in the current rate window: (window start, count).
+    mod_rate: parking_lot::Mutex<(std::time::Instant, u32)>,
 }
 
 /// `session.git_*` reads one remote connection may run at once; more are
@@ -241,6 +262,9 @@ struct RemoteConn {
 const REMOTE_GIT_READS_PER_CONNECTION: usize = 2;
 /// The same, for all remote connections together.
 static REMOTE_GIT_READS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(8);
+/// Mod calls of all remote connections together (`REMOTE_MOD_CALLS_TOTAL`).
+static REMOTE_MOD_CALLS: tokio::sync::Semaphore =
+    tokio::sync::Semaphore::const_new(crate::remote::REMOTE_MOD_CALLS_TOTAL);
 
 impl RemoteConn {
     fn device(&self) -> Option<String> {
@@ -267,6 +291,14 @@ fn authorize(caller: &Caller, method: &str, params: &Value) -> Result<(), Dispat
     };
     match caller {
         Caller::Remote(_) if crate::remote::REMOTE_ALLOWED_METHODS.contains(&method) => Ok(()),
+        // Mods: which ones, and which of their methods, the mod host decides
+        // in `remote_mod_call`.
+        Caller::Remote(_)
+            if crate::remote::REMOTE_MOD_METHODS.contains(&method)
+                || method.starts_with(crate::remote::REMOTE_MOD_PREFIX) =>
+        {
+            Ok(())
+        }
         Caller::Remote(_) if method == "remote.pair" || method == "remote.auth" => Err(forbidden(
             "this connection is already authenticated".into(),
         )),
@@ -354,6 +386,11 @@ async fn remote_ws_handler(
         deadline: peer.deadline,
         slot: parking_lot::Mutex::new(peer.slot.lock().take()),
         git_reads: Arc::new(tokio::sync::Semaphore::new(REMOTE_GIT_READS_PER_CONNECTION)),
+        mod_calls: Arc::new(tokio::sync::Semaphore::new(
+            crate::remote::REMOTE_MOD_CALLS_PER_CONNECTION,
+        )),
+        ui_reads: Arc::new(tokio::sync::Semaphore::new(1)),
+        mod_rate: parking_lot::Mutex::new((std::time::Instant::now(), 0)),
     });
     // Images go as base64 in the message: 16 MB holds a few.
     ws.max_message_size(crate::remote::MAX_MESSAGE)
@@ -655,8 +692,232 @@ async fn remote_dispatch(
             };
             ok(state.manager.create_session(opts).await?)
         }
+        m if crate::remote::REMOTE_MOD_METHODS.contains(&m)
+            || m.starts_with(crate::remote::REMOTE_MOD_PREFIX) =>
+        {
+            remote_mod_call(state, conn, req).await
+        }
         _ => dispatch(state, attached, req, None, window).await,
     }
+}
+
+/// A paired device's `mods.remote_*` or `mod.<id>.<name>` call
+/// (docs/design/remote-mods.md §4): admitted by the mod host, within the
+/// size and rate limits, and answered only if it is still admitted when the
+/// answer is ready.
+async fn remote_mod_call(
+    state: &AppState,
+    conn: &RemoteConn,
+    req: Request,
+) -> Result<Value, DispatchError> {
+    use crate::remote::{MAX_REMOTE_MOD_PARAMS, REMOTE_MOD_RATE, REMOTE_MOD_RATE_WINDOW};
+    let refused = |code: &str, message: String| DispatchError {
+        code: ERR_FORBIDDEN,
+        message,
+        data: Some(json!({"code": code})),
+    };
+    let busy = |message: &str| DispatchError {
+        code: ERR_INTERNAL,
+        message: message.into(),
+        data: Some(json!({"code": "busy", "retryAfterSecs": 1})),
+    };
+    let not_offered = |what: &str| {
+        refused(
+            "not_offered",
+            format!("{what} is not available to paired computers"),
+        )
+    };
+    let (Some(gate), Some(ext), Some(device)) = (&state.remote_mods, &state.ext, conn.device())
+    else {
+        return Err(not_offered("this mod"));
+    };
+    let Some(device_name) = state.remote.device_name(&device) else {
+        return Err(refused("revoked", "this device was revoked".into()));
+    };
+    let params = req.params.clone();
+    // mod.<id>.<name>: the gate, the limits.
+    let target = req
+        .method
+        .strip_prefix(crate::remote::REMOTE_MOD_PREFIX)
+        .map(|rest| match rest.split_once('.') {
+            Some((id, name)) if !id.is_empty() && !name.is_empty() => {
+                Ok((id.to_string(), name.to_string()))
+            }
+            _ => Err(DispatchError {
+                code: ERR_PARAMS,
+                message: "mod methods are mod.<id>.<name>".into(),
+                data: None,
+            }),
+        })
+        .transpose()?;
+    let mut permits = vec![];
+    let mut generation = None;
+    if let Some((id, name)) = &target {
+        let size = serde_json::to_string(&params).map(|t| t.len()).unwrap_or(0);
+        if size > MAX_REMOTE_MOD_PARAMS {
+            return Err(DispatchError {
+                code: ERR_PARAMS,
+                message: format!(
+                    "params of {size} bytes; a paired computer may send at most {MAX_REMOTE_MOD_PARAMS}"
+                ),
+                data: Some(json!({"code": "too_large"})),
+            });
+        }
+        generation = Some(gate.admit(id, name).map_err(|code| {
+            refused(
+                code,
+                match code {
+                    "not_allowed" => format!(
+                        "mod.{id}.{name} is not one of the methods mod {id} offers paired computers"
+                    ),
+                    _ => format!(
+                        "mod {id} is not available to paired computers (it must offer itself, and be allowed in Settings › Mods on that computer)"
+                    ),
+                },
+            )
+        })?);
+        {
+            let mut rate = conn.mod_rate.lock();
+            if rate.0.elapsed() >= REMOTE_MOD_RATE_WINDOW {
+                *rate = (std::time::Instant::now(), 0);
+            }
+            if rate.1 >= REMOTE_MOD_RATE {
+                return Err(busy("too many mod calls from this device: slow down"));
+            }
+            rate.1 += 1;
+        }
+        permits.push(
+            conn.mod_calls
+                .clone()
+                .try_acquire_owned()
+                .map_err(|_| busy("too many mod calls at once from this device"))?,
+        );
+        let all = REMOTE_MOD_CALLS
+            .try_acquire()
+            .map_err(|_| busy("too many mod calls at once from paired computers"))?;
+        // Held until the answer is ready, like `permits`.
+        let _all = all;
+        return finish_remote_mod_call(
+            state,
+            gate,
+            ext,
+            &device,
+            device_name,
+            req,
+            target,
+            generation,
+            permits,
+        )
+        .await;
+    }
+    if req.method == "mods.remote_ui" {
+        permits.push(
+            conn.ui_reads
+                .clone()
+                .try_acquire_owned()
+                .map_err(|_| busy("one mod UI at a time per device"))?,
+        );
+    }
+    finish_remote_mod_call(
+        state,
+        gate,
+        ext,
+        &device,
+        device_name,
+        req,
+        None,
+        generation,
+        permits,
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn finish_remote_mod_call(
+    state: &AppState,
+    gate: &Arc<dyn crate::remote::RemoteModGate>,
+    ext: &ExtHandler,
+    device: &str,
+    device_name: String,
+    req: Request,
+    target: Option<(String, String)>,
+    generation: Option<u64>,
+    _permits: Vec<tokio::sync::OwnedSemaphorePermit>,
+) -> Result<Value, DispatchError> {
+    let call = ExtCall {
+        method: req.method.clone(),
+        params: req.params,
+        session: None,
+        window: false,
+        remote: Some(RemoteCaller {
+            device_id: device.to_string(),
+            device_name,
+        }),
+    };
+    let answer = match ext(call).await {
+        Ok(Some(v)) => Ok(v),
+        Ok(None) => Err(DispatchError {
+            code: ERR_METHOD,
+            message: format!("unknown method {}", req.method),
+            data: None,
+        }),
+        Err(e) => Err(DispatchError::from(e)),
+    };
+    // Late replies: the device may have been revoked, the mod switched off
+    // or the name taken off its list while the call ran. Then nothing of the
+    // answer, result or error, goes out.
+    let still = state.remote.device_exists(device)
+        && match (&target, generation) {
+            (Some((id, name)), Some(g)) => gate.still_admits(id, name, g),
+            _ => true,
+        };
+    if !still {
+        return Err(DispatchError {
+            code: ERR_FORBIDDEN,
+            message: "no longer allowed for paired computers; the answer was dropped".into(),
+            data: Some(json!({"code": "revoked"})),
+        });
+    }
+    let value = answer?;
+    if target.is_some() {
+        let size = serde_json::to_string(&value).map(|t| t.len()).unwrap_or(0);
+        if size > crate::remote::MAX_REMOTE_MOD_RESULT {
+            return Err(DispatchError {
+                code: ERR_INTERNAL,
+                message: format!(
+                    "the answer has {size} bytes; a paired computer gets at most {}",
+                    crate::remote::MAX_REMOTE_MOD_RESULT
+                ),
+                data: Some(json!({"code": "too_large"})),
+            });
+        }
+    }
+    Ok(value)
+}
+
+/// The notification bus to a paired device: only what the mod host lets
+/// through (`RemoteModGate::forwards`), asked per notification.
+fn spawn_remote_notifications(
+    state: &AppState,
+    tx: mpsc::Sender<Message>,
+) -> Option<tokio::task::JoinHandle<()>> {
+    let gate = state.remote_mods.clone()?;
+    let mut rx = state.notifications.as_ref()?.subscribe();
+    Some(tokio::spawn(async move {
+        loop {
+            let note = match rx.recv().await {
+                Ok(note) if gate.forwards(&note) => note,
+                Ok(_) => continue,
+                Err(broadcast::error::RecvError::Lagged(_)) => {
+                    json!({"method": "notifications.lagged", "params": {}})
+                }
+                Err(_) => break,
+            };
+            if tx.send(Message::Text(note.to_string())).await.is_err() {
+                break;
+            }
+        }
+    }))
 }
 
 /// Core events to one connection, as `event` notifications.
@@ -884,6 +1145,8 @@ async fn handle_socket(socket: WebSocket, state: AppState, caller: Caller) {
         })
     });
 
+    // A paired device's share of the notification bus, once it authenticated.
+    let mut remote_notes: Option<tokio::task::JoinHandle<()>> = None;
     let mut kill = remote.as_ref().map(|_| state.remote.subscribe_kill());
     loop {
         let msg = tokio::select! {
@@ -939,6 +1202,7 @@ async fn handle_socket(socket: WebSocket, state: AppState, caller: Caller) {
                                 // Subscribed before the answer goes out, so
                                 // the client misses no event after it.
                                 ev_task = Some(spawn_event_feed(&state, out_tx.clone()));
+                                remote_notes = spawn_remote_notifications(&state, out_tx.clone());
                                 tracing::info!(peer = %conn.peer, device = ?conn.device(), "remote client authenticated");
                             }
                             let _ = out_tx
@@ -1023,7 +1287,7 @@ async fn handle_socket(socket: WebSocket, state: AppState, caller: Caller) {
             _ => {}
         }
     }
-    if let Some(task) = extra_task {
+    for task in [extra_task, remote_notes].into_iter().flatten() {
         task.abort();
     }
     for task in [ev_task, pty_task].into_iter().flatten() {
@@ -2191,6 +2455,7 @@ async fn dispatch(
                     params: p.clone(),
                     session: session.clone(),
                     window: window.load(std::sync::atomic::Ordering::SeqCst),
+                    remote: None,
                 };
                 if let Some(v) = ext(call).await? {
                     return Ok(v);

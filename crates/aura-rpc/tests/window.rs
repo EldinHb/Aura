@@ -16,9 +16,16 @@ fn ext() -> ExtHandler {
 async fn server(secret: Option<&str>) -> (RpcServer, tempfile::TempDir) {
     let dir = tempfile::tempdir().unwrap();
     let m = Manager::new(Arc::new(MemoryStore::default()), vec![], None);
-    let s = RpcServer::start_full(m, dir.path(), Some(ext()), None, secret.map(str::to_string))
-        .await
-        .unwrap();
+    let s = RpcServer::start_full(
+        m,
+        dir.path(),
+        Some(ext()),
+        None,
+        secret.map(str::to_string),
+        None,
+    )
+    .await
+    .unwrap();
     (s, dir)
 }
 
