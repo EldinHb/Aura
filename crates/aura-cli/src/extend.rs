@@ -57,6 +57,13 @@ pub enum ModsCmd {
         #[arg(short, long)]
         follow: bool,
     },
+    /// Whether paired computers may use a mod (`status`), or stop them (`off`).
+    /// Turning it on is a click in Aura's Settings › Mods on this computer
+    Remote {
+        #[arg(value_enum)]
+        action: RemoteAction,
+        id: String,
+    },
     /// Call a mod's daemon method (mod.<id>.<method>) and print the answer
     Call {
         id: String,
@@ -64,6 +71,14 @@ pub enum ModsCmd {
         /// Parameters as JSON (default {})
         params: Option<String>,
     },
+}
+
+#[derive(clap::ValueEnum, Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RemoteAction {
+    /// What the mod offers paired computers and whether they may use it
+    Status,
+    /// Paired computers may no longer use the mod
+    Off,
 }
 
 #[derive(Subcommand, Debug)]
@@ -742,6 +757,59 @@ pub async fn online(client: &RpcClient, cmd: crate::Cmd, as_json: bool) -> Resul
                 };
                 let v = client.call(&format!("mod.{id}.{method}"), params).await?;
                 println!("{}", serde_json::to_string_pretty(&v)?);
+            }
+            ModsCmd::Remote { action, id } => {
+                if action == RemoteAction::Off {
+                    client
+                        .call("mods.remote_set", json!({"id": id, "enabled": false}))
+                        .await?;
+                }
+                let list = client.call("mods.list", json!({})).await?;
+                let m = list
+                    .as_array()
+                    .and_then(|l| {
+                        l.iter()
+                            .find(|m| m["id"] == id.as_str() && m["broken"].is_null())
+                    })
+                    .with_context(|| format!("no mod {id}; `aura mods list` shows them"))?;
+                if as_json {
+                    let keys = [
+                        "id",
+                        "remote",
+                        "remoteEnabled",
+                        "remoteGranted",
+                        "remoteNeedsReview",
+                    ];
+                    let out: serde_json::Map<String, Value> = keys
+                        .iter()
+                        .map(|k| (k.to_string(), m[*k].clone()))
+                        .collect();
+                    println!("{}", serde_json::to_string_pretty(&Value::Object(out))?);
+                } else if m["remote"].is_null() {
+                    println!("{id} does not offer itself to paired computers (no remote section in its mod.json)");
+                } else if m["remoteEnabled"] != true {
+                    println!("{id}: paired computers may not use it (turn it on in Aura: Settings › Mods › {id})");
+                } else {
+                    let names = |v: &Value| {
+                        v.as_array()
+                            .map(|a| {
+                                a.iter()
+                                    .filter_map(Value::as_str)
+                                    .collect::<Vec<_>>()
+                                    .join(", ")
+                            })
+                            .unwrap_or_default()
+                    };
+                    let g = &m["remoteGranted"];
+                    println!("{id}: paired computers may use it");
+                    println!("  methods:  {}", names(&g["rpc"]));
+                    println!("  events:   {}", names(&g["events"]));
+                    println!("  settings: {}", names(&g["settings"]));
+                    println!("  inbox: {}, notifications: {}", g["inbox"], g["notify"]);
+                    if m["remoteNeedsReview"] == true {
+                        println!("  its mod.json now asks for more; review it in Aura: Settings › Mods › {id}");
+                    }
+                }
             }
             ModsCmd::New { .. } => unreachable!("offline"),
         },
