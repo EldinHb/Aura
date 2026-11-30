@@ -1528,3 +1528,380 @@ async fn ui_reports_cannot_forge_log_lines() {
     );
     assert!(!entry.contains('\u{1b}'));
 }
+
+// ---- Remote mods (docs/design/remote-mods.md) ----
+
+fn device() -> crate::RemoteOrigin {
+    crate::RemoteOrigin {
+        device_id: "dev-1".into(),
+        device_name: "Windows PC".into(),
+    }
+}
+
+/// A paired computer's call; Err carries the ModError code.
+async fn remote(h: &ModHost, method: &str, params: Value) -> Result<Value, String> {
+    match h.handle_remote(method, &params, device()).await {
+        Ok(v) => Ok(v.expect("handled")),
+        Err(e) => Err(e
+            .downcast::<crate::ModError>()
+            .map(|m| m.code)
+            .unwrap_or_else(|e| format!("not a ModError: {e:#}"))),
+    }
+}
+
+fn listed<'a>(list: &'a Value, id: &str) -> &'a Value {
+    list.as_array()
+        .unwrap()
+        .iter()
+        .find(|m| m["id"] == id)
+        .unwrap()
+}
+
+const CHAT: &str = r#"export default (aura) => {
+    aura.rpc.handle("status", (p, caller) => ({caller}));
+    aura.rpc.handle("signIn", () => "signed in");
+    aura.inbox.set([{id: "c1", title: "Chat", at: "2026-11-30T10:00:00Z", unread: true}]);
+}"#;
+
+fn chat_manifest(rpc: &[&str]) -> Value {
+    json!({
+        "ui": "ui.js",
+        "settings": [
+            {"key": "poll", "type": "number", "label": "Poll", "default": 30},
+            {"key": "account", "type": "string", "label": "Account", "default": "me@example.com"}
+        ],
+        "remote": {"rpc": rpc, "events": ["chats"], "settings": ["poll"], "inbox": true, "notify": true}
+    })
+}
+
+async fn chat_setup() -> Setup {
+    let s = setup(
+        &[(
+            "plain",
+            json!({}),
+            r#"export default (aura) => { aura.rpc.handle("status", () => 1); }"#,
+        )],
+        &[],
+    )
+    .await;
+    // Written after start: its ui.js must exist before mod.json names it.
+    let root = s._tmp.path().join("bundled");
+    std::fs::create_dir_all(root.join("chat")).unwrap();
+    std::fs::write(root.join("chat/ui.js"), "export default () => {}").unwrap();
+    write_mod(&root, "chat", chat_manifest(&["status"]), CHAT);
+    s.host.reconcile().await;
+    assert_eq!(
+        state_of(&call(&s.host, "mods.list", json!({})).await.unwrap(), "chat").as_deref(),
+        Some("running")
+    );
+    s
+}
+
+#[tokio::test]
+async fn a_mod_is_remote_only_when_it_opts_in_and_the_window_allows_it() {
+    let s = chat_setup().await;
+    let h = &s.host;
+    // Opted in, but not allowed yet: nothing is offered.
+    assert_eq!(
+        remote(h, "mods.remote_list", json!({})).await.unwrap(),
+        json!([])
+    );
+    assert_eq!(
+        remote(h, "mod.chat.status", json!({})).await.unwrap_err(),
+        "not_offered"
+    );
+    assert_eq!(
+        remote(h, "mods.remote_ui", json!({"id": "chat"}))
+            .await
+            .unwrap_err(),
+        "not_offered"
+    );
+    let list = call(h, "mods.list", json!({})).await.unwrap();
+    assert_eq!(listed(&list, "chat")["remoteEnabled"], false);
+    assert_eq!(listed(&list, "chat")["remote"]["rpc"], json!(["status"]));
+    assert!(listed(&list, "plain")["remote"].is_null());
+
+    // Only the window turns it on; an agent's session never; the CLI may not.
+    let err = call_cli(h, "mods.remote_set", json!({"id": "chat", "enabled": true}))
+        .await
+        .unwrap_err()
+        .downcast::<crate::ModError>()
+        .unwrap();
+    assert_eq!(err.code, "needs_window");
+    assert!(h
+        .handle_as(
+            "mods.remote_set",
+            &json!({"id": "chat", "enabled": true}),
+            Some("s1"),
+            true
+        )
+        .await
+        .is_err());
+    assert!(call(
+        h,
+        "mods.remote_set",
+        json!({"id": "plain", "enabled": true})
+    )
+    .await
+    .is_err());
+    let before = h.remote_admit("chat", "status");
+    let info = call(h, "mods.remote_set", json!({"id": "chat", "enabled": true}))
+        .await
+        .unwrap();
+    assert_eq!(info["remoteEnabled"], true);
+    assert_eq!(info["remoteNeedsReview"], false);
+
+    // Offered: listed with its offered settings only, callable as "remote".
+    let offered = remote(h, "mods.remote_list", json!({})).await.unwrap();
+    assert_eq!(offered.as_array().unwrap().len(), 1);
+    let chat = listed(&offered, "chat");
+    assert_eq!(chat["settingValues"], json!({"poll": 30}));
+    assert_eq!(chat["settings"].as_array().unwrap().len(), 1);
+    assert_eq!(chat["remote"]["rpc"], json!(["status"]));
+    let caller = remote(h, "mod.chat.status", json!({})).await.unwrap();
+    assert_eq!(
+        caller["caller"],
+        json!({"kind": "remote", "deviceId": "dev-1", "deviceName": "Windows PC"})
+    );
+    assert_eq!(
+        remote(h, "mod.chat.signIn", json!({})).await.unwrap_err(),
+        "not_allowed"
+    );
+    assert_eq!(
+        remote(h, "mod.plain.status", json!({})).await.unwrap_err(),
+        "not_offered"
+    );
+    assert_eq!(
+        remote(h, "mods.list", json!({})).await.unwrap_err(),
+        "forbidden"
+    );
+    assert_eq!(
+        remote(
+            h,
+            "mods.remote_set",
+            json!({"id": "chat", "enabled": false})
+        )
+        .await
+        .unwrap_err(),
+        "forbidden"
+    );
+    // The UI half, with the hash paired computers check.
+    let ui = remote(h, "mods.remote_ui", json!({"id": "chat"}))
+        .await
+        .unwrap();
+    let sha = crate::ui_sha256("export default () => {}", None);
+    assert_eq!(ui["uiSha256"], json!(sha));
+    assert_eq!(chat["uiSha256"], json!(sha));
+    let list = call(h, "mods.list", json!({})).await.unwrap();
+    assert_eq!(listed(&list, "chat")["uiSha256"], json!(sha));
+    // Its inbox, and only its.
+    let inbox = remote(h, "mods.remote_inbox", json!({})).await.unwrap();
+    assert_eq!(inbox.as_array().unwrap().len(), 1);
+    assert_eq!(inbox[0]["modId"], "chat");
+
+    // What reaches paired computers of the notification bus.
+    let fwd = |method: &str, params: Value| {
+        h.remote_forwards(&json!({"method": method, "params": params}))
+    };
+    assert!(fwd("mod.chat.chats", json!({})));
+    assert!(!fwd("mod.chat.secret", json!({})));
+    assert!(!fwd("mod.plain.chats", json!({})));
+    assert!(fwd(
+        "mods.settings.changed",
+        json!({"modId": "chat", "key": "poll", "value": 10})
+    ));
+    assert!(!fwd(
+        "mods.settings.changed",
+        json!({"modId": "chat", "key": "account", "value": "x"})
+    ));
+    assert!(fwd("mods.notify", json!({"modId": "chat", "title": "t"})));
+    assert!(!fwd("mods.notify", json!({"modId": "plain", "title": "t"})));
+    assert!(fwd("mods.inbox.changed", json!({"modId": "chat"})));
+    assert!(fwd("mods.remote_changed", json!({})));
+    for other in [
+        "mods.changed",
+        "approval.request",
+        "mods.tools.changed",
+        "event",
+    ] {
+        assert!(!fwd(other, json!({"modId": "chat"})), "{other}");
+    }
+
+    // A reply admitted before a change of the grant is not delivered, even
+    // when the switch went off and on again.
+    let generation = h.remote_admit("chat", "status").unwrap();
+    assert_ne!(Ok(generation), before);
+    assert!(h.remote_still_admits("chat", "status", generation));
+    call_cli(
+        h,
+        "mods.remote_set",
+        json!({"id": "chat", "enabled": false}),
+    )
+    .await
+    .unwrap();
+    assert!(!h.remote_still_admits("chat", "status", generation));
+    assert_eq!(
+        remote(h, "mod.chat.status", json!({})).await.unwrap_err(),
+        "not_offered"
+    );
+    assert!(!fwd("mod.chat.chats", json!({})));
+    call(h, "mods.remote_set", json!({"id": "chat", "enabled": true}))
+        .await
+        .unwrap();
+    assert!(!h.remote_still_admits("chat", "status", generation));
+}
+
+#[tokio::test]
+async fn a_grown_remote_section_waits_for_review_and_a_shrunk_one_applies_at_once() {
+    let s = chat_setup().await;
+    let h = &s.host;
+    call(h, "mods.remote_set", json!({"id": "chat", "enabled": true}))
+        .await
+        .unwrap();
+    let dir = s._tmp.path().join("bundled/chat");
+    let write = |rpc: &[&str]| {
+        let mut m = json!({"id": "chat", "name": "chat", "version": "1.1.0", "apiVersion": 1, "daemon": "daemon.js"});
+        for (k, v) in chat_manifest(rpc).as_object().unwrap() {
+            m[k] = v.clone();
+        }
+        std::fs::write(dir.join("mod.json"), m.to_string()).unwrap();
+    };
+    // Grown: the new name waits for the user; the old one keeps working.
+    write(&["status", "signIn"]);
+    h.reload("chat").await.unwrap();
+    assert!(remote(h, "mod.chat.status", json!({})).await.is_ok());
+    assert_eq!(
+        remote(h, "mod.chat.signIn", json!({})).await.unwrap_err(),
+        "not_allowed"
+    );
+    let list = call(h, "mods.list", json!({})).await.unwrap();
+    assert_eq!(listed(&list, "chat")["remoteNeedsReview"], true);
+    assert_eq!(
+        listed(&list, "chat")["remoteGranted"]["rpc"],
+        json!(["status"])
+    );
+    // A spec beyond the manifest is refused; the manifest's own is accepted.
+    assert!(call(
+        h,
+        "mods.remote_set",
+        json!({"id": "chat", "enabled": true, "spec": {"rpc": ["status", "signIn", "more"]}})
+    )
+    .await
+    .is_err());
+    let spec = listed(&list, "chat")["remote"].clone();
+    call(
+        h,
+        "mods.remote_set",
+        json!({"id": "chat", "enabled": true, "spec": spec}),
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        remote(h, "mod.chat.signIn", json!({})).await.unwrap(),
+        json!("signed in")
+    );
+    // Shrunk: gone at once, no click needed.
+    write(&["signIn"]);
+    h.reload("chat").await.unwrap();
+    assert_eq!(
+        remote(h, "mod.chat.status", json!({})).await.unwrap_err(),
+        "not_allowed"
+    );
+    let list = call(h, "mods.list", json!({})).await.unwrap();
+    assert_eq!(listed(&list, "chat")["remoteNeedsReview"], false);
+}
+
+#[tokio::test]
+async fn a_grant_belongs_to_its_folder() {
+    let s = chat_setup().await;
+    let h = &s.host;
+    call(h, "mods.remote_set", json!({"id": "chat", "enabled": true}))
+        .await
+        .unwrap();
+    assert!(h.remote_admit("chat", "status").is_ok());
+    // A user mod with the same id replaces the bundled one: approved, it runs,
+    // but the grant was given for the other folder.
+    write_mod(
+        &s._tmp.path().join("user"),
+        "chat",
+        chat_manifest(&["status"]),
+        CHAT,
+    );
+    std::fs::write(
+        s._tmp.path().join("user/chat/ui.js"),
+        "export default () => {}",
+    )
+    .unwrap();
+    h.reconcile().await;
+    call(h, "mods.approve", json!({"id": "chat"}))
+        .await
+        .unwrap();
+    let list = call(h, "mods.list", json!({})).await.unwrap();
+    assert_eq!(state_of(&list, "chat").as_deref(), Some("running"));
+    assert_eq!(listed(&list, "chat")["remoteEnabled"], false);
+    assert_eq!(
+        h.remote_admit("chat", "status"),
+        Err(crate::RemoteRefusal::NotOffered)
+    );
+}
+
+#[tokio::test]
+async fn a_remote_origin_follows_calls_between_mods_and_meets_each_gate() {
+    let s = setup(
+        &[
+            (
+                "back",
+                json!({"remote": {"rpc": ["who"]}}),
+                r#"export default (aura) => {
+                    aura.rpc.handle("who", (p, caller) => caller);
+                    aura.rpc.handle("hidden", (p, caller) => caller);
+                }"#,
+            ),
+            (
+                "front",
+                json!({"dependsOn": {"back": "^1"}, "permissions": {"mods": ["back"]}, "remote": {"rpc": ["relay"]}}),
+                r#"export default (aura) => {
+                    aura.rpc.handle("relay", (p) => aura.mods.call("back", p.name, {}));
+                }"#,
+            ),
+        ],
+        &[],
+    )
+    .await;
+    let h = &s.host;
+    call(
+        h,
+        "mods.remote_set",
+        json!({"id": "front", "enabled": true}),
+    )
+    .await
+    .unwrap();
+    // back is not offered: a remote call cannot reach it through front.
+    assert_eq!(
+        remote(h, "mod.front.relay", json!({"name": "who"}))
+            .await
+            .unwrap_err(),
+        "not_offered"
+    );
+    call(h, "mods.remote_set", json!({"id": "back", "enabled": true}))
+        .await
+        .unwrap();
+    let caller = remote(h, "mod.front.relay", json!({"name": "who"}))
+        .await
+        .unwrap();
+    assert_eq!(
+        caller,
+        json!({"kind": "mod", "id": "front", "via": {"deviceId": "dev-1", "deviceName": "Windows PC"}})
+    );
+    assert_eq!(
+        remote(h, "mod.front.relay", json!({"name": "hidden"}))
+            .await
+            .unwrap_err(),
+        "not_allowed"
+    );
+    // The user's own call through front stays the user's: no `via`, no gate.
+    let caller = call_cli(h, "mod.front.relay", json!({"name": "hidden"}))
+        .await
+        .unwrap();
+    assert_eq!(caller, json!({"kind": "mod", "id": "front"}));
+}

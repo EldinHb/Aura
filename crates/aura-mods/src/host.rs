@@ -16,6 +16,9 @@ use std::sync::Arc;
 use std::time::Duration;
 use tokio::sync::broadcast;
 
+mod remote;
+pub use remote::{ui_sha256, RemoteOrigin, RemoteRefusal};
+
 /// The longest a `mod.<id>.<name>` call may take.
 const CALL_TIMEOUT: Duration = Duration::from_secs(15 * 60);
 const LOG_LINES: usize = 300;
@@ -69,6 +72,10 @@ struct SavedState {
     /// folder, so another folder cannot take over an approved mod's id.
     #[serde(default)]
     approved_dirs: BTreeMap<String, String>,
+    /// "Allow paired computers to use this mod", per mod: what the user
+    /// allowed and for which folder (docs/design/remote-mods.md §3).
+    #[serde(default)]
+    remote: BTreeMap<String, remote::RemoteGrant>,
 }
 
 /// Themes whose CSS the user approved: the exact CSS, per theme id and file.
@@ -212,11 +219,14 @@ pub(crate) struct Entry {
     /// Bumped whenever the UI half must load again.
     ui_rev: u64,
     stamp: Stamp,
+    /// The folder's identity (`identity(&dir)`), as grants are tied to it.
+    identity: String,
 }
 
 impl Entry {
     fn new(manifest: Manifest, dir: PathBuf, source: ModSource) -> Entry {
         let stamp = Stamp::of(&dir, &manifest);
+        let identity = identity(&dir);
         Entry {
             manifest,
             dir,
@@ -231,6 +241,7 @@ impl Entry {
             reload_error: None,
             ui_rev: 0,
             stamp,
+            identity,
         }
     }
 }
@@ -259,6 +270,8 @@ pub(crate) struct Inner {
     log_seq: std::sync::atomic::AtomicU64,
     /// `mods.ui_log` rate limit per mod: window start, reports in it, dropped in it.
     ui_reports: Mutex<std::collections::HashMap<String, (std::time::Instant, u32, u32)>>,
+    /// What paired computers may use (see `host/remote.rs`).
+    remote: remote::RemoteState,
 }
 
 #[derive(Clone)]
@@ -287,10 +300,12 @@ impl ModHost {
             lifecycle: Default::default(),
             log_seq: Default::default(),
             ui_reports: Default::default(),
+            remote: Default::default(),
         });
         let host = ModHost(inner);
         host.discover();
         host.migrate_approvals();
+        host.0.load_remote_grants(&host.saved());
         host.forward_events();
         host.start_all().await;
         host.watch_dirs();
@@ -851,6 +866,8 @@ impl ModHost {
 
     fn changed(&self) {
         self.0.broadcast("mods.changed", json!({}));
+        // Paired computers re-read what is offered (they get no `mods.changed`).
+        self.0.broadcast("mods.remote_changed", json!({}));
     }
 
     /// Syntax-check a running mod's UI half in the background (capped read,
@@ -1182,6 +1199,7 @@ impl ModHost {
         };
         Ok(Some(match method {
             "mods.list" => self.list(),
+            "mods.remote_set" => self.remote_set(params, session, window)?,
             "mods.ui_source" => self.ui_source(&id()?)?,
             "mods.enable" | "mods.disable" => {
                 let id = id()?;
@@ -1492,6 +1510,13 @@ impl ModHost {
                 })
             })
             .collect();
+        drop(mods);
+        for m in out.iter_mut() {
+            let id = m["id"].as_str().unwrap_or_default().to_string();
+            if let Value::Object(fields) = self.remote_fields(&saved, &id) {
+                m.as_object_mut().expect("an object").extend(fields);
+            }
+        }
         for (dir, error) in self.0.broken.read().iter() {
             out.push(json!({
                 "id": dir.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default(),

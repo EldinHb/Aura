@@ -9,7 +9,10 @@ pub mod ops;
 pub mod runtime;
 pub mod storage;
 
-pub use host::{bundled_dir_near, Config, ModHost, ModSource};
+pub use host::{
+    bundled_dir_near, ui_sha256, Config, ModHost, ModSource, RemoteOrigin, RemoteRefusal,
+};
+pub use manifest::RemoteSpec;
 pub use runtime::ModError;
 
 #[cfg(test)]

@@ -5,6 +5,7 @@ edition.workspace = true
 license.workspace = true
 
 [dependencies]
+sha2 = { workspace = true }
 aura-core = { workspace = true }
 aura-git = { workspace = true }
 rquickjs = { version = "0.14", default-features = false, features = ["loader", "bindgen"] }
