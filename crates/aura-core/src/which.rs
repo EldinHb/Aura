@@ -233,7 +233,7 @@ fn detect_with(
 fn read_version(binary: &str, parse_version: fn(&str) -> Option<String>) -> Option<String> {
     let mut cmd = std::process::Command::new(binary);
     cmd.arg("--version");
-    let out = crate::process::hide_window(&mut cmd).output().ok()?;
+    let out = crate::process::output(&mut cmd).ok()?;
     if !out.status.success() {
         return None;
     }
@@ -352,7 +352,7 @@ fn probe_login_path(shell: &str) -> Option<String> {
     // An rc file can hang or wait on input; never let that block daemon startup.
     let (tx, rx) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
-        let _ = tx.send(cmd.output());
+        let _ = tx.send(crate::process::spawn(&mut cmd).and_then(|c| c.wait_with_output()));
     });
     let out = match rx.recv_timeout(PATH_PROBE_TIMEOUT) {
         Ok(Ok(out)) => out,

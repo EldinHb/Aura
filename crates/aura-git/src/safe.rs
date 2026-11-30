@@ -1117,9 +1117,7 @@ fn run_git(
     for v in CLEARED_ENV {
         cmd.env_remove(v);
     }
-    aura_core::process::hide_window(&mut cmd);
-    let mut child = cmd
-        .spawn()
+    let mut child = aura_core::process::spawn(&mut cmd)
         .with_context(|| format!("run git {}", args.first().unwrap_or(&"")))?;
     let writer = input.and_then(|bytes| {
         let mut stdin = child.stdin.take()?;

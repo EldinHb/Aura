@@ -118,8 +118,8 @@ impl ClaudeDriver {
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
         cmd.kill_on_drop(true);
-        aura_core::process::hide_window_tokio(&mut cmd);
-        let mut child = cmd.spawn().with_context(|| format!("spawn {binary}"))?;
+        let mut child =
+            aura_core::process::spawn_tokio(&mut cmd).with_context(|| format!("spawn {binary}"))?;
         let stdin = child.stdin.take().ok_or_else(|| anyhow!("no stdin"))?;
         let stdout = child.stdout.take().ok_or_else(|| anyhow!("no stdout"))?;
         let stderr = child.stderr.take().ok_or_else(|| anyhow!("no stderr"))?;

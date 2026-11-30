@@ -577,8 +577,7 @@ async fn git_op(op: &str, a: Value) -> OpResult {
 pub fn remotes(cwd: &str) -> Result<Vec<Value>, ModError> {
     let mut cmd = std::process::Command::new("git");
     cmd.arg("-C").arg(cwd).args(["remote", "-v"]);
-    let out = aura_core::process::hide_window(&mut cmd)
-        .output()
+    let out = aura_core::process::output(&mut cmd)
         .map_err(|e| ModError::failed(format!("run git: {e}")))?;
     if !out.status.success() {
         return Ok(vec![]);
@@ -609,9 +608,7 @@ async fn output(
     .stdout(Stdio::piped())
     .stderr(Stdio::piped())
     .kill_on_drop(true);
-    aura_core::process::hide_window_tokio(&mut cmd);
-    let mut child = cmd
-        .spawn()
+    let mut child = aura_core::process::spawn_tokio(&mut cmd)
         .map_err(|e| ModError::failed(format!("start: {e}")))?;
     if let Some(text) = stdin {
         if let Some(mut pipe) = child.stdin.take() {

@@ -852,10 +852,10 @@ impl Inner {
 /// one replaces may still be exiting, and a child process forked as the old
 /// listener closed (an agent, a terminal, git) holds a copy of it until it
 /// starts its program. A port someone else listens on stays an error.
-async fn bind_listener(addr: SocketAddr) -> std::io::Result<tokio::net::TcpListener> {
+async fn bind_listener(addr: SocketAddr) -> std::io::Result<Listener> {
     let give_up = tokio::time::Instant::now() + BIND_GRACE;
     loop {
-        match tokio::net::TcpListener::bind(addr).await {
+        match Listener::bind(addr) {
             Err(e)
                 if e.kind() == std::io::ErrorKind::AddrInUse
                     && tokio::time::Instant::now() < give_up =>
@@ -867,8 +867,54 @@ async fn bind_listener(addr: SocketAddr) -> std::io::Result<tokio::net::TcpListe
     }
 }
 
+/// The remote listener. Its socket, and every connection it accepts, is made
+/// while no child process can start (see [`aura_core::process::no_spawning`]),
+/// so no child keeps the port, or a connection Aura closed, open.
+struct Listener {
+    #[cfg(unix)]
+    inner: tokio::io::unix::AsyncFd<std::net::TcpListener>,
+    #[cfg(not(unix))]
+    inner: tokio::net::TcpListener,
+}
+
+impl Listener {
+    fn bind(addr: SocketAddr) -> std::io::Result<Self> {
+        let l = {
+            let _no_children = aura_core::process::no_spawning();
+            std::net::TcpListener::bind(addr)?
+        };
+        l.set_nonblocking(true)?;
+        #[cfg(unix)]
+        let inner = tokio::io::unix::AsyncFd::new(l)?;
+        #[cfg(not(unix))]
+        let inner = tokio::net::TcpListener::from_std(l)?;
+        Ok(Self { inner })
+    }
+
+    async fn accept(&self) -> std::io::Result<(tokio::net::TcpStream, SocketAddr)> {
+        #[cfg(unix)]
+        loop {
+            let mut ready = self.inner.readable().await?;
+            let accepted = {
+                let _no_children = aura_core::process::no_spawning();
+                ready.get_inner().accept()
+            };
+            match accepted {
+                Ok((tcp, peer)) => {
+                    tcp.set_nonblocking(true)?;
+                    return Ok((tokio::net::TcpStream::from_std(tcp)?, peer));
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => ready.clear_ready(),
+                Err(e) => return Err(e),
+            }
+        }
+        #[cfg(not(unix))]
+        self.inner.accept().await
+    }
+}
+
 async fn serve(
-    listener: tokio::net::TcpListener,
+    listener: Listener,
     acceptor: tokio_rustls::TlsAcceptor,
     router: axum::Router,
     mut stop: oneshot::Receiver<()>,
@@ -1135,6 +1181,54 @@ pub fn addresses(bind: IpAddr) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Children started while the listener is made and closed over and over
+    /// never keep its port: closed means free at once. (Without the lock, a
+    /// child started between the socket's creation and its close-on-exec
+    /// mark kept it for as long as it ran.)
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn no_child_process_keeps_the_listening_socket() {
+        use std::sync::atomic::AtomicBool;
+        let stop = Arc::new(AtomicBool::new(false));
+        let spawners: Vec<_> = (0..4)
+            .map(|_| {
+                let stop = stop.clone();
+                std::thread::spawn(move || {
+                    let mut children = vec![];
+                    while !stop.load(Ordering::Relaxed) {
+                        let mut c = std::process::Command::new("/bin/sleep");
+                        c.arg("5")
+                            .stdin(std::process::Stdio::null())
+                            .stdout(std::process::Stdio::null())
+                            .stderr(std::process::Stdio::null());
+                        children.push(aura_core::process::spawn(&mut c).unwrap());
+                        std::thread::sleep(Duration::from_millis(2));
+                    }
+                    for mut c in children {
+                        let _ = c.kill();
+                        let _ = c.wait();
+                    }
+                })
+            })
+            .collect();
+        let localhost: SocketAddr = "127.0.0.1:0".parse().unwrap();
+        let mut held = None;
+        for _ in 0..300 {
+            let l = Listener::bind(localhost).unwrap();
+            let addr = l.inner.get_ref().local_addr().unwrap();
+            drop(l);
+            if std::net::TcpListener::bind(addr).is_err() {
+                held = Some(addr);
+                break;
+            }
+        }
+        stop.store(true, Ordering::Relaxed);
+        for t in spawners {
+            t.join().unwrap();
+        }
+        assert_eq!(held, None, "a child process kept the listening socket");
+    }
 
     #[test]
     fn codes_use_the_unambiguous_alphabet() {

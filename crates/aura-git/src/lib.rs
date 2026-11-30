@@ -17,8 +17,7 @@ const WORKTREES_DIR: &str = ".aura-worktrees";
 pub(crate) fn git(cwd: &str, args: &[&str]) -> Result<String> {
     let mut cmd = Command::new("git");
     cmd.arg("-C").arg(cwd).args(args);
-    let out = aura_core::process::hide_window(&mut cmd)
-        .output()
+    let out = aura_core::process::output(&mut cmd)
         .with_context(|| format!("failed to run git {}", args.join(" ")))?;
     if !out.status.success() {
         bail!(
@@ -35,8 +34,7 @@ pub(crate) fn git(cwd: &str, args: &[&str]) -> Result<String> {
 pub(crate) fn git_allow(cwd: &str, args: &[&str], ok_codes: &[i32]) -> Result<String> {
     let mut cmd = Command::new("git");
     cmd.arg("-C").arg(cwd).args(args);
-    let out = aura_core::process::hide_window(&mut cmd)
-        .output()
+    let out = aura_core::process::output(&mut cmd)
         .with_context(|| format!("failed to run git {}", args.join(" ")))?;
     let code = out.status.code().unwrap_or(-1);
     if !out.status.success() && !ok_codes.contains(&code) {

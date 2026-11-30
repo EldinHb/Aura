@@ -189,9 +189,7 @@ fn fetch_prune(root: &str) -> Result<()> {
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::piped());
-    let mut child = aura_core::process::hide_window(&mut fetch)
-        .spawn()
-        .context("failed to run git fetch")?;
+    let mut child = aura_core::process::spawn(&mut fetch).context("failed to run git fetch")?;
     let started = Instant::now();
     loop {
         if let Some(status) = child.try_wait()? {
