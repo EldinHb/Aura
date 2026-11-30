@@ -17,7 +17,7 @@ import "./tabs.css";
 /** What a tab is called: its session's title, or the mod view's own title (`props.title`), else the view's registered title. */
 export function useTabTitle(tab: Tab): string {
   const sessionTitle = useStore((s) => (tab.kind === "session" ? s.sessions[tab.sessionId]?.title : undefined));
-  const viewTitle = useModViewTitle(tab.kind === "mod" ? tab.modId : "", tab.kind === "mod" ? tab.viewId : "");
+  const viewTitle = useModViewTitle(tab.kind === "mod" ? tab.modId : "", tab.kind === "mod" ? tab.viewId : "", tab.kind === "mod" ? tab.computer : undefined);
   if (tab.kind === "session") return sessionTitle ?? "Session";
   return tab.title ?? viewTitle ?? tab.viewId;
 }

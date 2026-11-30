@@ -11,13 +11,16 @@ export function onNotificationClick(handler: (target: NotifyTarget) => void): ()
   return () => { if (clicked === handler) clicked = null; };
 }
 
-/** A mod's notification target is wrapped as {__mod: id, target}; it goes to that mod. */
-let modClicked: ((modId: string, target: unknown) => void) | null = null;
-export function onModNotificationClick(handler: (modId: string, target: unknown) => void) {
+/**
+ * A mod's notification target is wrapped as {__mod: id, __computer: computer, target}; it goes to
+ * that computer's instance of the mod (this computer's when `__computer` is absent).
+ */
+let modClicked: ((modId: string, target: unknown, computer?: string) => void) | null = null;
+export function onModNotificationClick(handler: (modId: string, target: unknown, computer?: string) => void) {
   modClicked = handler;
 }
 function route(target: NotifyTarget) {
-  if (typeof target?.__mod === "string") modClicked?.(target.__mod, target.target);
+  if (typeof target?.__mod === "string") modClicked?.(target.__mod, target.target, typeof target.__computer === "string" ? target.__computer : undefined);
   else clicked?.(target);
 }
 

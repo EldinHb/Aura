@@ -24,6 +24,7 @@ import { needsPairing, remotesApi, type RemoteComputer } from "../lib/remoteComp
 import { LOCAL, selectLocalClient, setPersistLocal, useStore, type AppState, type Dialog } from "./store";
 import { syncWithDaemon, type Sync, type SyncOptions } from "./daemonSync";
 import { isMac } from "../lib/platform";
+import { dropTabs } from "./tabs";
 
 export { LOCAL };
 
@@ -53,6 +54,24 @@ export function computerName(id: string, remotes = useComputers.getState().remot
 
 const remoteClients = new Map<string, RemoteRpcClient>();
 const untrack = new Map<string, () => void>();
+const clientListeners = new Set<() => void>();
+
+/** Called whenever a remote computer's client is made or dropped (see `remoteClientsNow`); returns what stops it. */
+export function onRemoteClientsChange(f: () => void): () => void {
+  clientListeners.add(f);
+  return () => {
+    clientListeners.delete(f);
+  };
+}
+
+function remoteClientsChanged() {
+  for (const f of [...clientListeners]) f();
+}
+
+/** The remote computers' clients there are now. */
+export function remoteClientsNow(): Map<string, RemoteRpcClient> {
+  return new Map(remoteClients);
+}
 
 /** The client of computer `id`, if connected. */
 export function clientOf(id: string): RpcClient | null {
@@ -126,6 +145,7 @@ async function ensureRemoteClient(id: string): Promise<RemoteRpcClient> {
   const client = new RemoteRpcClient(id, bridge.port, bridge.token);
   remoteClients.set(id, client);
   untrack.set(id, trackSessions(id, client));
+  remoteClientsChanged();
   // It reconnects on its own after a failure; the shell says why it failed.
   client.connect().catch(() => {});
   return client;
@@ -135,7 +155,7 @@ function dropRemoteClient(id: string) {
   untrack.get(id)?.();
   untrack.delete(id);
   remoteClients.get(id)?.close();
-  remoteClients.delete(id);
+  if (remoteClients.delete(id)) remoteClientsChanged();
 }
 
 /** A fresh connection to remote `id` now (paired again, or "Retry now"), keeping it shown if it is. */
@@ -264,6 +284,23 @@ export async function switchComputer(id: string): Promise<void> {
   const dialog = APP_DIALOGS.has(st.dialog.kind) ? st.dialog : ({ kind: "none" } as const);
   useStore.setState({ ...view, transcripts: {}, computer: id, client, connection: client?.state ?? "closed", connectionError: null, paletteOpen: false, whichKey: null, dialog });
   if (client) await follow(client);
+}
+
+/**
+ * Close the view tabs of `instance`'s mod instance on every computer's view: the shown one
+ * and those kept while another is shown (this computer's instance shows under remotes too).
+ */
+export function closeModTabsEverywhere(modId: string, instance: string) {
+  const st = useStore.getState();
+  st.closeModTabs(modId, instance === LOCAL ? undefined : instance);
+  const drop = (t: View["tabs"][number]) => t.kind === "mod" && t.modId === modId && (t.computer ?? LOCAL) === instance;
+  for (const [id, v] of views) {
+    if (id === st.computer) continue;
+    const next = dropTabs({ tabs: v.tabs, activeTab: v.activeTab, recentTabs: v.recentTabs, closedTabs: v.closedTabs }, drop);
+    if (next.tabs === v.tabs && next.closedTabs === v.closedTabs) continue;
+    const active = next.tabs.find((t) => t.key === next.activeTab);
+    views.set(id, { ...v, ...next, modView: active?.kind === "mod" ? v.modView : null, selectedId: active?.kind === "session" ? active.sessionId : v.selectedId });
+  }
 }
 
 /** Show the computer `delta` places on in the switcher's order (this computer, then the remotes), wrapping. */

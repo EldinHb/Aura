@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
 import { ModalC } from "../ModalC";
-import { useStore } from "../../state/store";
+import { LOCAL, useStore } from "../../state/store";
 import type { Approval, ApprovalOption, UserInputRequest } from "../../gen";
 import { relTime } from "../../lib/platform";
 import { setFocus } from "../../commands/core";
@@ -13,11 +13,11 @@ import { clientOf, computerName, pendingElsewhere, switchComputer, useComputers,
 
 /** `computer`: the computer the row waits on (state/computers.ts): answered there, whatever is shown by then. */
 type SessionRow = ({ kind: "approval"; a: Approval } | { kind: "input"; r: UserInputRequest }) & { computer: string };
-/** What a mod put in the inbox (`aura.inbox.set`). */
-type Row = SessionRow | { kind: "mod"; modId: string; item: InboxItem };
+/** What a mod put in the inbox (`aura.inbox.set`); `computer`: whose instance of the mod owns it. */
+type Row = SessionRow | { kind: "mod"; modId: string; item: InboxItem; computer: string };
 
 function rowId(r: Row): string {
-  return r.kind === "approval" ? `a:${r.a.id}` : r.kind === "input" ? `i:${r.r.id}` : `m:${r.modId}:${r.item.id}`;
+  return r.kind === "approval" ? `a:${r.a.id}` : r.kind === "input" ? `i:${r.r.id}` : `m:${r.computer}/${r.modId}:${r.item.id}`;
 }
 /** Ids are unique per computer only. */
 function rowKey(r: Row): string {
@@ -105,7 +105,7 @@ export function InboxDialog() {
       .sort((x, y) => rowTime(x).localeCompare(rowTime(y)));
     // What waits on you first, then what mods report (unread), the latest first.
     const fromMods: Row[] = modItems
-      .flatMap(({ modId, items }) => items.filter((i) => i.unread).map((item): Row => ({ kind: "mod", modId, item })))
+      .flatMap(({ modId, computer, items }) => items.filter((i) => i.unread).map((item): Row => ({ kind: "mod", modId, item, computer })))
       .sort((x, y) => (x.kind === "mod" && y.kind === "mod" ? y.item.at.localeCompare(x.item.at) : 0));
     const others: Row[] = elsewhere
       .flatMap((e): SessionRow[] => [
@@ -154,8 +154,12 @@ export function InboxDialog() {
 
   const jump = (row: Row) => {
     closeDialog();
-    if (row.kind === "mod") renderers.find((r) => r.modId === row.modId)?.open?.(row.item);
-    else if (row.computer !== useStore.getState().computer) {
+    if (row.kind === "mod") {
+      // Its own instance opens it, on its computer.
+      const open = () => renderers.find((r) => r.modId === row.modId && r.computer === row.computer)?.open?.(row.item);
+      if (row.computer === useStore.getState().computer) open();
+      else void switchComputer(row.computer).then(open, (e: unknown) => toast(e instanceof Error ? e.message : String(e), "error"));
+    } else if (row.computer !== useStore.getState().computer) {
       // On another computer: show it, then the session.
       const sid = rowSession(row);
       void switchComputer(row.computer).then(
@@ -203,9 +207,14 @@ export function InboxDialog() {
         )}
         {rows.map((row, i) => {
           if (row.kind === "mod") {
-            const renderer = renderers.find((r) => r.modId === row.modId);
+            const renderer = renderers.find((r) => r.modId === row.modId && r.computer === row.computer);
             return (
               <button key={rowId(row)} type="button" data-hint className={clsx("list-item inbox-row", i === idx && "active")} onClick={() => jump(row)}>
+                {row.computer !== LOCAL && (
+                  <span className="chip inbox-computer" title="The computer it comes from">
+                    {computerName(row.computer, remotes)}
+                  </span>
+                )}
                 {renderer ? (
                   <ModPiece entry={renderer}>
                     <renderer.component item={row.item} />

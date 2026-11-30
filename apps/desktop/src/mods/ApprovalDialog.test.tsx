@@ -1,8 +1,14 @@
 import { act, cleanup, fireEvent, render, waitFor } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
+
+const shell = vi.hoisted(() => ({ trustMod: vi.fn(async () => ({})) }));
+vi.mock("../lib/remoteComputers", async (orig) => {
+  const real = await orig<typeof import("../lib/remoteComputers")>();
+  return { ...real, remotesApi: { ...real.remotesApi, trustMod: shell.trustMod } };
+});
 import { useStore } from "../state/store";
 import { useThemes } from "../state/themes";
-import { ApprovalDialog, openApprovalPrompt, useApproval } from "./ApprovalDialog";
+import { ApprovalDialog, openApprovalPrompt, openRemoteModPrompt, useApproval } from "./ApprovalDialog";
 import { useMods, type ModInfo } from "./loader";
 
 afterEach(() => {
@@ -100,4 +106,36 @@ it("a window without the secret cannot approve, and says why", async () => {
   await waitFor(() => expect(dialog.textContent).toContain("This window can't approve"));
   expect([...dialog.querySelectorAll("button")].map((b) => b.textContent)).not.toContain("Approve and start");
   expect(call).not.toHaveBeenCalledWith("mods.approve", expect.anything());
+});
+
+it("asks before a paired computer's mod runs its window code here, and trusts exactly the code it waits at", async () => {
+  const call = client();
+  const { useComputers } = await import("../state/computers");
+  useComputers.setState({ remotes: [{ id: "mac", name: "Studio Mac" } as never] });
+  useMods.setState({
+    remotes: {
+      mac: {
+        mods: [{ id: "notes", name: "Notes", version: "0.3.0", source: "user", hasUi: true, uiSha256: "ab".repeat(32), remote: { rpc: [], events: [], settings: [], inbox: false, notify: false }, settings: [], settingValues: {} }],
+        waiting: { notes: "ab".repeat(32) },
+        uiErrors: {},
+        loaded: [],
+        untrusted: [],
+      },
+    },
+  });
+  render(<ApprovalDialog />);
+  act(() => openRemoteModPrompt("mac", "notes"));
+  const dialog = document.body.querySelector("dialog.aura-protected")!;
+  expect(dialog.textContent).toContain("Load Notes from Studio Mac?");
+  expect(dialog.textContent).toContain("Studio Mac offers Notes 0.3.0 (user mod)");
+  expect(dialog.textContent).toContain("this app's full rights");
+  await waitFor(() => expect(dialog.querySelector("button.aura-protected-approve")?.hasAttribute("disabled")).toBe(false));
+  // The local daemon grants nothing here: the shell keeps the trust.
+  expect(call).not.toHaveBeenCalledWith("daemon.window_status", expect.anything());
+  await act(async () => {
+    fireEvent.click(dialog.querySelector("button.aura-protected-approve")!);
+  });
+  expect(shell.trustMod).toHaveBeenCalledWith("mac", "notes", "ab".repeat(32));
+  expect(useApproval.getState().prompt).toBeNull();
+  useMods.setState({ remotes: {} });
 });

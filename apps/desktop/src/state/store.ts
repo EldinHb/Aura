@@ -45,7 +45,8 @@ export type Transcript = {
   turnDiff?: string;
 };
 
-export type ModView = { modId: string; id: string; props?: unknown };
+/** `computer`: the computer of the mod instance whose view it is; absent for this computer's. */
+export type ModView = { modId: string; id: string; props?: unknown; computer?: string };
 
 export type WaitingSound = "chime" | "bell" | "pop" | "soft" | "custom" | "none";
 
@@ -55,8 +56,8 @@ export type FocusRegion = "sidebar" | "main" | "composer" | "inspector";
 export type SidebarTab = "sessions" | "scheduled";
 
 export type Dialog =
-  /** A dialog a mod registered (`ctx.ui.dialog`). */
-  | { kind: "mod"; modId: string; id: string; props?: unknown }
+  /** A dialog a mod registered (`ctx.ui.dialog`); `computer`: its instance's, absent for this computer's. */
+  | { kind: "mod"; modId: string; id: string; props?: unknown; computer?: string }
   | { kind: "none" }
   /** `featureOwner` starts on a feature owner. */
   | { kind: "new-session"; provider?: string; cwd?: string; featureOwner?: boolean }
@@ -202,7 +203,8 @@ export type AppState = {
   /** Move the tab `key` to position `index`. */
   moveTab: (key: string, index: number) => void;
   /** Close every tab of mod `modId` (it unloaded). */
-  closeModTabs: (modId: string) => void;
+  /** Close the views of `computer`'s instance of the mod (this computer's when absent). */
+  closeModTabs: (modId: string, computer?: string) => void;
   /** Put back the tabs saved at the last run (see `TABS_KEY`); done once sessions are loaded. */
   restoreTabs: () => void;
   applyEvent: (ev: Event) => void;
@@ -440,7 +442,7 @@ function tabsPatch(st: AppState, next: T.TabsState): Partial<AppState> {
   if (before !== after) {
     if (!after) Object.assign(patch, { selectedId: null, modView: null });
     else if (after.kind === "session") Object.assign(patch, { selectedId: after.sessionId, modView: null, sidebarCursor: after.sessionId });
-    else Object.assign(patch, { modView: { modId: after.modId, id: after.viewId, props: after.props } });
+    else Object.assign(patch, { modView: { modId: after.modId, id: after.viewId, props: after.props, ...(after.computer ? { computer: after.computer } : {}) } });
     if (before?.key !== after?.key) patch.cursorItemId = null;
   }
   if (!detachedWindow && !tabsRestorePending && persistLocal && (next.tabs !== st.tabs || next.activeTab !== st.activeTab)) T.saveTabs(next);
@@ -608,9 +610,9 @@ export const useStore = create<AppState>((set, get) => ({
     const st = get();
     set(tabsPatch(st, T.moveTab(tabsOf(st), key, index)));
   },
-  closeModTabs: (modId) => {
+  closeModTabs: (modId, computer) => {
     const st = get();
-    set(tabsPatch(st, T.dropTabs(tabsOf(st), (t) => t.kind === "mod" && t.modId === modId)));
+    set(tabsPatch(st, T.dropTabs(tabsOf(st), (t) => t.kind === "mod" && t.modId === modId && (t.computer ?? LOCAL) === (computer ?? LOCAL))));
   },
   restoreTabs: () => {
     if (detachedWindow || !persistLocal) return;
@@ -700,7 +702,7 @@ export const useStore = create<AppState>((set, get) => ({
   // A mod's view opens in its own tab (a preview tab when new); the same view with the same props finds its tab.
   openModView: (v) => {
     const st = get();
-    set({ ...tabsPatch(st, T.openTab(tabsOf(st), { kind: "mod", modId: v.modId, viewId: v.id, props: v.props }, true)), modView: v });
+    set({ ...tabsPatch(st, T.openTab(tabsOf(st), { kind: "mod", modId: v.modId, viewId: v.id, props: v.props, computer: v.computer }, true)), modView: v });
   },
   // Closes the mod tab shown.
   closeModView: () => {

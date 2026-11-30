@@ -10,13 +10,14 @@
  */
 
 export type SessionTab = { key: string; kind: "session"; sessionId: string; preview: boolean };
-export type ModTab = { key: string; kind: "mod"; modId: string; viewId: string; props?: unknown; title?: string; preview: boolean };
+/** `computer`: the computer of the mod instance whose view it is; absent for this computer's (see mods/registry.ts). */
+export type ModTab = { key: string; kind: "mod"; modId: string; viewId: string; props?: unknown; title?: string; preview: boolean; computer?: string };
 export type Tab = SessionTab | ModTab;
 
 /** What a tab shows, before it has a key. */
 export type TabTarget =
   | { kind: "session"; sessionId: string }
-  | { kind: "mod"; modId: string; viewId: string; props?: unknown; title?: string };
+  | { kind: "mod"; modId: string; viewId: string; props?: unknown; title?: string; computer?: string };
 
 export type TabsState = {
   tabs: Tab[];
@@ -67,24 +68,33 @@ function hash(text: string): string {
 }
 
 /**
- * `m:<modId>:<viewId>:<identity>`. The identity is `props.key` when a mod passes a
+ * `m:<modId>:<viewId>:<identity>`, or `m:<modId>@<computer>:…` for a remote computer's instance. The identity is `props.key` when a mod passes a
  * string one (so a changing object, a refreshed pull request say, still finds its
  * tab), else a hash of the props' stable JSON.
  */
-export function modTabKey(modId: string, viewId: string, props?: unknown): string {
+export function modTabKey(modId: string, viewId: string, props?: unknown, computer?: string): string {
   const own = props && typeof props === "object" && typeof (props as { key?: unknown }).key === "string" ? (props as { key: string }).key : null;
-  return `m:${modId}:${viewId}:${own ?? hash(stableJson(props ?? null))}`;
+  return `m:${modId}${computer ? `@${computer}` : ""}:${viewId}:${own ?? hash(stableJson(props ?? null))}`;
 }
 
 export function tabKeyOf(target: TabTarget): string {
-  return target.kind === "session" ? sessionTabKey(target.sessionId) : modTabKey(target.modId, target.viewId, target.props);
+  return target.kind === "session" ? sessionTabKey(target.sessionId) : modTabKey(target.modId, target.viewId, target.props, target.computer);
 }
 
 export function makeTab(target: TabTarget, preview: boolean): Tab {
   const key = tabKeyOf(target);
   if (target.kind === "session") return { key, kind: "session", sessionId: target.sessionId, preview };
   const title = target.title ?? (target.props && typeof (target.props as { title?: unknown }).title === "string" ? (target.props as { title: string }).title : undefined);
-  return { key, kind: "mod", modId: target.modId, viewId: target.viewId, props: target.props, ...(title !== undefined ? { title } : {}), preview };
+  return {
+    key,
+    kind: "mod",
+    modId: target.modId,
+    viewId: target.viewId,
+    props: target.props,
+    ...(title !== undefined ? { title } : {}),
+    ...(target.computer ? { computer: target.computer } : {}),
+    preview,
+  };
 }
 
 function touch(recent: string[], key: string): string[] {

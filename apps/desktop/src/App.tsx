@@ -12,7 +12,7 @@ import { ModView } from "./mods/Slots";
 import { MainTabs, TabPane } from "./components/MainTabs";
 import { registerTabCommands } from "./commands/tabs";
 import type { Tab } from "./state/tabs";
-import { slots } from "./mods/registry";
+import { computerEntries, slots } from "./mods/registry";
 import "./mods/mods.css";
 import { useEffect } from "react";
 import { useStore, selectSelected } from "./state/store";
@@ -263,7 +263,7 @@ export default function App() {
 function TabContent({ tab, active }: { tab: Tab; active: boolean }) {
   const closeTab = useStore((s) => s.closeTab);
   if (tab.kind === "session") return <SessionPane sessionId={tab.sessionId} />;
-  return <ModView modId={tab.modId} viewId={tab.viewId} props={tab.props} close={() => closeTab(tab.key)} active={active} />;
+  return <ModView modId={tab.modId} viewId={tab.viewId} props={tab.props} close={() => closeTab(tab.key)} active={active} computer={tab.computer} />;
 }
 
 /** A session's tab: its terminal, or its transcript (or an orchestrator's threads, a feature owner's team) and composer. */
@@ -293,7 +293,7 @@ async function notifyIfNeeded(ev: Event) {
   const focused = document.hasFocus();
   if (focused && ev.type === "turn_completed") return;
   // A mod may handle a turn's news itself (review activity Aura handed over, say).
-  if (ev.type === "turn_completed" && st.sessions[ev.session_id] && slots.turnToastFilter.list().some((f) => { try { return f.suppress(st.sessions[ev.session_id]); } catch { return false; } })) return;
+  if (ev.type === "turn_completed" && st.sessions[ev.session_id] && computerEntries(slots.turnToastFilter.list(), st.computer).some((f) => { try { return f.suppress(st.sessions[ev.session_id]); } catch { return false; } })) return;
   if (ev.type === "turn_completed" && quietReportTurn(st, ev.session_id)) return;
   const now = Date.now();
   if (now - lastNotified < 1500) return;

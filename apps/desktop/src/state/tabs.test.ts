@@ -99,6 +99,8 @@ describe("main-area tabs", () => {
     expect(modTabKey("m", "v", { a: 1, b: 2 })).toBe(modTabKey("m", "v", { b: 2, a: 1 }));
     expect(modTabKey("m", "v", { a: 1 })).not.toBe(modTabKey("m", "v", { a: 2 }));
     expect(modTabKey("m", "v", { key: "pr-7", updated: 1 })).toBe("m:m:v:pr-7");
+    // A paired computer's instance has tabs of its own, apart from this computer's twin.
+    expect(modTabKey("m", "v", { key: "pr-7" }, "mac")).toBe("m:m@mac:v:pr-7");
     expect(stableJson({ b: [{ d: 1, c: 2 }], a: null })).toBe('{"a":null,"b":[{"c":2,"d":1}]}');
     expect(sessionTabKey("x")).toBe("s:x");
   });

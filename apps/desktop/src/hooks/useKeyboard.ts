@@ -5,7 +5,7 @@ import { useStore } from "../state/store";
 import { defaultBindings, groupLabels, vimExtraBindings } from "../keymap/default";
 import { isMac } from "../lib/platform";
 import { currentCommandContext, isActivatableEl, ownsEscape } from "./useCommandContext";
-import { slots, useSlot } from "../mods/registry";
+import { slots, useShownSlot } from "../mods/registry";
 
 let activeKeymap: Keymap | null = null;
 export function getKeymap(): Keymap | null {
@@ -39,8 +39,8 @@ export function buildBindings(preset: string, overrides: Binding[], extra: Bindi
 /** Installs the global keydown handler. Mount once at the app root. */
 export function useKeyboard() {
   const settings = useStore((s) => s.settings);
-  const modBindings = useSlot(slots.keybinding);
-  const modGroups = useSlot(slots.keyGroup);
+  const modBindings = useShownSlot(slots.keybinding);
+  const modGroups = useShownSlot(slots.keyGroup);
   const keymap = useMemo(() => {
     const km = new Keymap(buildBindings(settings.keymapPreset, settings.keymapOverrides, modBindings.map((b) => b.binding)), isMac, settings.leader);
     km.setGroupLabels({ ...groupLabels, ...Object.fromEntries(modGroups.map((g) => [g.prefix, g.label])) });

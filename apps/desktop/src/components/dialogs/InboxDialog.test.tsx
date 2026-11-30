@@ -46,11 +46,11 @@ it("lists the unread items mods put in the inbox, latest first, and opens one th
       transcripts: {},
     });
     useModInbox.setState({ items: [
-      { modId: "plain-mod", items: [
+      { modId: "plain-mod", computer: "local", items: [
         { id: "1", title: "Older news", detail: "from a mod", at: "2026-10-01T00:00:00Z", unread: true },
         { id: "2", title: "Already read", at: "2026-10-03T00:00:00Z", unread: false },
       ] },
-      { modId: "render-mod", items: [{ id: "3", title: "Newer news", at: "2026-10-02T00:00:00Z", unread: true }] },
+      { modId: "render-mod", computer: "local", items: [{ id: "3", title: "Newer news", at: "2026-10-02T00:00:00Z", unread: true }] },
     ] });
     render(<InboxDialog />);
     // The daemon's (empty) pending list arrives.
@@ -68,5 +68,34 @@ it("lists the unread items mods put in the inbox, latest first, and opens one th
   } finally {
     cleanup();
     off();
+  }
+});
+
+it("labels a paired computer's mod items with it and opens them through that computer's instance", async () => {
+  const { useComputers } = await import("../../state/computers");
+  const localOpen = vi.fn();
+  const macOpen = vi.fn();
+  const offs = [
+    slots.inboxRenderer.register("teams", "inbox", { component: ({ item }) => <span className="test-inbox-item">{`here: ${item.title}`}</span>, open: localOpen }),
+    slots.inboxRenderer.register("teams", "inbox", { component: ({ item }) => <span className="test-inbox-item">{`mac: ${item.title}`}</span>, open: macOpen }, "mac"),
+  ];
+  try {
+    useComputers.setState({ remotes: [{ id: "mac", name: "Studio Mac" } as never] });
+    // Shown: the Mac, so opening its item needs no switch.
+    useStore.setState({ computer: "mac", client: { pending: vi.fn().mockResolvedValue({ approvals: [], inputs: [] }) } as unknown as RpcClient, transcripts: {} });
+    useModInbox.setState({ items: [{ modId: "teams", computer: "mac", items: [{ id: "m1", title: "From the Mac", at: "2026-10-02T00:00:00Z", unread: true }] }] });
+    render(<InboxDialog />);
+    await act(async () => {});
+    expect(screen.getByText("mac: From the Mac")).toBeTruthy();
+    expect(screen.getByText("Studio Mac")).toBeTruthy();
+    expect(screen.queryByText("here: From the Mac")).toBeNull();
+    await act(async () => void fireEvent.keyDown(document.querySelector<HTMLElement>(".list")!, { key: "Enter" }));
+    expect(macOpen).toHaveBeenCalledWith(expect.objectContaining({ id: "m1" }));
+    expect(localOpen).not.toHaveBeenCalled();
+  } finally {
+    cleanup();
+    offs.forEach((o) => o());
+    useStore.setState({ computer: "local" });
+    useComputers.setState({ remotes: [] });
   }
 });

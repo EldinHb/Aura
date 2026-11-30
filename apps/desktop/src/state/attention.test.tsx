@@ -145,13 +145,13 @@ it("marks a leader's workers chip with the most urgent kind under it, and rolls 
 
 it("counts what the inbox lists: waiting approvals and questions, and what mods report unread", () => {
   useModInbox.setState({ items: [
-    { modId: "one", items: [inboxItem("1"), inboxItem("2", false)] },
-    { modId: "two", items: [inboxItem("3")] },
+    { modId: "one", computer: "local", items: [inboxItem("1"), inboxItem("2", false)] },
+    { modId: "two", computer: "local", items: [inboxItem("3")] },
   ] });
   expect(inboxCount(useStore.getState())).toBe(4);
   const { result } = renderHook(() => useInboxCount());
   expect(result.current).toBe(4);
-  act(() => useModInbox.setState({ items: [{ modId: "one", items: [inboxItem("1"), inboxItem("2", false)] }] }));
+  act(() => useModInbox.setState({ items: [{ modId: "one", computer: "local", items: [inboxItem("1"), inboxItem("2", false)] }] }));
   expect(result.current).toBe(3);
   act(() => useStore.getState().upsertSession(session("waiting", { pending_count: 0 })));
   expect(result.current).toBe(1);
@@ -211,7 +211,7 @@ it("keeps the inbox button in the top bar and badges it with what the inbox list
   // Approvals waiting in a session and an unread item from a mod.
   act(() => {
     useStore.getState().upsertSession(session("waiting", { pending_count: 2 }));
-    useModInbox.setState({ items: [{ modId: "one", items: [inboxItem("1"), inboxItem("2", false)] }] });
+    useModInbox.setState({ items: [{ modId: "one", computer: "local", items: [inboxItem("1"), inboxItem("2", false)] }] });
   });
   expect(button.getAttribute("aria-label")).toBe("Inbox, 3 items");
   expect(button.querySelector(".badge")?.textContent).toBe("3");
