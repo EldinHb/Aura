@@ -283,7 +283,7 @@ async fn daemon_alive(port: u16) -> bool {
     let url = format!("http://127.0.0.1:{port}/healthz");
     match tokio::time::timeout(
         std::time::Duration::from_millis(800),
-        tokio::net::TcpStream::connect(("127.0.0.1", port)),
+        aura_core::net::connect_tcp(([127, 0, 0, 1], port).into()),
     )
     .await
     {
