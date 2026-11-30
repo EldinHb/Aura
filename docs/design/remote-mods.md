@@ -278,13 +278,13 @@ from `settingValues`, `settings.set` rejects "change it on <name>";
 
 | slot kind | shows |
 |---|---|
-| global: sidebar sections, status-bar items, views, dialogs, commands, key bindings, which-key groups, `when` context | for each mod id, **C's instance if C offers it, else the local one**. One "Teams" section: the Mac's while the Mac is shown, the local one otherwise. A local fallback shown under a remote is **attributed** (below) |
+| global: sidebar sections and tabs (and tab badges), status-bar items, views, dialogs, commands, key bindings, which-key groups, `when` context | for each mod id, **C's instance if C offers it, else the local one**. One "Teams" section: the Mac's while the Mac is shown, the local one otherwise. A local fallback shown under a remote is **attributed** (below) |
 | session-bound: inspector sections, session-row chips, branch decorations, new-session fields, transcript links | only the instance of the computer the session belongs to (today a local mod also renders on a remote's sessions, against the wrong daemon: fixed here) |
 | settings tabs | local only (settings are "Always this computer") |
 | inbox renderers, notification clicks | the instance that owns the item, whatever is shown |
 
 **Local fallback under a remote** (C ≠ local, C does not offer the mod):
-- Its sidebar section title, status-bar item, view tabs, dialogs and palette
+- Its sidebar section title, sidebar tab, status-bar item, view tabs, dialogs and palette
   entries carry the computer: "Teams · This computer" (`localName()`: "This Mac" on macOS), styled as
   "not the computer shown".
 - `ctx.computer` gains `fallback: boolean` (true while the instance is shown

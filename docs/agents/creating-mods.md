@@ -371,6 +371,7 @@ Each takes a component and returns a function that removes it.
 | Slot | Component props | Where |
 | --- | --- | --- |
 | `ctx.ui.sidebarSection({ id, title?, order?, component })` | `{ focused }` | Bottom of the sidebar. `title`: Aura draws it as the section's heading, like its own sections (leave it out to draw your own or none). `order`: lower first |
+| `ctx.ui.sidebarTab({ id, title, order?, component })` | `{ focused }` | A tab of its own in the sidebar's tab bar, after Sessions and Scheduled; chosen, it fills the sidebar under the tab bar instead of the session lists. See [Sidebar tabs](#sidebar-tabs) |
 | `ctx.ui.inspectorSection({ id, order?, component })` | `{ session }` | Top of the inspector, for the selected session |
 | `ctx.ui.sessionRowChips({ id, order?, component })` | `{ session, selected }` | Chips on every session row in the sidebar; keep them tiny |
 | `ctx.ui.branchDecoration({ id, component })` | `{ cwd, status, place, session }` | Next to a session's git branch (`place`: `"statusbar"`, `"inspector"` or `"row"`) |
@@ -381,6 +382,41 @@ Each takes a component and returns a function that removes it.
 | `ctx.ui.transcriptLinks({ id, detect })` | `detect(text, session)` returns `[{ label, url, kind }]` | Link chips found in agent replies |
 | `ctx.ui.view({ id, title, component })` | `{ props, close, active }` | A full main-area view, opened with `ctx.openView(id, props)`. `title`: the label of its tab |
 | `ctx.ui.dialog({ id, component })` | `{ props, close }` | A dialog, opened with `ctx.openDialog(id, props)` |
+
+### Sidebar tabs
+
+For anything bigger than a few lines, give the mod a sidebar tab rather than
+a section: a section sits under the sessions with what height is left, a tab
+has the whole sidebar.
+
+```js
+ctx.ui.sidebarTab({ id: "chats", title: "Teams", order: 50, component: ChatsTab });
+ctx.ui.setSidebarTabBadge("chats", unread, `${unread} unread chats`);
+ctx.ui.showSidebarTab("chats"); // e.g. from a status-bar item or a command
+```
+
+- **Height.** The panel is a flex column under the tab bar. A root with
+  `flex: 1; min-height: 0; display: flex; flex-direction: column` fills it;
+  keep a filter or a status line at the top (`flex: none`) and let the list
+  under it scroll (`flex: 1; min-height: 0; overflow-y: auto`). A root that is
+  simply taller makes the whole panel scroll.
+- **Badge.** `setSidebarTabBadge(id, value, label?)`: a number (0 shows
+  nothing, above 99 "99+") or a short text; `null` removes it. `label` is what
+  screen readers and the tooltip say. Set it again whenever it changes; it
+  goes when the mod unloads.
+- **Keyboard.** The tabs are one tab list (←/→, Home/End). The palette has
+  "Sidebar: Show <title>" for each tab. Showing the tab from there or with
+  `showSidebarTab` puts the keyboard on the element marked `data-autofocus`,
+  else on the first focusable one. ↑/↓ from the sidebar itself step into
+  the tab; keys inside it are yours (stop the ones you handle).
+- **Which tab shows** is kept per window across restarts. While the mod is
+  not loaded (disabled, failed, still starting) the sidebar shows Sessions,
+  and the tab comes back when the mod does. Selecting a session elsewhere
+  leaves the tab shown.
+- **Paired computers.** Like sections: while a paired computer that offers
+  the mod is shown, its instance's tab (and badge) replaces this one's; under
+  one that does not, this computer's shows as "<title> · This Mac" (gate
+  actions on `ctx.computer.fallback`, see [Remote use](#remote-use)).
 
 ### Aura's components and look
 
@@ -444,7 +480,7 @@ folder in an editor that understands `jsconfig.json` (VS Code does), or run
 ### Seeing the UI half
 
 There is no separate preview: the UI half runs only inside Aura's own window,
-where its sidebar section, inspector section and commands appear as soon as
+where its sidebar section or tab, inspector section and commands appear as soon as
 it loads. Keep Aura open while you work; each save shows there at once. If you
 cannot see the window, rely on `aura mods list` (state and `ui error`) and
 `aura mods logs <id>`, and ask the user to look.

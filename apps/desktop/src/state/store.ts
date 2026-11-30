@@ -169,8 +169,14 @@ export type AppState = {
   activeWorkspace: string | null;
   /** The session last selected in each workspace, to come back to on switching. Saved across restarts. */
   lastSelectedByWorkspace: Record<string, string>;
-  /** The sidebar tab shown. Saved across restarts. */
+  /** The session list the sidebar shows, or would show under a mod's tab. Saved across restarts. */
   sidebarTab: SidebarTab;
+  /**
+   * The mod's sidebar tab chosen instead of the session lists, as "<modId>:<id>" (any computer's
+   * instance of that mod); null for the session lists. Kept while the mod is not loaded, so the
+   * tab comes back when it is: until then the sidebar shows `sidebarTab`. Saved across restarts.
+   */
+  sidebarModTab: string | null;
   /** Sidebar sections folded to their heading, by `groupKey`. Saved across restarts. */
   collapsedGroups: string[];
   settings: UiSettings;
@@ -234,7 +240,10 @@ export type AppState = {
   setWorkspaces: (list: Workspace[]) => void;
   /** Show workspace `id`: back to the session last selected there, the filter cleared. */
   switchWorkspace: (id: string) => void;
+  /** Show the session list `tab`, leaving a mod's tab. */
   setSidebarTab: (tab: SidebarTab) => void;
+  /** Show the mod's sidebar tab "<modId>:<id>" (see `sidebarModTab`); null for the session lists. */
+  setSidebarModTab: (key: string | null) => void;
   /** Fold or unfold the section `section` of `tab` (see `groupKey`). */
   setGroupCollapsed: (tab: SidebarTab, section: string, collapsed: boolean) => void;
   setSettings: (patch: Partial<UiSettings>) => void;
@@ -407,6 +416,8 @@ const SUB_COLLAPSED_KEY = "aura.sidebar-collapsed-sub.v1";
 const WORKSPACE_KEY = "aura.workspace";
 const LAST_SELECTED_KEY = "aura.workspace-last-selected.v1";
 const TAB_KEY = "aura.sidebar-tab.v1";
+/** How TAB_KEY saves a mod's tab: "mod:<modId>:<id>". */
+const MOD_TAB = "mod:";
 const GROUPS_KEY = "aura.sidebar-collapsed-groups.v1";
 
 /**
@@ -484,7 +495,7 @@ export const useStore = create<AppState>((set, get) => ({
   workspaces: [],
   activeWorkspace: loadWorkspace(),
   lastSelectedByWorkspace: loadLastSelected(),
-  sidebarTab: loadTab(),
+  ...loadTab(),
   collapsedGroups: loadIds(GROUPS_KEY),
   settings: loadSettings(),
 
@@ -560,6 +571,7 @@ export const useStore = create<AppState>((set, get) => ({
       enterWorkspace(s.workspace);
       st = get();
     }
+    // A mod's tab stays shown: the session's list shows when the user goes back to the lists.
     const tab = s ? tabOf(s, st.sessions) : st.sidebarTab;
     const key = s ? groupKey(tab, sectionIn(s, st)) : null;
     const groups = key && st.collapsedGroups.includes(key) ? saveIds(GROUPS_KEY, st.collapsedGroups.filter((g) => g !== key)) : st.collapsedGroups;
@@ -569,7 +581,7 @@ export const useStore = create<AppState>((set, get) => ({
     set({
       ...tabsPatch(st, tabs),
       modView: null, selectedId: id, cursorItemId: null, sidebarCursor: id,
-      ...revealIn(st, id), collapsedGroups: groups, sidebarTab: tab === st.sidebarTab ? tab : saveTab(tab),
+      ...revealIn(st, id), collapsedGroups: groups, ...(tab === st.sidebarTab ? {} : saveTab(tab, st.sidebarModTab)),
       ...(ws && id && st.lastSelectedByWorkspace[ws] !== id ? { lastSelectedByWorkspace: saveLastSelected({ ...st.lastSelectedByWorkspace, [ws]: id }) } : {}),
     });
   },
@@ -754,7 +766,12 @@ export const useStore = create<AppState>((set, get) => ({
     if (first) after.select(first);
   },
   setSidebarTab: (tab) => {
-    if (tab !== get().sidebarTab) set({ sidebarTab: saveTab(tab), sidebarCursor: null });
+    const st = get();
+    if (tab !== st.sidebarTab || st.sidebarModTab !== null) set({ ...saveTab(tab, null), sidebarCursor: null });
+  },
+  setSidebarModTab: (key) => {
+    const st = get();
+    if (key !== st.sidebarModTab) set(saveTab(key === null ? st.sidebarTab : "sessions", key));
   },
   setGroupCollapsed: (tab, section, collapsed) => {
     const key = groupKey(tab, section);
@@ -914,7 +931,7 @@ if (typeof window !== "undefined") {
     if (e.key === EXPANDED_KEY) useStore.setState({ expandedOrchestras: loadIds(EXPANDED_KEY) });
     if (e.key === SUB_COLLAPSED_KEY) useStore.setState({ collapsedSubOrchestras: loadIds(SUB_COLLAPSED_KEY) });
     if (e.key === GROUPS_KEY) useStore.setState({ collapsedGroups: loadIds(GROUPS_KEY) });
-    if (e.key === TAB_KEY) useStore.setState({ sidebarTab: loadTab() });
+    if (e.key === TAB_KEY) useStore.setState(loadTab());
   });
 }
 
@@ -938,21 +955,24 @@ function saveIds(key: string, ids: string[]): string[] {
   return ids;
 }
 
-function loadTab(): SidebarTab {
+/** The saved tab: "sessions", "scheduled", or a mod's as "mod:<modId>:<id>" (the session list under it is Sessions). */
+function loadTab(): { sidebarTab: SidebarTab; sidebarModTab: string | null } {
   try {
-    return localStorage.getItem(TAB_KEY) === "scheduled" ? "scheduled" : "sessions";
+    const saved = localStorage.getItem(TAB_KEY) ?? "";
+    if (saved.startsWith(MOD_TAB)) return { sidebarTab: "sessions", sidebarModTab: saved.slice(MOD_TAB.length) };
+    return { sidebarTab: saved === "scheduled" ? "scheduled" : "sessions", sidebarModTab: null };
   } catch {
-    return "sessions";
+    return { sidebarTab: "sessions", sidebarModTab: null };
   }
 }
 
-function saveTab(tab: SidebarTab): SidebarTab {
+function saveTab(tab: SidebarTab, modTab: string | null): { sidebarTab: SidebarTab; sidebarModTab: string | null } {
   try {
-    localStorage.setItem(TAB_KEY, tab);
+    localStorage.setItem(TAB_KEY, modTab === null ? tab : MOD_TAB + modTab);
   } catch {
     /* ignore */
   }
-  return tab;
+  return { sidebarTab: tab, sidebarModTab: modTab };
 }
 
 function loadSettings(): UiSettings {

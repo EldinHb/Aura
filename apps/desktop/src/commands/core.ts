@@ -141,7 +141,7 @@ export const coreCommands: Command[] = [
   },
   { id: "sidebar.toggle", title: "Toggle sidebar", group: "View", run: () => st().setSidebarCollapsed(!st().sidebarCollapsed) },
   { id: "inspector.toggle", title: "Toggle inspector", group: "View", run: () => st().setInspectorOpen(!st().inspectorOpen) },
-  { id: "sidebar.filter", title: "Filter sessions", group: "View", run: () => { st().setSidebarCollapsed(false); setFocus("sidebar"); requestAnimationFrame(() => document.querySelector<HTMLInputElement>("[data-sidebar-filter]")?.focus()); } },
+  { id: "sidebar.filter", title: "Filter sessions", group: "View", run: () => { st().setSidebarCollapsed(false); st().setSidebarModTab(null); setFocus("sidebar"); requestAnimationFrame(() => document.querySelector<HTMLInputElement>("[data-sidebar-filter]")?.focus()); } },
   { id: "focus.sidebar", title: "Focus sidebar", group: "Focus", run: () => { st().setSidebarCollapsed(false); setFocus("sidebar"); } },
   { id: "focus.main", title: "Focus transcript / terminal", group: "Focus", run: () => setFocus("main") },
   { id: "focus.composer", title: "Focus composer", group: "Focus", when: "hasSelection", run: () => setFocus(st().sessions[st().selectedId!]?.mode === "terminal" ? "main" : "composer") },

@@ -26,17 +26,21 @@ import type { Session } from "../gen";
 import {
   clearModContext,
   displayedComputer,
+  entryKey,
   isFallback,
   onResolutionChange,
   setInstanceLive,
   setModContext,
   setShownComputer,
+  setTabBadge,
   shownComputer,
+  sidebarTabKey,
   slots,
   type InboxItem,
   type Registry,
 } from "./registry";
 import { installHostModules } from "./host";
+import { showSidebarModTab } from "./sidebarTabs";
 import { useModInbox, type ModInboxEntry } from "./inbox";
 import { reportModUiError } from "./report";
 import { openApprovalPrompt } from "./ApprovalDialog";
@@ -298,6 +302,7 @@ function makeCtx(h: Host, info: Info, track: (d: () => void) => () => void) {
   const { computer, remote } = h;
   const reg = <T,>(r: Registry<T>, key: string, item: T & { order?: number }) => track(r.register(id, key, item, computer));
   let seq = 0;
+  const badgeKeys = new Set<string>();
   // A remote's instance keeps its own storage, apart from this computer's instance of the same mod.
   const storageKey = (k: string) => (remote ? `aura.mod.${id}@${computer}.${k}` : `aura.mod.${id}.${k}`);
   const onNote = (method: string, fn: (p: unknown) => void) =>
@@ -397,6 +402,17 @@ function makeCtx(h: Host, info: Info, track: (d: () => void) => () => void) {
     context: { set: (key: string, value: unknown) => setModContext(`mod.${id}.${key}`, value, computer) },
     ui: {
       sidebarSection: (d: Def<typeof slots.sidebarSection>) => reg(slots.sidebarSection, d.id, d),
+      sidebarTab: (d: Def<typeof slots.sidebarTab>) => reg(slots.sidebarTab, d.id, d),
+      setSidebarTabBadge: (tabId: string, value: number | string | null, label?: string) => {
+        const key = entryKey(computer, id, tabId);
+        // Cleared with the rest of the instance when it unloads.
+        if (!badgeKeys.has(key)) {
+          badgeKeys.add(key);
+          track(() => setTabBadge(key, null));
+        }
+        setTabBadge(key, value === null || value === "" ? null : { value, ...(label ? { label } : {}) });
+      },
+      showSidebarTab: (tabId: string) => showSidebarModTab(sidebarTabKey(id, tabId)),
       inspectorSection: (d: Def<typeof slots.inspectorSection>) => reg(slots.inspectorSection, d.id, d),
       sessionRowChips: (d: Def<typeof slots.sessionRowChips>) => reg(slots.sessionRowChips, d.id, d),
       branchDecoration: (d: Def<typeof slots.branchDecoration>) => reg(slots.branchDecoration, d.id, d),

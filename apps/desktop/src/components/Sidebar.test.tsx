@@ -6,7 +6,8 @@ import type { RpcClient } from "../lib/rpc";
 import { runCommand } from "../lib/commands";
 import { selectListedSessions, useStore } from "../state/store";
 import { setFeature, useFeatures } from "../state/features";
-import { slots } from "../mods/registry";
+import { resetResolutionForTests, setInstanceLive, setShownComputer, setTabBadge, slots } from "../mods/registry";
+import { localName } from "../state/computers";
 import { Sidebar } from "./Sidebar";
 
 const settings = new Map<string, string>();
@@ -54,7 +55,7 @@ beforeEach(() => {
     sessions: { a: session("a", "Hours page"), b: session("b", "Other") },
     sessionOrder: ["a", "b"], transcripts: {}, sidebarFilter: "", showArchived: false,
     expandedOrchestras: [], collapsedSubOrchestras: [], workspaces: [], selectedId: null, sidebarCursor: null, modView: null, focus: "sidebar",
-    sidebarTab: "sessions", collapsedGroups: [],
+    sidebarTab: "sessions", sidebarModTab: null, collapsedGroups: [],
   });
 });
 afterEach(cleanup);
@@ -548,4 +549,117 @@ it("renders a worker past the nested cap once it is selected in an expanded lead
   act(() => useStore.getState().select("w9"));
   expect(rows()).toEqual(["lead", "w0", "w1", "w2", "w3", "w4", "w5", "w6", "w7", "w9"]);
   expect(document.querySelector('[data-session-id="w9"]')?.classList.contains("selected")).toBe(true);
+});
+
+/** A mod's sidebar tab "teams:chats" on `computer`, saying whose it is and whether the sidebar has the keyboard. */
+function teamsTab(computer = "local") {
+  return slots.sidebarTab.register("teams", "chats", {
+    id: "chats",
+    title: "Teams",
+    component: ({ focused }) => (
+      <div>
+        {`${computer} chats${focused ? ", focused" : ""}`}
+        <button type="button">Sign in</button>
+        <div tabIndex={0} data-autofocus>list</div>
+      </div>
+    ),
+  }, computer);
+}
+
+it("shows a mod's tab after Sessions and Scheduled, with its badge; chosen, it fills the sidebar in the session lists' place and stays", () => {
+  const off = teamsTab();
+  setTabBadge("local/teams:chats", { value: 3, label: "3 unread chats" });
+  try {
+    render(<Sidebar />);
+    expect(screen.getAllByRole("tab").map((t) => t.textContent)).toEqual(["Sessions", "Scheduled", "Teams3"]);
+    expect(tab(/^Teams/).querySelector(".badge")?.getAttribute("aria-label")).toBe("3 unread chats");
+    expect(tab(/^Teams/).title).toBe("Teams\n3 unread chats");
+    fireEvent.click(tab(/^Teams/));
+    expect(tab(/^Teams/).getAttribute("aria-selected")).toBe("true");
+    expect(tab(/^Sessions/).getAttribute("aria-selected")).toBe("false");
+    expect(screen.getByRole("tabpanel").textContent).toContain("local chats, focused");
+    expect(rows()).toEqual([]);
+    expect(document.querySelector("[data-sidebar-filter]")).toBeNull();
+    expect(localStorage.getItem("aura.sidebar-tab.v1")).toBe("mod:teams:chats");
+    // A session selected from a main-area tab, ⌘K or a notification leaves the mod's tab shown.
+    act(() => useStore.getState().select("a"));
+    expect(useStore.getState().sidebarModTab).toBe("teams:chats");
+    // The tab pattern reaches it like the others.
+    fireEvent.keyDown(tab(/^Teams/), { key: "Home" });
+    expect(useStore.getState().sidebarModTab).toBeNull();
+    expect(rows()).toEqual(["a", "b"]);
+    expect(localStorage.getItem("aura.sidebar-tab.v1")).toBe("sessions");
+    fireEvent.keyDown(tab(/^Sessions/), { key: "ArrowLeft" });
+    expect(useStore.getState().sidebarModTab).toBe("teams:chats");
+    expect(document.activeElement).toBe(tab(/^Teams/));
+    // Another window chose the sessions, then the mod's tab; this one follows.
+    localStorage.setItem("aura.sidebar-tab.v1", "scheduled");
+    act(() => { window.dispatchEvent(new StorageEvent("storage", { key: "aura.sidebar-tab.v1" })); });
+    expect(useStore.getState()).toMatchObject({ sidebarModTab: null, sidebarTab: "scheduled" });
+    localStorage.setItem("aura.sidebar-tab.v1", "mod:teams:chats");
+    act(() => { window.dispatchEvent(new StorageEvent("storage", { key: "aura.sidebar-tab.v1" })); });
+    expect(useStore.getState()).toMatchObject({ sidebarModTab: "teams:chats", sidebarTab: "sessions" });
+  } finally {
+    cleanup();
+    off();
+    setTabBadge("local/teams:chats", null);
+  }
+});
+
+it("'Sidebar: Show <title>' shows a mod's tab and puts the keyboard in it; up and down from the sidebar step into it", async () => {
+  const off = teamsTab();
+  try {
+    render(<Sidebar />);
+    press("sidebar.tab.mod.teams:chats");
+    expect(useStore.getState()).toMatchObject({ sidebarModTab: "teams:chats", focus: "sidebar" });
+    await vi.waitFor(() => expect(document.activeElement?.textContent).toBe("list"));
+    (document.activeElement as HTMLElement).blur();
+    press("sidebar.nav.down");
+    expect(document.activeElement?.textContent).toBe("list");
+    expect(current()).toBeNull();
+  } finally {
+    cleanup();
+    off();
+  }
+});
+
+it("shows the session lists while the chosen mod's tab is not loaded, and the tab again once it is", () => {
+  let off = teamsTab();
+  try {
+    render(<Sidebar />);
+    fireEvent.click(tab(/^Teams/));
+    act(() => off());
+    expect(screen.queryByRole("tab", { name: /^Teams/ })).toBeNull();
+    expect(tab(/^Sessions/).getAttribute("aria-selected")).toBe("true");
+    expect(rows()).toEqual(["a", "b"]);
+    act(() => { off = teamsTab(); });
+    expect(screen.getByRole("tabpanel").textContent).toContain("local chats");
+  } finally {
+    cleanup();
+    off();
+  }
+});
+
+it("shows a paired computer's mod tab while it is shown, and this computer's, labelled, under one without it", () => {
+  const offs = [teamsTab(), teamsTab("mac")];
+  setInstanceLive("local", "teams", true);
+  setInstanceLive("mac", "teams", true);
+  const showComputer = (c: string) => act(() => { useStore.setState({ computer: c }); setShownComputer(c); });
+  try {
+    useStore.setState({ sidebarModTab: "teams:chats" });
+    render(<Sidebar />);
+    expect(screen.getByRole("tabpanel").textContent).toContain("local chats");
+    showComputer("mac");
+    expect(screen.getByRole("tabpanel").textContent).toContain("mac chats");
+    expect(tab(/^Teams/).textContent).toBe("Teams");
+    showComputer("pc");
+    expect(screen.getByRole("tabpanel").textContent).toContain("local chats");
+    expect(tab(/^Teams/).textContent).toBe(`Teams · ${localName()}`);
+    expect(tab(/^Teams/).title).toBe(`Teams on ${localName()}, not the computer shown`);
+  } finally {
+    cleanup();
+    offs.forEach((o) => o());
+    resetResolutionForTests();
+    useStore.setState({ computer: "local" });
+  }
 });

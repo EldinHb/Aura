@@ -43,6 +43,12 @@ export interface SidebarSectionProps {
   focused: boolean;
 }
 
+/** Props of a sidebar tab component. */
+export interface SidebarTabProps {
+  /** Whether keyboard focus is in the sidebar. */
+  focused: boolean;
+}
+
 /** Props of an inspector section; it renders for the selected session. */
 export interface InspectorSectionProps {
   session: Session;
@@ -147,6 +153,24 @@ export interface UiApi {
      * your own (or none). `order`: lower comes first.
      */
     sidebarSection(def: { id: string; title?: string; order?: number; component: ComponentType<SidebarSectionProps> }): Disposer;
+    /**
+     * A tab in the sidebar's tab bar, after Sessions and Scheduled. `title`: the tab's label (and
+     * "Sidebar: Show <title>" in the command palette). `order`: lower comes first among mods' tabs.
+     * While it is chosen, `component` fills the sidebar under the tab bar in place of the session
+     * lists: a root with `flex: 1; min-height: 0` fills the height and scrolls its own parts (keep a
+     * filter or header fixed above a scrolling list); a taller root makes the panel scroll. On
+     * opening, the keyboard goes to the element marked `data-autofocus`, else the first focusable.
+     * The choice is kept across restarts; while the mod is not loaded the sidebar shows Sessions.
+     */
+    sidebarTab(def: { id: string; title: string; order?: number; component: ComponentType<SidebarTabProps> }): Disposer;
+    /**
+     * The badge on tab `id` beside its title: a count (0 shows nothing, above 99 "99+") or a short
+     * text; null removes it. `label`: what it means, for screen readers and the tab's tooltip
+     * ("3 unread chats"). It stays until changed, and goes when the mod unloads.
+     */
+    setSidebarTabBadge(id: string, badge: number | string | null, label?: string): void;
+    /** Show tab `id` (opening the sidebar if it is hidden) and move the keyboard into it. */
+    showSidebarTab(id: string): void;
     inspectorSection(def: { id: string; order?: number; component: ComponentType<InspectorSectionProps> }): Disposer;
     sessionRowChips(def: { id: string; order?: number; component: ComponentType<SessionRowProps> }): Disposer;
     branchDecoration(def: { id: string; component: ComponentType<BranchDecorationProps> }): Disposer;

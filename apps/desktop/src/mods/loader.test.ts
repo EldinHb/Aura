@@ -6,7 +6,7 @@ import { LOCAL, useStore } from "../state/store";
 import { useComputers } from "../state/computers";
 import { mayLoad, startLoaderForTests, uiSha256, useMods, type ModInfo, type RemoteModInfo } from "./loader";
 import { useModInbox } from "./inbox";
-import { displayedEntries, resetResolutionForTests, setShownComputer, slots } from "./registry";
+import { displayedEntries, displayedSidebarTab, resetResolutionForTests, setShownComputer, slots, tabBadge } from "./registry";
 
 // The window's storage, as a map (this test environment has none of its own).
 const stored = new Map<string, string>();
@@ -38,7 +38,7 @@ function fakeClient(answers: Record<string, Handler>) {
   return { client: client as unknown as RpcClient, calls, emit: (method: string, params: unknown = {}) => notes.forEach((f) => f(method, params)) };
 }
 
-/** Each UI "code" is a name; the importer gives it an activate that registers a section and a command. */
+/** Each UI "code" is a name; the importer gives it an activate that registers a section, a sidebar tab with a badge and a command. */
 const imported: string[] = [];
 const ctxs = new Map<string, Record<string, unknown> & { rpc: (n: string) => Promise<unknown>; storage: { set(k: string, v: unknown): void }; settings: { set(k: string, v: unknown): Promise<void> } }>();
 /** When set, importing waits for it (a slow import). */
@@ -48,9 +48,11 @@ async function importer(js: string) {
   if (importGate) await importGate;
   return {
     default: (ctx: never) => {
-      const c = ctx as { ui: { sidebarSection(d: unknown): void }; commands: { register(d: unknown): void } };
+      const c = ctx as { ui: { sidebarSection(d: unknown): void; sidebarTab(d: unknown): void; setSidebarTabBadge(id: string, n: number, label?: string): void }; commands: { register(d: unknown): void } };
       ctxs.set(js, ctx);
       c.ui.sidebarSection({ id: "chats", title: "Teams", component: () => null });
+      c.ui.sidebarTab({ id: "inbox", title: "Teams", component: () => null });
+      c.ui.setSidebarTabBadge("inbox", js.length, "unread");
       c.commands.register({ id: "open", title: "Teams: Open chat…", group: "Teams", run: () => ran.push(js) });
     },
   };
@@ -287,6 +289,21 @@ describe("a remote's instances", () => {
     await vi.waitFor(() => expect(useMods.getState().remotes.mac).toBeUndefined());
     expect(useModInbox.getState().items.map((e) => e.computer)).toEqual(["local"]);
     expect(slots.sidebarSection.list().map((e) => e.computer)).toEqual(["local"]);
+  });
+
+  it("a remote's sidebar tab replaces this computer's while it is shown, and goes with its badge when it unloads", async () => {
+    const { mac, setOffer } = await twoTeams();
+    const shownTab = (at: string) => displayedSidebarTab("teams:inbox", at)?.computer;
+    expect([shownTab(LOCAL), shownTab("mac"), shownTab("pc")]).toEqual(["local", "mac", "local"]);
+    // Each instance's badge is its own.
+    expect(tabBadge("mac/teams:inbox")).toEqual({ value: "mac-teams".length, label: "unread" });
+    expect(tabBadge("local/teams:inbox")).toEqual({ value: "local-teams".length, label: "unread" });
+    setOffer([]);
+    mac.emit("mods.remote_changed");
+    await vi.waitFor(() => expect(loadedOn("mac")).toEqual([]));
+    expect(shownTab("mac")).toBe("local");
+    expect(tabBadge("mac/teams:inbox")).toBeUndefined();
+    expect(tabBadge("local/teams:inbox")).toBeDefined();
   });
 
   it("go when the remote's client goes (removed or paired again)", async () => {

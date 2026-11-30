@@ -35,3 +35,14 @@ it("comes back to the workspace this window showed last", async () => {
   useStore.getState().setWorkspaces([{ id: "ws-1", name: "One", created_at: "", position: 0 }]);
   expect(useStore.getState().activeWorkspace).toBe("ws-1");
 });
+
+it("comes back to the sidebar tab chosen last, a mod's too", async () => {
+  localStorage.setItem("aura.sidebar-tab.v1", "mod:teams:chats");
+  vi.resetModules();
+  let { useStore } = await import("./store");
+  expect(useStore.getState()).toMatchObject({ sidebarTab: "sessions", sidebarModTab: "teams:chats" });
+  localStorage.setItem("aura.sidebar-tab.v1", "scheduled");
+  vi.resetModules();
+  ({ useStore } = await import("./store"));
+  expect(useStore.getState()).toMatchObject({ sidebarTab: "scheduled", sidebarModTab: null });
+});

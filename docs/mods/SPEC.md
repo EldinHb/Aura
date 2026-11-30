@@ -248,6 +248,7 @@ export default function activate(ctx: UiApi): void | (() => void)
 | Slot | Replaces today's hard-coded |
 | --- | --- |
 | `ctx.ui.sidebarSection({id, title, order, component})` | `<ReviewSidebar/>` in `Sidebar.tsx`, PR keyboard nav |
+| `ctx.ui.sidebarTab({id, title, order, component})` + `ctx.ui.setSidebarTabBadge(id, badge, label?)` + `ctx.ui.showSidebarTab(id)` | A tab after Sessions and Scheduled (`SidebarTabs` in `Sidebar.tsx`) filling the sidebar under the tab bar; the choice is the store's `sidebarModTab` ("<modId>:<id>", saved with the tab choice), Sessions while the mod is not loaded; "Sidebar: Show <title>" in the palette. Per computer like sidebar sections (docs/design/remote-mods.md §7) |
 | `ctx.ui.view({id, title, component})` + `ctx.openView(id, props, {preview?})` | `prMode` / `PullWorkspace` in `App.tsx` |
 | `ctx.ui.inspectorSection({id, order, when, component})` | `<WatchSection/>`, `<SessionLinks/>` in `Inspector.tsx` |
 | `ctx.ui.sessionRowChips({component})` | `SessionRowLinks` / `BranchPullChip` in `Sidebar.tsx` |

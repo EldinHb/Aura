@@ -157,6 +157,7 @@ type Comp<P> = { component: ComponentType<P> };
 
 export const slots = {
   sidebarSection: new Registry<Comp<{ focused: boolean }> & { title?: string }>(),
+  sidebarTab: new Registry<Comp<{ focused: boolean }> & { id: string; title: string }>(),
   inspectorSection: new Registry<Comp<{ session: Session }>>(),
   sessionRowChips: new Registry<Comp<{ session: Session; selected: boolean }>>(),
   branchDecoration: new Registry<Comp<{ cwd: string; status: unknown; place: "statusbar" | "inspector" | "row"; session: Session | null }>>(),
@@ -175,6 +176,54 @@ export const slots = {
 
 export type InboxItem = { id: string; title: string; detail?: string; at: string; unread: boolean; data?: unknown };
 export type TranscriptLink = { label: string; url: string; kind: string };
+
+// ---- sidebar tabs ----------------------------------------------------------
+
+/** How the store names a mod's sidebar tab (`sidebarModTab`): any computer's instance of it. */
+export function sidebarTabKey(modId: string, id: string): string {
+  return `${modId}:${id}`;
+}
+
+/** The entry of the sidebar tab `key` ("<modId>:<id>") that shows while `at` is shown, if any. */
+export function displayedSidebarTab(key: string | null, at = shown) {
+  if (key === null) return undefined;
+  return displayedEntries(slots.sidebarTab.list(), at).find((t) => sidebarTabKey(t.modId, t.id) === key);
+}
+
+/** What a mod's sidebar tab shows beside its title: a count (0 shows nothing) or a short text, and what it means. */
+export type TabBadge = { value: number | string; label?: string };
+
+/** By entry key, so each instance keeps its own. */
+let badges: Record<string, TabBadge> = {};
+const badgeListeners = new Set<() => void>();
+
+export function setTabBadge(key: string, badge: TabBadge | null) {
+  if (badge === null && !(key in badges)) return;
+  if (badge === null) {
+    const { [key]: _gone, ...rest } = badges;
+    void _gone;
+    badges = rest;
+  } else {
+    badges = { ...badges, [key]: badge };
+  }
+  for (const l of [...badgeListeners]) l();
+}
+
+function onBadgeChange(l: () => void) {
+  badgeListeners.add(l);
+  return () => {
+    badgeListeners.delete(l);
+  };
+}
+
+export function tabBadge(key: string): TabBadge | undefined {
+  return badges[key];
+}
+
+export function useTabBadge(key: string): TabBadge | undefined {
+  const get = () => tabBadge(key);
+  return useSyncExternalStore(onBadgeChange, get, get);
+}
 
 // ---- `when` context --------------------------------------------------------
 
@@ -203,5 +252,6 @@ export function resetResolutionForTests() {
   shown = LOCAL_COMPUTER;
   live.clear();
   contexts.clear();
+  badges = {};
   resolved();
 }

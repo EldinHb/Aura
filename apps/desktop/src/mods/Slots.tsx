@@ -8,14 +8,16 @@
  * one). This computer's instance shown under a remote says it is this
  * computer's (docs/design/remote-mods.md §7).
  */
+import clsx from "clsx";
 import { Component, useSyncExternalStore, type ComponentType, type ErrorInfo, type ReactNode } from "react";
 import type { Session } from "../gen";
 import { LOCAL, useStore } from "../state/store";
 import { computerName, localName } from "../state/computers";
-import { entryKey, isFallback, onResolutionChange, slots, useComputerSlot, useShownSlot, useSlot, type Entry } from "./registry";
+import { entryKey, isFallback, onResolutionChange, sidebarTabKey, slots, useComputerSlot, useShownSlot, useSlot, useTabBadge, type Entry } from "./registry";
 import { reportModUiError } from "./report";
 import { locateUiError, useMods } from "./loader";
 import { openRemoteModPrompt } from "./ApprovalDialog";
+import { MOD_TAB_PANEL } from "./sidebarTabs";
 
 class ModBoundary extends Component<{ modId: string; children: ReactNode; quiet?: boolean }, { error: Error | null }> {
   state = { error: null as Error | null };
@@ -112,6 +114,66 @@ export function SidebarModSections({ focused }: { focused: boolean }) {
         <SidebarSection key={s.key} s={s} focused={focused} />
       ))}
     </>
+  );
+}
+
+type SidebarTabEntry = Entry<{ id: string; title: string; component: ComponentType<{ focused: boolean }> }>;
+
+/** Mods' sidebar tabs as they show now, and the one chosen if it is among them. */
+export function useSidebarModTabs(): { tabs: SidebarTabEntry[]; chosen: SidebarTabEntry | undefined } {
+  const tabs = useShownSlot(slots.sidebarTab);
+  const key = useStore((s) => s.sidebarModTab);
+  return { tabs, chosen: key === null ? undefined : tabs.find((t) => tabKey(t) === key) };
+}
+
+/** The store's name of a mod's tab (`sidebarModTab`). */
+export function tabKey(t: SidebarTabEntry): string {
+  return sidebarTabKey(t.modId, t.id);
+}
+
+/** "99+" past 99; nothing for 0. */
+function badgeText(value: number | string): string | null {
+  if (typeof value === "number") return value <= 0 ? null : value > 99 ? "99+" : `${value}`;
+  return value || null;
+}
+
+/** A mod's tab in the sidebar's tab bar: its title, the badge it set, and whose it is when it is a fallback. */
+export function SidebarModTabButton({ t, on, onSelect, buttonRef }: { t: SidebarTabEntry; on: boolean; onSelect: () => void; buttonRef: (el: HTMLButtonElement | null) => void }) {
+  const fallback = useFallback(t.computer, t.modId);
+  const badge = useTabBadge(t.key);
+  const text = badge ? badgeText(badge.value) : null;
+  const what = text ? badge?.label ?? text : null;
+  return (
+    <button
+      ref={buttonRef}
+      type="button"
+      role="tab"
+      id={`sidebar-tab-mod-${t.modId}-${t.id}`}
+      aria-selected={on}
+      aria-controls={MOD_TAB_PANEL}
+      tabIndex={on ? 0 : -1}
+      data-hint
+      data-command={`sidebar.tab.mod.${tabKey(t)}`}
+      className={clsx("tab", on && "active")}
+      title={[fallback ? `${t.title} on ${localName()}, not the computer shown` : t.title, what].filter(Boolean).join("\n")}
+      onClick={onSelect}
+    >
+      {t.title}
+      {fallback && <FallbackMark />}
+      {text && <span className="badge accent" aria-label={what ?? undefined}>{text}</span>}
+    </button>
+  );
+}
+
+/** The panel a mod's tab fills: the rest of the sidebar's height, scrolling when the mod's component is taller. */
+export function SidebarModTabPanel({ t, focused }: { t: SidebarTabEntry; focused: boolean }) {
+  return (
+    <div className="sidebar-mod-tab" id={MOD_TAB_PANEL} role="tabpanel" aria-labelledby={`sidebar-tab-mod-${t.modId}-${t.id}`}>
+      <WaitingRemoteMods />
+      <ModPiece entry={t}>
+        <t.component focused={focused} />
+      </ModPiece>
+    </div>
   );
 }
 

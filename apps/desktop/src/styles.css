@@ -365,9 +365,10 @@ kbd { font-family: var(--mono); font-size: 10.5px; line-height: 1.4; padding: 1p
 .chip.acp { border-color: #c79bf055; color: var(--agent-acp); }
 .chip.orchestrator { border-color: var(--accent); color: var(--accent-2); }
 .group-title { display: flex; align-items: center; gap: 6px; }
-/* Sessions and Scheduled, above the session list; a tab not shown carries what waits on the user there. */
-.tabs.inline.sidebar-tabs { flex: none; padding: 0 12px 6px; }
-.sidebar-tabs .tab { display: inline-flex; align-items: center; gap: 6px; cursor: pointer; }
+/* Sessions, Scheduled and mods' tabs, at the top of the sidebar; a tab not shown carries what waits on the user there. Tabs that do not fit wrap. */
+.tabs.inline.sidebar-tabs { flex: none; flex-wrap: wrap; gap: 4px; padding: 0 12px 6px; }
+.sidebar-tabs .tab { display: inline-flex; align-items: center; gap: 6px; cursor: pointer; white-space: nowrap; }
+.tabs.inline.sidebar-tabs .tab { padding: 5px 10px; }
 .sidebar-tabs .tab-count { font-size: var(--fs-label-s); font-variant-numeric: tabular-nums; }
 .sidebar-tabs .badge { height: 16px; min-width: 16px; padding: 0 5px; font-size: 10px; }
 .sidebar-tabs .dot { width: 6px; height: 6px; }

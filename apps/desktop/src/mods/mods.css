@@ -24,3 +24,6 @@ pre.mod-error { margin: 4px 0; max-height: 160px; overflow: auto; }
 .mod-fallback-banner { font-size: 11.5px; color: var(--warn); padding: 4px 10px; border-bottom: 1px solid var(--md-outline-variant, var(--border)); }
 .mod-fallback-dialog { position: fixed; top: 8px; left: 50%; transform: translateX(-50%); z-index: 1000; background: var(--md-surface-container); border-radius: var(--shape-sm); border: 1px solid var(--warn); }
 .mod-waiting-note { font-size: 11.5px; padding: 4px 12px; color: var(--warn); display: flex; gap: 6px; align-items: center; }
+/* A mod's sidebar tab: the rest of the sidebar under the tab bar. A root with flex: 1 and min-height: 0 fills it and scrolls its own parts; a taller one makes the panel scroll. */
+.sidebar-mod-tab { flex: 1; min-height: 0; overflow: auto; display: flex; flex-direction: column; }
+.sidebar-mod-tab > .mod-waiting-note, .sidebar-mod-tab > .mod-error { flex: none; }

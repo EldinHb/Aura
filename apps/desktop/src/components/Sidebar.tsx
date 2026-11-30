@@ -1,4 +1,7 @@
-import { SessionRowModChips, SidebarModSections } from "../mods/Slots";
+import { SessionRowModChips, SidebarModSections, SidebarModTabButton, SidebarModTabPanel, tabKey, useSidebarModTabs } from "../mods/Slots";
+import { focusSidebarModTab, showSidebarModTab, shownSidebarModTab } from "../mods/sidebarTabs";
+import { isFallback } from "../mods/registry";
+import { localName } from "../state/computers";
 import { ScheduleSidebar } from "../features/schedules/ScheduleSidebar";
 import { openSchedules, useSchedules } from "../features/schedules/state";
 import { useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
@@ -160,37 +163,48 @@ const TABS: { tab: SidebarTab; label: string; command: string }[] = [
 ];
 
 /**
- * Sessions and Scheduled, above the list. A tab shows what its sessions need
- * from the user (approvals and questions, the attention marker) while the
- * other is shown; Scheduled also how many it lists and whether any works.
+ * Sessions and Scheduled, then mods' tabs, at the top of the sidebar. A
+ * session tab shows what its sessions need from the user (approvals and
+ * questions, the attention marker) while it is not shown; Scheduled also how
+ * many it lists and whether any works. A mod's tab shows the badge it sets.
  */
 function SidebarTabs() {
   const tab = useStore((s) => s.sidebarTab);
   const setTab = useStore((s) => s.setSidebarTab);
+  const setModTab = useStore((s) => s.setSidebarModTab);
+  const { tabs: modTabs, chosen } = useSidebarModTabs();
   const viewedId = useViewedSessionId();
   const sessions = useStore(useShallow((st) => selectTabActivity(st, "sessions", viewedId)));
   const scheduled = useStore(useShallow((st) => selectTabActivity(st, "scheduled", viewedId)));
   const refs = useRef<Record<string, HTMLButtonElement | null>>({});
   const activity = { sessions, scheduled };
+  // Every tab in order, as "sessions", "scheduled" or "mod:<modId>:<id>".
+  const order = [...TABS.map((t) => t.tab as string), ...modTabs.map((t) => `mod:${tabKey(t)}`)];
+  const current = chosen ? `mod:${tabKey(chosen)}` : tab;
+  const show = (key: string) => {
+    if (key.startsWith("mod:")) setModTab(key.slice(4));
+    else setTab(key as SidebarTab);
+  };
   return (
     <div
       className="tabs inline sidebar-tabs"
       role="tablist"
-      aria-label="Session lists"
+      aria-label="Sidebar"
       data-keynav
       onKeyDown={(e) => {
         // The tab pattern: arrows and Home / End move between the tabs and show them.
-        const i = TABS.findIndex((t) => t.tab === tab);
-        const next = e.key === "ArrowRight" ? (i + 1) % TABS.length : e.key === "ArrowLeft" ? (i - 1 + TABS.length) % TABS.length : e.key === "Home" ? 0 : e.key === "End" ? TABS.length - 1 : -1;
+        const i = order.indexOf(current);
+        const n = order.length;
+        const next = e.key === "ArrowRight" ? (i + 1) % n : e.key === "ArrowLeft" ? (i - 1 + n) % n : e.key === "Home" ? 0 : e.key === "End" ? n - 1 : -1;
         if (next < 0) return;
         e.preventDefault();
-        setTab(TABS[next].tab);
-        refs.current[TABS[next].tab]?.focus();
+        show(order[next]);
+        refs.current[order[next]]?.focus();
       }}
     >
       {TABS.map((t) => {
         const a = activity[t.tab];
-        const on = t.tab === tab;
+        const on = !chosen && t.tab === tab;
         const needs = [
           a.pending > 0 && `${a.pending} waiting on you`,
           a.attention && ATTENTION[a.attention].label.toLowerCase(),
@@ -219,6 +233,10 @@ function SidebarTabs() {
             {!on && a.pending > 0 && <span className="badge" aria-label={`${a.pending} waiting on you`}>{a.pending}</span>}
           </button>
         );
+      })}
+      {modTabs.map((t) => {
+        const key = `mod:${tabKey(t)}`;
+        return <SidebarModTabButton key={t.key} t={t} on={t === chosen} onSelect={() => show(key)} buttonRef={(el) => { refs.current[key] = el; }} />;
       })}
     </div>
   );
@@ -328,6 +346,7 @@ export function Sidebar() {
   const select = useStore((s) => s.select);
   const setCursor = useStore((s) => s.setSidebarCursor);
   const focus = useStore((s) => s.focus);
+  const { tabs: modTabs, chosen: modTab } = useSidebarModTabs();
   // Opening a session clears its marker (see useMarkViewedSeen); until the daemon has, it is not shown.
   const viewedId = useViewedSessionId();
   const listRef = useRef<HTMLDivElement>(null);
@@ -407,6 +426,8 @@ export function Sidebar() {
     const move = (delta: number) => {
       const st = useStore.getState();
       if (st.focus !== "sidebar") return false;
+      // A mod's tab has keys of its own; from the sidebar itself they step into it.
+      if (shownSidebarModTab()) return focusSidebarModTab();
       const current = sidebarCurrent(st);
       // Up and down move between leaders and walk the nested list of the current one;
       // other leaders' workers are reached from their leader. First and last go to the
@@ -440,7 +461,7 @@ export function Sidebar() {
     // section, they fold and unfold the section.
     const tree = (dir: -1 | 1) => {
       const st = useStore.getState();
-      if (st.focus !== "sidebar") return;
+      if (st.focus !== "sidebar" || shownSidebarModTab()) return;
       const heading = focusedHeading();
       if (heading) {
         st.setGroupCollapsed(heading.tab, heading.section, dir < 0);
@@ -503,10 +524,25 @@ export function Sidebar() {
       { id: "sidebar.nav.expand", title: "Sidebar: expand leader or section / go to first worker", group: "Navigation", hidden: true, run: () => tree(1) },
       { id: "sidebar.tab.sessions", title: "Sidebar: Sessions tab", group: "View", keywords: ["sessions", "list"], run: () => showTab("sessions") },
       { id: "sidebar.tab.scheduled", title: "Sidebar: Scheduled tab (sessions scheduled tasks started)", group: "View", keywords: ["scheduled", "cron", "runs"], run: () => showTab("scheduled") },
-      { id: "sidebar.tab.next", title: "Sidebar: switch between Sessions and Scheduled", group: "View", run: () => showTab(useStore.getState().sidebarTab === "sessions" ? "scheduled" : "sessions") },
+      { id: "sidebar.tab.next", title: "Sidebar: switch between Sessions and Scheduled", group: "View", run: () => showTab(shownSidebarModTab() || useStore.getState().sidebarTab === "scheduled" ? "sessions" : "scheduled") },
       { id: "sidebar.toggle-archived", title: "Show / hide archived sessions", group: "View", run: () => useStore.getState().setShowArchived(!useStore.getState().showArchived) },
     ]);
   }, [select, setCursor]);
+
+  // "Sidebar: Show <title>" for each mod's tab shown.
+  useEffect(
+    () =>
+      registerCommands(
+        modTabs.map((t) => ({
+          id: `sidebar.tab.mod.${tabKey(t)}`,
+          title: `Sidebar: Show ${t.title}${isFallback(t.computer, t.modId) ? ` · ${localName()}` : ""}`,
+          group: "View",
+          keywords: [t.title.toLowerCase(), "tab", t.modId],
+          run: () => showSidebarModTab(tabKey(t)),
+        })),
+      ),
+    [modTabs],
+  );
 
   useEffect(() => {
     const el = listRef.current?.querySelector<HTMLElement>(`[data-session-id="${cursor ?? selectedId}"]`) ?? listRef.current?.querySelector<HTMLElement>(".session-row.cursor, .section-heading.cursor");
@@ -579,148 +615,154 @@ export function Sidebar() {
     <div className={clsx("region sidebar", focus === "sidebar" && "focused")} data-region="sidebar" tabIndex={0} onFocus={() => useStore.getState().setFocus("sidebar")}>
       {isTauri() && <ComputerSwitcher />}
       <WorkspaceSwitcher />
-      <div className="sidebar-head">
-        <input
-          data-sidebar-filter
-          placeholder="Filter sessions  /"
-          aria-label="Filter sessions"
-          value={filter}
-          onChange={(e) => setFilter(e.target.value)}
-          onKeyDown={(e) => {
-            if (e.key === "Escape" || e.key === "Enter") {
-              (e.target as HTMLInputElement).blur();
-              (e.currentTarget.closest("[data-region]") as HTMLElement | null)?.focus();
-              e.stopPropagation();
-            }
-          }}
-        />
-        <button className="btn small" data-command="session.new" title="New session" aria-label="New session" onClick={() => void runCommand("session.new")}>
-          +
-        </button>
-      </div>
       <SidebarTabs />
-      <div className={clsx("session-list", dragging && "dragging")} ref={listRef} id="sidebar-session-list" role="tabpanel" aria-labelledby={`sidebar-tab-${tab}`}>
-        {groups.length === 0 && <EmptyList tab={tab} filter={filter} />}
-        {groups.map(([group, list]) => {
-          const name = label(group, list);
-          const folded = !filter && collapsedGroups.includes(groupKey(tab, group));
-          const task = group.startsWith(TASK_SECTION) ? group.slice(TASK_SECTION.length) : null;
-          return (
-          <div key={group || "__none"} role="group" className={group.startsWith(STATE_SECTION) ? `state-section ${group.slice(STATE_SECTION.length)}` : undefined} aria-label={hasHeading(group, keys) ? name : undefined}>
-            {/* Below the orchestrators, the other ungrouped sessions need a heading of their own. */}
-            {hasHeading(group, keys) && (
-              <SectionHeading tab={tab} section={group} label={name} list={list} folded={folded} current={folded && list.some((s) => s.id === markedLeader)} viewedId={viewedId}>
-                {task && taskNames.has(task) && (
-                  <button type="button" className="section-action" data-hint data-command="schedules.open-task" title={`Edit the scheduled task “${name}”`} aria-label={`Edit the scheduled task ${name}`} onClick={() => openSchedules(task)}>
-                    Edit task
-                  </button>
-                )}
-              </SectionHeading>
-            )}
-            {list.map((s) => {
-              if (!visibleIds.has(s.id)) return null;
-              const idx = sessions.indexOf(s);
-              const tree = treeOf(s.id, allSessions);
-              const shownTree = tree.map((w) => (w.id === viewedId ? { ...w, attention: null } : w));
-              const n = nested.get(s.id) ?? { rows: [], expanded: false, more: 0, overflow: false, total: 0 };
-              const expanded = n.expanded && tree.length > 0;
-              const toggle = () => setOrchestraExpanded(s.id, !n.expanded);
-              const ownAttention = s.id !== viewedId ? s.attention : null;
-              const attention = hiddenAttention([{ ...s, attention: ownAttention }, ...shownTree]);
-              const pending = s.pending_count + tree.reduce((sum, w) => sum + w.pending_count, 0);
-              const inside = !n.rows.some((r) => r.session.id === marked) && markedLeader === s.id && marked !== s.id;
-              const summary = tree.length ? workersSummary(tree) : null;
-              const a11y = `${s.title}, ${stateWord(s)}.${summary ? ` ${summary.text.replace(" · ", ": ")}. ${expanded ? "Expanded" : "Collapsed"}.` : ""}`;
+      {modTab ? (
+        <SidebarModTabPanel t={modTab} focused={focus === "sidebar"} />
+      ) : (
+        <>
+          <div className="sidebar-head">
+            <input
+              data-sidebar-filter
+              placeholder="Filter sessions  /"
+              aria-label="Filter sessions"
+              value={filter}
+              onChange={(e) => setFilter(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === "Escape" || e.key === "Enter") {
+                  (e.target as HTMLInputElement).blur();
+                  (e.currentTarget.closest("[data-region]") as HTMLElement | null)?.focus();
+                  e.stopPropagation();
+                }
+              }}
+            />
+            <button className="btn small" data-command="session.new" title="New session" aria-label="New session" onClick={() => void runCommand("session.new")}>
+              +
+            </button>
+          </div>
+          <div className={clsx("session-list", dragging && "dragging")} ref={listRef} id="sidebar-session-list" role="tabpanel" aria-labelledby={`sidebar-tab-${tab}`}>
+            {groups.length === 0 && <EmptyList tab={tab} filter={filter} />}
+            {groups.map(([group, list]) => {
+              const name = label(group, list);
+              const folded = !filter && collapsedGroups.includes(groupKey(tab, group));
+              const task = group.startsWith(TASK_SECTION) ? group.slice(TASK_SECTION.length) : null;
               return (
-                <div key={s.id} className="leader" data-leader={s.id}>
-                  <div
-                    className={clsx(
-                      "session-row",
-                      s.id === selectedId && "selected",
-                      s.id === cursor && cursor !== selectedId && "cursor",
-                      s.archived && "archived",
-                      ownAttention && "unseen",
-                      inside && "cursor",
-                      s.id === dragging && "drag-source",
-                      dropTarget?.id === s.id && (dropTarget.below ? "drop-below" : "drop-above"),
+              <div key={group || "__none"} role="group" className={group.startsWith(STATE_SECTION) ? `state-section ${group.slice(STATE_SECTION.length)}` : undefined} aria-label={hasHeading(group, keys) ? name : undefined}>
+                {/* Below the orchestrators, the other ungrouped sessions need a heading of their own. */}
+                {hasHeading(group, keys) && (
+                  <SectionHeading tab={tab} section={group} label={name} list={list} folded={folded} current={folded && list.some((s) => s.id === markedLeader)} viewedId={viewedId}>
+                    {task && taskNames.has(task) && (
+                      <button type="button" className="section-action" data-hint data-command="schedules.open-task" title={`Edit the scheduled task “${name}”`} aria-label={`Edit the scheduled task ${name}`} onClick={() => openSchedules(task)}>
+                        Edit task
+                      </button>
                     )}
-                    data-session-id={s.id}
-                    aria-label={a11y}
-                    data-hint
-                    data-command="session.select"
-                    onPointerDown={(e) => {
-                      if (e.button === 0) drag.current = { id: s.id, startY: e.clientY, active: false };
-                    }}
-                    onClick={() => open(s.id)}
-                    title={folderOf(s) ?? "Orchestrator: belongs to no folder"}
-                  >
-                    <span className={clsx("dot", statusClass(s))} />
-                    <div className="session-row-body">
-                      <div className="title-line">
-                        {tree.length > 0 && (
-                          <button
-                            className={clsx("orchestra-toggle", !expanded && "collapsed")}
-                            data-hint
-                            aria-expanded={expanded}
-                            aria-label={`${expanded ? "Hide" : "Show"} the workers of ${s.title}`}
-                            title={expanded ? "Hide workers" : "Show workers"}
-                            onPointerDown={(e) => e.stopPropagation()}
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              toggle();
-                            }}
-                          />
+                  </SectionHeading>
+                )}
+                {list.map((s) => {
+                  if (!visibleIds.has(s.id)) return null;
+                  const idx = sessions.indexOf(s);
+                  const tree = treeOf(s.id, allSessions);
+                  const shownTree = tree.map((w) => (w.id === viewedId ? { ...w, attention: null } : w));
+                  const n = nested.get(s.id) ?? { rows: [], expanded: false, more: 0, overflow: false, total: 0 };
+                  const expanded = n.expanded && tree.length > 0;
+                  const toggle = () => setOrchestraExpanded(s.id, !n.expanded);
+                  const ownAttention = s.id !== viewedId ? s.attention : null;
+                  const attention = hiddenAttention([{ ...s, attention: ownAttention }, ...shownTree]);
+                  const pending = s.pending_count + tree.reduce((sum, w) => sum + w.pending_count, 0);
+                  const inside = !n.rows.some((r) => r.session.id === marked) && markedLeader === s.id && marked !== s.id;
+                  const summary = tree.length ? workersSummary(tree) : null;
+                  const a11y = `${s.title}, ${stateWord(s)}.${summary ? ` ${summary.text.replace(" · ", ": ")}. ${expanded ? "Expanded" : "Collapsed"}.` : ""}`;
+                  return (
+                    <div key={s.id} className="leader" data-leader={s.id}>
+                      <div
+                        className={clsx(
+                          "session-row",
+                          s.id === selectedId && "selected",
+                          s.id === cursor && cursor !== selectedId && "cursor",
+                          s.archived && "archived",
+                          ownAttention && "unseen",
+                          inside && "cursor",
+                          s.id === dragging && "drag-source",
+                          dropTarget?.id === s.id && (dropTarget.below ? "drop-below" : "drop-above"),
                         )}
-                        {s.pinned && <span className="pin" title="pinned">📌</span>}
-                        <span className="title" title={s.title}>{task && s.scheduled_task_name && s.title.startsWith(`${s.scheduled_task_name} · `) ? s.title.slice(s.scheduled_task_name.length + 3) : s.title}</span>
-                        {attention && <span className={clsx("attention", ATTENTION[attention].className)} role="img" aria-label={ATTENTION[attention].label} title={ATTENTION[attention].label} />}
-                        {s.archived && <span className="chip">archived</span>}
-                        {pending > 0 && <span className="badge" title={pendingTitle(s, tree)}>{pending}</span>}
-                        {s.orchestrator && tree.length > 0 && (
-                          <button
-                            type="button"
-                            className="row-action"
-                            data-hint
-                            data-command="workers.cleanup-orchestrator"
-                            title={`Clean up the workers of ${s.title}`}
-                            aria-label={`Clean up the workers of ${s.title}`}
-                            onPointerDown={(e) => e.stopPropagation()}
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              useStore.getState().openDialog({ kind: "workers-cleanup", orchestratorId: s.id });
-                            }}
-                          >
-                            Clean up
-                          </button>
-                        )}
-                        {idx < 9 && <kbd>{idx + 1}</kbd>}
-                        <span className="age">{relTime(s.last_activity)}</span>
+                        data-session-id={s.id}
+                        aria-label={a11y}
+                        data-hint
+                        data-command="session.select"
+                        onPointerDown={(e) => {
+                          if (e.button === 0) drag.current = { id: s.id, startY: e.clientY, active: false };
+                        }}
+                        onClick={() => open(s.id)}
+                        title={folderOf(s) ?? "Orchestrator: belongs to no folder"}
+                      >
+                        <span className={clsx("dot", statusClass(s))} />
+                        <div className="session-row-body">
+                          <div className="title-line">
+                            {tree.length > 0 && (
+                              <button
+                                className={clsx("orchestra-toggle", !expanded && "collapsed")}
+                                data-hint
+                                aria-expanded={expanded}
+                                aria-label={`${expanded ? "Hide" : "Show"} the workers of ${s.title}`}
+                                title={expanded ? "Hide workers" : "Show workers"}
+                                onPointerDown={(e) => e.stopPropagation()}
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  toggle();
+                                }}
+                              />
+                            )}
+                            {s.pinned && <span className="pin" title="pinned">📌</span>}
+                            <span className="title" title={s.title}>{task && s.scheduled_task_name && s.title.startsWith(`${s.scheduled_task_name} · `) ? s.title.slice(s.scheduled_task_name.length + 3) : s.title}</span>
+                            {attention && <span className={clsx("attention", ATTENTION[attention].className)} role="img" aria-label={ATTENTION[attention].label} title={ATTENTION[attention].label} />}
+                            {s.archived && <span className="chip">archived</span>}
+                            {pending > 0 && <span className="badge" title={pendingTitle(s, tree)}>{pending}</span>}
+                            {s.orchestrator && tree.length > 0 && (
+                              <button
+                                type="button"
+                                className="row-action"
+                                data-hint
+                                data-command="workers.cleanup-orchestrator"
+                                title={`Clean up the workers of ${s.title}`}
+                                aria-label={`Clean up the workers of ${s.title}`}
+                                onPointerDown={(e) => e.stopPropagation()}
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  useStore.getState().openDialog({ kind: "workers-cleanup", orchestratorId: s.id });
+                                }}
+                              >
+                                Clean up
+                              </button>
+                            )}
+                            {idx < 9 && <kbd>{idx + 1}</kbd>}
+                            <span className="age">{relTime(s.last_activity)}</span>
+                          </div>
+                          <SessionRowDetails session={s} selected={s.id === selectedId} workers={tree.length > 0 && <WorkersChip leader={s} tree={shownTree} expanded={expanded} onToggle={toggle} />} />
+                        </div>
                       </div>
-                      <SessionRowDetails session={s} selected={s.id === selectedId} workers={tree.length > 0 && <WorkersChip leader={s} tree={shownTree} expanded={expanded} onToggle={toggle} />} />
+                      {n.rows.map((r) => workerRow(r, s, !n.expanded, task))}
+                      {!n.expanded && n.rows.length > 0 && n.more > 0 && (
+                        <button type="button" className="nested-more dim" data-hint onClick={toggle} aria-label={`Show all ${n.total} workers of ${s.title}`}>
+                          +{n.more} more {n.more === 1 ? "worker" : "workers"}
+                        </button>
+                      )}
+                      {n.overflow && (
+                        <button type="button" className="nested-more dim" data-hint data-command="orchestrator.workers" onClick={() => openWorkerThread(s.id)}>
+                          Open workers panel
+                        </button>
+                      )}
                     </div>
-                  </div>
-                  {n.rows.map((r) => workerRow(r, s, !n.expanded, task))}
-                  {!n.expanded && n.rows.length > 0 && n.more > 0 && (
-                    <button type="button" className="nested-more dim" data-hint onClick={toggle} aria-label={`Show all ${n.total} workers of ${s.title}`}>
-                      +{n.more} more {n.more === 1 ? "worker" : "workers"}
-                    </button>
-                  )}
-                  {n.overflow && (
-                    <button type="button" className="nested-more dim" data-hint data-command="orchestrator.workers" onClick={() => openWorkerThread(s.id)}>
-                      Open workers panel
-                    </button>
-                  )}
-                </div>
+                  );
+                })}
+              </div>
               );
             })}
+            {showArchived && <div className="section-title">showing archived</div>}
           </div>
-          );
-        })}
-        {showArchived && <div className="section-title">showing archived</div>}
-      </div>
-      <StatusRail />
-      <ScheduleSidebar />
-      <SidebarModSections focused={focus === "sidebar"} />
+          <StatusRail />
+          <ScheduleSidebar />
+          <SidebarModSections focused={focus === "sidebar"} />
+        </>
+      )}
     </div>
   );
 }

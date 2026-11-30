@@ -97,3 +97,9 @@ it("steps ⌘[ / ⌘] from a selected worker's leader, not from the first leader
   await runCommand("session.prev");
   expect(useStore.getState().selectedId).toBe("a");
 });
+
+it("Filter sessions leaves a mod's sidebar tab for the session lists", async () => {
+  useStore.setState({ sidebarTab: "sessions", sidebarModTab: "teams:chats", sidebarCollapsed: true });
+  await runCommand("sidebar.filter");
+  expect(useStore.getState()).toMatchObject({ sidebarModTab: null, sidebarCollapsed: false, focus: "sidebar" });
+});

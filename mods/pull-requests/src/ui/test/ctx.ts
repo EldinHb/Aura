@@ -57,7 +57,7 @@ export function fakeCtx() {
       sidebarSection: slot("sidebarSection"), inspectorSection: slot("inspectorSection"), sessionRowChips: slot("sessionRowChips"),
       branchDecoration: slot("branchDecoration"), statusBarItem: slot("statusBarItem"), settingsTab: slot("settingsTab"),
       newSessionField: slot("newSessionField"), inboxRenderer: slot("inboxRenderer"), transcriptLinks: slot("transcriptLinks"),
-      view: slot("view"), dialog: slot("dialog"),
+      view: slot("view"), dialog: slot("dialog"), sidebarTab: slot("sidebarTab"), setSidebarTabBadge: () => {}, showSidebarTab: () => {},
     },
     openView: (id, props) => { view = { id, props }; },
     closeView: () => { view = null; },
