@@ -248,6 +248,14 @@ describe("a remote's instances", () => {
     expect(sections()).toEqual(["local"]);
     expect(getCommand("teams.open")?.title).toMatch(/^Teams: Open chat… · This (Mac|computer)$/);
     expect((ctxs.get("local-teams") as unknown as { computer: { fallback: boolean } }).computer.fallback).toBe(true);
+    // Switching computer tells this computer's instance whether it now shows under another one.
+    const changes: Array<{ fallback: boolean; name: string }> = [];
+    (ctxs.get("local-teams") as unknown as { onComputerChange(f: (c: { fallback: boolean; name: string }) => void): void }).onComputerChange((c) => changes.push(c));
+    setShownComputer("local");
+    setShownComputer("mac");
+    setShownComputer("pc");
+    expect(changes.map((c) => c.fallback)).toEqual([false, true]);
+    expect(changes[1].name).toMatch(/^This (Mac|computer)$/);
   });
 
   it("unload when the remote stops offering the mod, and everything of the remote goes when it is revoked", async () => {
