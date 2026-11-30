@@ -1,15 +1,19 @@
 /**
  * Settings → Mods: what is installed, whether it runs, what it may do, its
- * settings, and its log. Approving a mod that is not bundled is done here.
+ * settings, and its log. Approving a mod that is not bundled is done here,
+ * and letting paired computers use a mod (docs/design/remote-mods.md §3).
+ * Below, the mods paired computers offer this window, and whether their
+ * window code runs here (§6).
  */
 import { useEffect, useState } from "react";
 import clsx from "clsx";
-import { useStore } from "../state/store";
-import { modsApi, syncMods, useMods, type ModInfo } from "./loader";
-import { slots, useSlot } from "./registry";
+import { LOCAL, selectLocalClient, useStore } from "../state/store";
+import { useComputers } from "../state/computers";
+import { modsApi, syncMods, untrustRemoteMod, useMods, type ModInfo, type RemoteMods, type RemoteSpec } from "./loader";
+import { LOCAL_COMPUTER, slots, useSlot } from "./registry";
 import { ModPiece } from "./Slots";
-import { describePermissions } from "./permissions";
-import { openApprovalPrompt } from "./ApprovalDialog";
+import { describePermissions, describeRemote, grownRemote } from "./permissions";
+import { openApprovalPrompt, openRemoteModPrompt } from "./ApprovalDialog";
 
 const STATE_LABEL: Record<string, string> = {
   running: "Running",
@@ -52,7 +56,53 @@ function Setting({ mod, s }: { mod: ModInfo; s: ModInfo["settings"][number] }) {
   );
 }
 
-function ModCard({ mod }: { mod: ModInfo }) {
+/** The host's switch: whether paired computers may use the mod, what exactly, and what an update also wants. */
+function RemoteSwitch({ mod, remoteAccess }: { mod: ModInfo; remoteAccess: boolean | null }) {
+  const toast = useStore((st) => st.toast);
+  const spec = mod.remote;
+  if (!spec) return null;
+  const set = (enabled: boolean, accept?: RemoteSpec) =>
+    modsApi
+      .setRemote(mod.id, enabled, accept)
+      .then(() => syncMods())
+      .catch((e) => toast(String(e?.message ?? e), "error"));
+  const shown = mod.remoteEnabled && mod.remoteGranted ? mod.remoteGranted : spec;
+  const grown = mod.remoteEnabled && mod.remoteNeedsReview ? grownRemote(spec, mod.remoteGranted ?? null) : [];
+  return (
+    <div className="mod-remote">
+      <label className="mod-setting mod-remote-switch">
+        <span>
+          <input type="checkbox" checked={!!mod.remoteEnabled} onChange={(e) => void set(e.target.checked)} /> Allow paired computers to use this mod
+        </span>
+      </label>
+      <ul className="mod-perms">
+        {describeRemote(shown).map((line) => (
+          <li key={line}>{line}</li>
+        ))}
+      </ul>
+      {grown.length > 0 && (
+        <div className="mod-remote-review" role="note">
+          <span>
+            {mod.name} {mod.version} also wants paired computers to use: {grown.map((g, i) => (
+              <span key={g}>
+                {i > 0 && ", "}
+                <code>{g}</code>
+              </span>
+            ))}
+          </span>
+          <button className="btn small" onClick={() => void set(true, spec)} data-hint>
+            Allow
+          </button>
+        </div>
+      )}
+      {mod.remoteEnabled && remoteAccess === false && (
+        <small className="dim">Remote access is off (Settings → Remote access): no paired computer can reach this one until it is on.</small>
+      )}
+    </div>
+  );
+}
+
+function ModCard({ mod, remoteAccess }: { mod: ModInfo; remoteAccess: boolean | null }) {
   const uiError = useMods((s) => s.uiErrors[mod.id]);
   const toast = useStore((st) => st.toast);
   const [logs, setLogs] = useState<string[] | null>(null);
@@ -78,6 +128,7 @@ function ModCard({ mod }: { mod: ModInfo }) {
             ))}
           </ul>
           {mod.settings?.length > 0 && <div className="mod-settings">{mod.settings.map((s) => <Setting key={s.key} mod={mod} s={s} />)}</div>}
+          <RemoteSwitch mod={mod} remoteAccess={remoteAccess} />
           <div className="mod-actions">
             {state === "needs_approval" && (
               <button className="btn small" onClick={() => openApprovalPrompt("mod", mod.id)} data-hint>
@@ -112,10 +163,15 @@ export function ModsSettings() {
   const mods = useMods((s) => s.mods);
   const toast = useStore((st) => st.toast);
   const [dirs, setDirs] = useState<{ user: string | null; dev: string | null } | null>(null);
+  const [remoteAccess, setRemoteAccess] = useState<boolean | null>(null);
+  const remotes = useMods((s) => s.remotes);
   useEffect(() => {
     void syncMods();
     // An older daemon has no mods.dirs; the text then names the default folder.
     modsApi.dirs().then(setDirs, () => setDirs(null));
+    selectLocalClient(useStore.getState())
+      ?.remoteStatus()
+      .then((r) => setRemoteAccess(r.enabled), () => setRemoteAccess(null));
   }, []);
   return (
     <div className="mods-settings">
@@ -134,19 +190,76 @@ export function ModsSettings() {
           Rescan mod folders
         </button>
       </div>
-      {mods.length === 0 ? <div className="empty">No mods installed.</div> : mods.map((m) => <ModCard key={m.dir} mod={m} />)}
+      {mods.length === 0 ? <div className="empty">No mods installed.</div> : mods.map((m) => <ModCard key={m.dir} mod={m} remoteAccess={remoteAccess} />)}
+      {Object.entries(remotes).map(([computer, r]) => (
+        <OtherComputerMods key={computer} computer={computer} r={r} />
+      ))}
     </div>
+  );
+}
+
+/** The mods paired computer `computer` offers, and whether their window code runs here. */
+function OtherComputerMods({ computer, r }: { computer: string; r: RemoteMods }) {
+  const toast = useStore((st) => st.toast);
+  const remote = useComputers((s) => s.remotes.find((x) => x.id === computer));
+  const shown = r.mods.filter((m) => m.hasUi);
+  if (!remote || (shown.length === 0 && r.untrusted.length === 0)) return null;
+  const untrust = (modId: string) => untrustRemoteMod(computer, modId).catch((e) => toast(String(e?.message ?? e), "error"));
+  return (
+    <section className="mod-remote-computer" aria-label={`Mods from ${remote.name}`}>
+      <h3 className="section-title">From {remote.name}</h3>
+      {shown.map((m) => {
+        const loaded = r.loaded.includes(m.id);
+        const waiting = m.id in r.waiting;
+        const trustedByYou = !!remote.modTrust?.[m.id];
+        const error = r.uiErrors[m.id];
+        return (
+          <div key={m.id} className="mod-card list-item">
+            <div className="mod-card-head">
+              <strong>{m.name}</strong> <span className="dim">{m.version}</span>
+              <span className={clsx("chip", loaded ? "ok" : waiting ? "warn" : error ? "err" : "")}>{loaded ? "Loaded" : waiting ? "Waiting for your approval" : error ? "Failed" : "Loading"}</span>
+              <span className="chip">{m.source}</span>
+            </div>
+            {m.description && <div className="dim">{m.description}</div>}
+            {error && <pre className="mod-error">{error}</pre>}
+            <div className="mod-actions">
+              {waiting && (
+                <button className="btn small" onClick={() => openRemoteModPrompt(computer, m.id)} data-hint>
+                  Review and load…
+                </button>
+              )}
+              {trustedByYou && !waiting && (
+                <button className="btn small" onClick={() => void untrust(m.id)} data-hint>
+                  Stop loading it
+                </button>
+              )}
+            </div>
+          </div>
+        );
+      })}
+      {r.untrusted.length > 0 && (
+        <div className="mod-remote-review" role="note">
+          <span>
+            {r.untrusted.join(", ")} stopped. Reload the window to finish removing it: code that already ran may have left listeners behind.
+          </span>
+          <button className="btn small" onClick={() => location.reload()} data-hint>
+            Reload window
+          </button>
+        </div>
+      )}
+    </section>
   );
 }
 
 /** Settings tabs that mods added, for the settings dialog. */
 export function useModSettingsTabs() {
-  return useSlot(slots.settingsTab);
+  // Settings are this computer's: a remote's instances add none.
+  return useSlot(slots.settingsTab).filter((t) => t.computer === LOCAL_COMPUTER);
 }
 
 export function ModSettingsTab({ tabKey }: { tabKey: string }) {
   const tabs = useSlot(slots.settingsTab);
-  const tab = tabs.find((t) => t.key === tabKey);
+  const tab = tabs.find((t) => t.key === tabKey && t.computer === LOCAL);
   if (!tab) return null;
   return (
     <ModPiece entry={tab}>
