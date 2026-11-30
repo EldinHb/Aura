@@ -1,5 +1,6 @@
 # Checks every push and pull request: the Rust workspace on all three
-# platforms, the app, the mod SDK and the bundled mods, and the Android app.
+# platforms, the app, the mod SDK and the bundled mods (the Teams mod on Windows
+# too), and the Android app.
 name: CI
 
 on:
@@ -60,11 +61,33 @@ jobs:
       - name: Test the GitHub client
         run: pnpm --filter @aura/github-client typecheck && pnpm --filter @aura/github-client test
       - name: Typecheck and test the mods
+        # The Teams mod runs its redirect listeners in the real python3 and pwsh
+        # (both on this image): fail rather than skip if either is missing.
+        env:
+          TEAMS_TESTS_REQUIRE: python3,pwsh
         run: pnpm mods:typecheck && pnpm mods:test
       - name: Build the bundled mods
         run: ./scripts/build-mods.sh
       - name: Test the release scripts
         run: node --test scripts/*.test.mjs
+
+  teams-windows:
+    name: Teams mod (Windows)
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+          cache-dependency-path: pnpm-lock.yaml
+      - run: pnpm install --frozen-lockfile
+      # Windows PowerShell 5.1 runs the mod's scripts for real here, DPAPI included.
+      - name: Test the Teams mod
+        env:
+          TEAMS_TESTS_REQUIRE: powershell
+        run: pnpm --filter @aura-mods/teams test
 
   android:
     name: Android app

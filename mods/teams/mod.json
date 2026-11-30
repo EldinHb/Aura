@@ -1,0 +1,57 @@
+{
+  "id": "teams",
+  "name": "Teams",
+  "version": "0.2.0",
+  "apiVersion": 1,
+  "description": "Read and send your Microsoft Teams chats in Aura, with desktop notifications for new messages, and tools for agents to list, read and send chats as you (sending waits for your approval by default). Signs in with your Microsoft account (the app registration comes from AURA_TEAMS_CLIENT_ID and AURA_TEAMS_TENANT_ID); the sign-in is kept in the macOS Keychain or, on Windows, with Windows data protection.",
+  "author": "Aura",
+  "permissions": {
+    "process": [
+      "python3",
+      "security",
+      "printenv",
+      "powershell"
+    ],
+    "net": [
+      "login.microsoftonline.com",
+      "graph.microsoft.com"
+    ],
+    "orchestratorTools": true
+  },
+  "settings": [
+    {
+      "key": "pollSeconds",
+      "type": "number",
+      "label": "Check for new messages every (seconds)",
+      "description": "While signed in. At least 10.",
+      "default": 30
+    },
+    {
+      "key": "notify",
+      "type": "boolean",
+      "label": "Desktop notifications for new messages",
+      "default": true
+    },
+    {
+      "key": "agentSending",
+      "type": "select",
+      "label": "Agents sending Teams messages as you",
+      "description": "Ask: each message waits for your approval in Aura (up to 15 minutes). Allow: sent at once. Off: agents cannot send (they can still list and read chats).",
+      "default": "ask",
+      "options": [
+        {
+          "value": "ask",
+          "label": "Ask me each time"
+        },
+        {
+          "value": "allow",
+          "label": "Allow"
+        },
+        {
+          "value": "off",
+          "label": "Off"
+        }
+      ]
+    }
+  ]
+}

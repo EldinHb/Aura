@@ -1,0 +1,356 @@
+// The contract between the teams mod's daemon half and its UI half: what the RPCs
+// (`ctx.rpc(name, params)`) take and answer, and what the events (`ctx.on(name, fn)`)
+// carry. README.md › Contract describes the same, in words. No tokens ever cross it.
+
+/** Where the mod is with the user's Microsoft account. */
+export type AuthState =
+  /** AURA_TEAMS_CLIENT_ID / AURA_TEAMS_TENANT_ID missing or not GUIDs, or not macOS. `error` says which. */
+  | "unconfigured"
+  | "signedOut"
+  /** `signIn` gave an authorize URL; waiting for the browser (or `completeSignIn`). */
+  | "signingIn"
+  /** A sign-in is kept in the Keychain; the daemon half is checking it (start-up). */
+  | "connecting"
+  | "signedIn";
+
+/** What kind of trouble `error` describes, for the UI to pick a look or an action. */
+export type ErrorKind =
+  /** Env vars missing or malformed, or not macOS: nothing works until fixed (README › Setup). */
+  | "config"
+  /** Sign-in failed or expired: sign in again. */
+  | "auth"
+  /** Microsoft Graph asked to slow down; polling resumes by itself. */
+  | "rateLimited"
+  /** Network or Graph failure; polling retries with back-off. */
+  | "network"
+  /** The Keychain or python3 could not be used. */
+  | "system";
+
+export interface TeamsUser {
+  /** Entra object id; messages whose `from.id` is this are the user's own. */
+  id: string;
+  displayName: string;
+  /** `mail` or `userPrincipalName`. */
+  mail: string | null;
+}
+
+export interface TeamsStatus {
+  state: AuthState;
+  /** `state === "signedIn"`. */
+  signedIn: boolean;
+  /** The signed-in user; also while `connecting`, from the last session. */
+  user: TeamsUser | null;
+  /** ISO time of the last successful chat list read, or null. */
+  lastSync: string | null;
+  /** For people; null when all is well. */
+  error: string | null;
+  errorKind: ErrorKind | null;
+  /**
+   * ISO time of the next automatic retry while polling backs off (`errorKind` "rateLimited" or
+   * "network"), for a countdown; null otherwise.
+   */
+  retryAt: string | null;
+}
+
+export type ChatKind = "oneOnOne" | "group" | "meeting";
+
+export interface ChatMember {
+  /** Entra user id (null for guests Graph does not resolve). */
+  userId: string | null;
+  displayName: string;
+  /** True for the signed-in user. */
+  me: boolean;
+}
+
+export interface MessagePreview {
+  id: string;
+  /** Sender's display name ("You" is not substituted: compare `fromId` with `TeamsUser.id`). */
+  from: string | null;
+  fromId: string | null;
+  /** Plain text, HTML stripped, at most 200 characters. */
+  text: string;
+  /** ISO time. */
+  at: string;
+  /** A system line (members added, call ended, …). */
+  system: boolean;
+}
+
+export interface ChatSummary {
+  id: string;
+  /** The topic; else the other member's name (1:1) or the members' names (group). */
+  title: string;
+  kind: ChatKind;
+  members: ChatMember[];
+  lastMessage: MessagePreview | null;
+  /** The last message is from someone else and newer than when the user last read the chat. */
+  unread: boolean;
+  /**
+   * Unread messages from others, counted from the newest 50, when the daemon half has read the
+   * chat's messages since its last message changed; null when not known (then just `unread`).
+   * 0 when read.
+   */
+  unreadCount: number | null;
+  /** Teams web link to the chat. */
+  webUrl: string | null;
+}
+
+/** `chats` RPC answer and `chats` event payload. Newest activity first. */
+export interface ChatsSnapshot {
+  chats: ChatSummary[];
+  /** ISO time of the read these come from; null before the first one. */
+  lastSync: string | null;
+}
+
+export interface MessageSender {
+  id: string | null;
+  name: string;
+  kind: "user" | "application" | "unknown";
+}
+
+export interface MessageAttachment {
+  id: string;
+  name: string | null;
+  /** Graph's contentType: "reference" (a file link), "messageReference" (a quoted message), a card type, … */
+  contentType: string;
+  /** For files: a link to open them (SharePoint/OneDrive). */
+  url: string | null;
+}
+
+export interface MessageMention {
+  /** Index Graph gives the `<at id="…">` tag in the HTML body. */
+  id: number;
+  /** The mentioned text as shown. */
+  text: string;
+  userId: string | null;
+}
+
+/** Set when an agent sent the message through the `send_message` tool. */
+export interface AgentSend {
+  messageId: string;
+  chatId: string;
+  /** The Aura session whose agent sent it (from the tool call's token). */
+  sessionId: string;
+  text: string;
+  /** ISO time. */
+  at: string;
+  /**
+   * How the send was allowed: "user" (approved in Aura, setting `agentSending` "ask") or
+   * "setting" (`agentSending` "allow"). Missing on records from before approvals existed.
+   */
+  approval?: "user" | "setting";
+}
+
+export interface TeamsMessage {
+  id: string;
+  chatId: string;
+  /** "message" for people's messages; "system" for event lines (members added, …). */
+  kind: "message" | "system";
+  /** Null for system lines. */
+  from: MessageSender | null;
+  /** Sent by the signed-in user (by hand or by an agent). */
+  mine: boolean;
+  /** ISO time. */
+  at: string;
+  editedAt: string | null;
+  deleted: boolean;
+  /** Teams' own body: render `html` sanitised (it may hold `<at>`, `<emoji>`, `<img>`, `<attachment>`). */
+  body: { contentType: "html" | "text"; content: string };
+  /** The body as plain text (also the short description of a system line). */
+  text: string;
+  attachments: MessageAttachment[];
+  mentions: MessageMention[];
+  importance: "normal" | "high" | "urgent";
+  /** Present when an agent sent it: label it "sent by an agent from session …". */
+  agentSend: AgentSend | null;
+}
+
+/** `messages` RPC answer. */
+export interface MessagesPage {
+  chatId: string;
+  /** Oldest first. */
+  messages: TeamsMessage[];
+  /** Pass as `before` for the page of older messages; null when there are none. Opaque. */
+  before: string | null;
+}
+
+/** `signIn` RPC answer. Open `authUrl` in the browser (`openExternal`). */
+export interface SignInStart {
+  authUrl: string;
+  /** `http://localhost:<port>`: what the browser is sent back to. */
+  redirectUri: string;
+  /**
+   * True when a local listener waits on `redirectUri` and finishes the sign-in by itself (then
+   * the `auth` event follows). False when it could not start (python3 missing): after signing in,
+   * the browser shows a "can't connect" page whose address the user pastes into `completeSignIn`.
+   */
+  listening: boolean;
+}
+
+/** `auth` event: a sign-in finished (either way), or the user was signed out. */
+export interface AuthEvent {
+  ok: boolean;
+  /** Why it failed or why the user was signed out; null when ok or on a plain sign-out. */
+  error: string | null;
+  status: TeamsStatus;
+}
+
+/**
+ * `messagesChanged` event: messages of the chat the UI reports as shown (`viewing`) that were
+ * edited or deleted since the daemon half last read them. Each is the whole message as it is now
+ * (a deleted one has `deleted: true`): replace the shown message with the same id. Only messages
+ * among the chat's newest 50 are watched, and only while the `viewing` report is fresh.
+ */
+export interface MessagesChangedEvent {
+  chatId: string;
+  messages: TeamsMessage[];
+}
+
+// ---- Agent send approval ----
+
+/**
+ * Setting `agentSending`: "ask" (default) holds each agent's message for the user's approval,
+ * "allow" sends at once, "off" refuses.
+ */
+export type AgentSending = "ask" | "allow" | "off";
+
+/**
+ * An agent's message waiting for the user (`sendRequest` event, `pendingSends` RPC). Approving
+ * sends exactly `text` to `chatId`; nothing in `approveSend` can change them.
+ */
+export interface SendRequest {
+  id: string;
+  chatId: string;
+  chatTitle: string;
+  /** The message, plain text, as the agent gave it. */
+  text: string;
+  /** The Aura session whose agent asked (from the tool call's token). */
+  sessionId: string;
+  /** ISO time it was asked. */
+  at: string;
+  /**
+   * ISO time it expires (15 minutes after `at`); it then ends `expired`, not sent. The agent's
+   * call stops waiting after about 40 s and the agent asks later with teams_send_status.
+   */
+  expiresAt: string;
+}
+
+export type SendRequestOutcome = "sent" | "rejected" | "expired" | "failed";
+
+/** `sendRequestResolved` event: a request left the pending list. */
+export interface SendRequestResolved {
+  id: string;
+  outcome: SendRequestOutcome;
+  /** Why it failed ("failed"), or the sign-out that ended it ("expired"); else absent. */
+  error?: string;
+  /** The sent message's id ("sent"). */
+  messageId?: string;
+}
+
+/** Data of this mod's inbox items (`aura.inbox`): an unread chat, or an agent's send request. */
+export type InboxData = { kind: "chat"; chatId: string } | { kind: "sendRequest"; requestId: string; chatId: string };
+
+/** `newMessages` event: messages from others that arrived since the last check. */
+export interface NewMessagesEvent {
+  chatId: string;
+  chatTitle: string;
+  /** Oldest first. Unread messages from others, at most 50. */
+  messages: TeamsMessage[];
+}
+
+// ---- RPC parameters ----
+
+export interface MessagesParams {
+  chatId: string;
+  /** The `before` of a previous page. */
+  before?: string;
+}
+
+/**
+ * `viewing` RPC: what one viewer (a window, or a tab of one) shows. Each viewer reports for
+ * itself under its own `viewerId`; reports from different viewers never overwrite each other.
+ *
+ * - Notifications: new messages in a chat get no desktop notification while ANY live viewer shows
+ *   that chat with `focused: true` (the `newMessages` event, unread state and inbox are unchanged).
+ * - Edits: every chat a live viewer shows (focused or not; at most 5, the most recently reported
+ *   first) is re-read each poll for edits and deletions (`messagesChanged`). A chat shown again
+ *   after a while is compared with what was last read of it, so changes made meanwhile arrive too.
+ * - Leases: send it when the shown chat or the focus changes, and again at least every poll
+ *   interval (setting `pollSeconds`) while it stays. A viewer whose last report is older than two
+ *   poll intervals is ignored, so a window that went away does not keep notifications muted.
+ *   `{viewerId, chatId: null}` when it shows no chat (or closes).
+ */
+export interface ViewingParams {
+  /**
+   * Stable for the viewer's lifetime and unique among the open ones (a random id made when the
+   * window or view starts). Older UIs that send none are treated as one shared viewer.
+   */
+  viewerId: string;
+  /** The chat on screen, or null for none. */
+  chatId: string | null;
+  focused: boolean;
+}
+
+/** How many viewed chats are re-read for edits per poll. */
+export const MAX_WATCHED_CHATS = 5;
+
+/** `approveSend` / `rejectSend` RPC. */
+export interface SendRequestParams {
+  id: string;
+}
+
+export interface SendParams {
+  chatId: string;
+  /** Plain text; sent as HTML with newlines kept and everything escaped. */
+  text?: string;
+  /** Teams HTML, sent as is. Give `text` or `html`. */
+  html?: string;
+}
+
+/** RPC names (`ctx.rpc`). */
+export const RPC = {
+  status: "status",
+  signIn: "signIn",
+  completeSignIn: "completeSignIn",
+  cancelSignIn: "cancelSignIn",
+  signOut: "signOut",
+  chats: "chats",
+  messages: "messages",
+  send: "send",
+  markRead: "markRead",
+  markUnread: "markUnread",
+  viewing: "viewing",
+  refresh: "refresh",
+  agentSends: "agentSends",
+  /** → SendRequest[]: the open requests, oldest first. */
+  pendingSends: "pendingSends",
+  /** {id} → TeamsMessage: sends the request's stored text to its stored chat. */
+  approveSend: "approveSend",
+  /** {id} → true: the agent is told the user declined. */
+  rejectSend: "rejectSend",
+} as const;
+
+/** Event names (`ctx.on`). */
+export const EVENTS = {
+  /** TeamsStatus, on every change (state, error, lastSync). */
+  status: "status",
+  /** AuthEvent. */
+  auth: "auth",
+  /** ChatsSnapshot. */
+  chats: "chats",
+  /** NewMessagesEvent. */
+  newMessages: "newMessages",
+  /** AgentSend: an agent sent a message (label it in an open chat). */
+  agentSent: "agentSent",
+  /** MessagesChangedEvent: messages of the viewed chat were edited or deleted. */
+  messagesChanged: "messagesChanged",
+  /** SendRequest: an agent asks to send a message; it waits for approveSend / rejectSend. */
+  sendRequest: "sendRequest",
+  /** SendRequestResolved. */
+  sendRequestResolved: "sendRequestResolved",
+} as const;
+
+/**
+ * `aura.notify` target of this mod's notifications: the chat id (a string), for new messages and
+ * for send requests alike.
+ */
+export type NotificationTarget = string;

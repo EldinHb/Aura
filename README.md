@@ -793,6 +793,12 @@ commands, keys, settings. Aura ships three, which are on unless you turn them of
   approved ones can be squash-merged from the card. A PR's title opens its page in a
   tab: the conversation, commits, checks and changed files, laid out like GitHub's. It needs
   the GitHub CLI (`gh`), signed in, and works without the other mods.
+- **Teams** (`mods/teams`): your Microsoft Teams chats, with desktop notifications
+  for new messages and tools for agents to list, read and send chats as you (an
+  agent's message waits for your approval by default). macOS and Windows (the
+  sign-in is kept in the Keychain, or with Windows data protection); it needs an Entra app registration
+  given in the environment variables `AURA_TEAMS_CLIENT_ID` and
+  `AURA_TEAMS_TENANT_ID` (see [mods/teams/README.md](mods/teams/README.md)).
 
 Settings → Mods lists them with what each may do, their settings and their log,
 and lets you disable, reload or approve them. Your own mods go in
@@ -1055,7 +1061,7 @@ The mod host, the SDK and the bundled mods (no GitHub account or agent quota nee
 ```sh
 cargo test -p aura-mods -p aura-store         # QuickJS host, permissions, storage, migration
 pnpm --filter @aura/github-client test        # the GitHub client the mods share
-pnpm mods:typecheck && pnpm mods:test         # mods/github, mods/pull-requests, mods/pr-status
+pnpm mods:typecheck && pnpm mods:test         # mods/github, mods/pull-requests, mods/pr-status, mods/teams
 ./scripts/build-mods.sh                       # bundle them where the installer picks them up
 ```
 
@@ -1085,7 +1091,7 @@ crates/aura-cli             the `aura` command
 apps/desktop                Tauri 2 shell (src-tauri) + React frontend (src); src/mods loads mods' UI
 packages/mod-sdk            @aura/mod-sdk: mod API types, `aura-mod build`, test host
 packages/github-client      @aura/github-client: GitHub reads and writes shared by the mods
-mods/                       the bundled mods (github, pull-requests, pr-status)
+mods/                       the bundled mods (github, pull-requests, pr-status, teams)
 docs/mods                   the mod design and how to write one
 docs/agents                 the guides `aura guide` prints (making mods and themes)
 docs/releases               hand-written release notes, put first in the GitHub release
