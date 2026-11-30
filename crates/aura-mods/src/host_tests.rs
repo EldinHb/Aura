@@ -1474,8 +1474,12 @@ async fn oversized_mod_files_are_refused_unread_and_the_daemon_stays_responsive(
 #[tokio::test]
 async fn a_slow_syntax_check_is_given_up_and_never_blocks_the_runtime() {
     // A big (allowed) file, a deadline of nothing: the check gives up and says so,
-    // while the runtime goes on answering.
-    let text = "let a = 1;\n".repeat(300_000);
+    // while the runtime goes on answering. Valid throughout (each name once): a
+    // name declared twice is a syntax error at line 2, which the check could
+    // report before the deadline. 5,000 declarations take QuickJS some 100 ms
+    // (debug build), all of which the test waits out at its end: the deadline
+    // does not stop the parse, only the wait for it.
+    let text: String = (0..5_000).map(|i| format!("let a{i} = 1;\n")).collect();
     let ticker = tokio::spawn(async {
         let mut n = 0;
         for _ in 0..5 {

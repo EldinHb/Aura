@@ -46,6 +46,12 @@ pub fn no_spawning() -> parking_lot::RwLockWriteGuard<'static, ()> {
     SPAWNING.write()
 }
 
+/// Held while a child process starts (what [`spawn`] and friends take
+/// around starting one); waits while [`no_spawning`] is held.
+pub fn child_starting() -> parking_lot::RwLockReadGuard<'static, ()> {
+    SPAWNING.read()
+}
+
 /// Whether children are held back right now ([`no_spawning`] is held). For
 /// tests that a socket is made under it.
 pub fn no_spawning_held() -> bool {
@@ -56,14 +62,14 @@ pub fn no_spawning_held() -> bool {
 /// socket is half made (see [`no_spawning`]).
 pub fn spawn(cmd: &mut std::process::Command) -> std::io::Result<std::process::Child> {
     hide_window(cmd);
-    let _starting = SPAWNING.read();
+    let _starting = child_starting();
     cmd.spawn()
 }
 
 /// [`spawn`] for a tokio command.
 pub fn spawn_tokio(cmd: &mut Command) -> std::io::Result<Child> {
     hide_window_tokio(cmd);
-    let _starting = SPAWNING.read();
+    let _starting = child_starting();
     cmd.spawn()
 }
 
@@ -514,9 +520,15 @@ mod tests {
         assert!(!holds_lock(child.id(), &path), "another process");
         child.kill().unwrap();
         child.wait().unwrap();
-        // Released the way aurad releases it: the descriptor closes.
+        // Released the way aurad releases it: the descriptor closes. Within
+        // a moment: a child another test starts meanwhile holds a copy of
+        // every descriptor until it starts its program.
         drop(held);
-        assert!(!holds_lock(me, &path), "released");
+        let give_up = std::time::Instant::now() + std::time::Duration::from_secs(1);
+        while holds_lock(me, &path) {
+            assert!(std::time::Instant::now() < give_up, "released");
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
     }
 
     #[test]

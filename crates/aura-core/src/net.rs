@@ -100,13 +100,88 @@ pub async fn connect_tcp(addr: SocketAddr) -> io::Result<tokio::net::TcpStream> 
     socket.connect(addr).await
 }
 
-#[cfg(all(test, unix))]
+#[cfg(test)]
 mod tests {
     use super::*;
     use std::time::Duration;
 
+    /// Run `step` on a thread of its own (with a runtime) while a child is
+    /// starting here, and check it waits for that child: that it makes its
+    /// socket under [`no_spawning`].
+    fn waits_for_a_starting_child(step: impl FnOnce() + Send + 'static) {
+        let starting = crate::process::child_starting();
+        let (done, finished) = std::sync::mpsc::channel();
+        let t = std::thread::spawn(move || {
+            step();
+            let _ = done.send(());
+        });
+        assert!(
+            finished.recv_timeout(Duration::from_millis(200)).is_err(),
+            "made its socket while a child was starting"
+        );
+        drop(starting);
+        finished
+            .recv_timeout(Duration::from_secs(10))
+            .expect("went on once the child had started");
+        t.join().unwrap();
+    }
+
+    fn runtime() -> tokio::runtime::Runtime {
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap()
+    }
+
+    #[test]
+    fn a_listener_is_made_while_no_child_starts() {
+        waits_for_a_starting_child(|| {
+            runtime().block_on(async {
+                Listener::bind(([127, 0, 0, 1], 0).into()).unwrap();
+            })
+        });
+    }
+
+    #[test]
+    fn a_connection_is_accepted_while_no_child_starts() {
+        let (ready, addr) = std::sync::mpsc::channel();
+        let (go, wait) = std::sync::mpsc::channel::<()>();
+        let server = std::thread::spawn(move || {
+            runtime().block_on(async {
+                let l = Listener::bind(([127, 0, 0, 1], 0).into()).unwrap();
+                ready.send(l.local_addr().unwrap()).unwrap();
+                wait.recv().unwrap();
+                l.accept().await.unwrap();
+            })
+        });
+        let addr = addr.recv().unwrap();
+        // Connected (the kernel completes it) before the accept is tried.
+        let _client = std::net::TcpStream::connect(addr).unwrap();
+        waits_for_a_starting_child(move || {
+            go.send(()).unwrap();
+            server.join().unwrap();
+        });
+    }
+
+    #[test]
+    fn a_connection_is_made_while_no_child_starts() {
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = l.local_addr().unwrap();
+        waits_for_a_starting_child(move || {
+            runtime().block_on(async {
+                connect_tcp(addr).await.unwrap();
+            })
+        });
+    }
+
+    // Stress tests: what the lock is for, seen from outside. A socket made
+    // without it ends up in a child about once in some thousands, so they
+    // take many rounds, and start children all the while; run them alone:
+    //     cargo test -p aura-core --lib net:: -- --ignored --test-threads=1
+
     /// Run `make_and_close` `times` times while children keep starting; it
     /// returns whether its socket outlived it.
+    #[cfg(unix)]
     async fn with_children_starting(
         times: usize,
         mut make_and_close: impl AsyncFnMut() -> bool,
@@ -120,21 +195,28 @@ mod tests {
         false
     }
 
+    /// Longer than a child takes to start its program (when its copies of
+    /// close-on-exec descriptors go), far shorter than a child runs
+    /// ([`crate::test_support::CHILD_RUNS`]), which is how long one that
+    /// kept a socket keeps it.
+    #[cfg(unix)]
+    const KEPT_AFTER: Duration = Duration::from_millis(50);
+
     /// Closed means its port is free again within a moment: no child kept
-    /// the listener (a child that did would hold it as long as it runs, 5 s
-    /// here). Not at once: a child that any thread starts as the listener
-    /// closes (other tests start some outside the lock) holds a copy of
-    /// every descriptor, close-on-exec or not, for some microseconds until
-    /// it starts its program; on Linux too. Listening again waits that out
-    /// in the product as well (aura-rpc's bind grace).
+    /// the listener. Not at once: a child that any thread starts as the
+    /// listener closes holds a copy of every descriptor for some
+    /// microseconds, until it starts its program; on Linux too. Listening
+    /// again waits that out in the product as well (aura-rpc's bind grace).
+    #[cfg(unix)]
+    #[ignore = "stress test, starts children all the while: run alone, see above"]
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn no_child_process_keeps_a_listener() {
         let any: SocketAddr = "127.0.0.1:0".parse().unwrap();
-        let kept = with_children_starting(20_000, async || {
+        let kept = with_children_starting(50_000, async || {
             let l = Listener::bind(any).unwrap();
             let addr = l.local_addr().unwrap();
             drop(l);
-            let give_up = std::time::Instant::now() + Duration::from_secs(1);
+            let give_up = std::time::Instant::now() + KEPT_AFTER;
             while std::net::TcpListener::bind(addr).is_err() {
                 if std::time::Instant::now() > give_up {
                     return true;
@@ -147,9 +229,12 @@ mod tests {
         assert!(!kept, "a child process kept the listening socket");
     }
 
-    /// Closed means the peer sees it at once: no child kept the accepted or
-    /// the connecting socket open. Ours close with a reset (linger 0), so the
-    /// many connections leave no TIME_WAIT behind to run out of ports.
+    /// Closed means the peer sees it within a moment: no child kept the
+    /// accepted or the connecting socket open. Ours close with a reset
+    /// (linger 0), so the many connections leave no TIME_WAIT behind to run
+    /// out of ports.
+    #[cfg(unix)]
+    #[ignore = "stress test, starts children all the while: run alone, see above"]
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn no_child_process_keeps_a_connection() {
         let any: SocketAddr = "127.0.0.1:0".parse().unwrap();
@@ -158,7 +243,7 @@ mod tests {
         // Plain sockets for the other ends, so only ours are on trial.
         let plain = std::net::TcpListener::bind(any).unwrap();
         let plain_addr = plain.local_addr().unwrap();
-        let kept = with_children_starting(300, async || {
+        let kept = with_children_starting(1000, async || {
             let mut ends = vec![];
             for _ in 0..20 {
                 let peer = std::net::TcpStream::connect(addr).unwrap();
@@ -173,9 +258,7 @@ mod tests {
             }
             !ends.into_iter().all(|s| {
                 // macOS refuses options on a socket already reset: ended.
-                if s.set_read_timeout(Some(Duration::from_millis(500)))
-                    .is_err()
-                {
+                if s.set_read_timeout(Some(KEPT_AFTER)).is_err() {
                     return true;
                 }
                 match std::io::Read::read(&mut &s, &mut [0u8; 1]) {
