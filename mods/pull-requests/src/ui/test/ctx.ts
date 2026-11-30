@@ -32,6 +32,8 @@ export function fakeCtx() {
   };
   const api: UiApi = {
     mod: { id: "pull-requests", version: "1.0.0" },
+    computer: { id: "local", name: "This computer", remote: false, fallback: false },
+    onComputerChange: () => () => {},
     rpc: (name, params) => rpc(name, params),
     call: (mod, name, params) => call(mod, name, params),
     on: (name, fn) => on(listeners, name, fn),
