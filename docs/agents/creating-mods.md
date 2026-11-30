@@ -133,7 +133,7 @@ Every permission is enforced by Aura in Rust; a call without it rejects with
 | `sessions: "write"` | the above, plus `aura.sessions.create/send/interrupt/stop/data().set` |
 | `git: true` | `aura.git.*` |
 | `agents: true` | `aura.agents.runOnce` (headless, read-only agent runs) |
-| `orchestratorTools: true` | `aura.orchestrator.tool`: MCP tools for orchestrator sessions |
+| `orchestratorTools: true` | `aura.orchestrator.tool`: MCP tools for agents (orchestrator sessions; with `audience: "all"`, every session). The name is from when only orchestrators got them |
 | `mods: ["other-id"]` | `aura.mods.call/on` for those mods |
 
 Without any permission a mod still has: RPC, `emit`, storage, settings, its
@@ -222,7 +222,7 @@ Rules:
 | `aura.process.run(bin, args, { cwd, env, stdin, timeoutMs })` | `process: [bin]` | Resolves `{ code, stdout, stderr }`; default timeout 60 s |
 | `aura.http.fetch(url, { method, headers, body, timeoutMs, cache: "etag" })` | `net` | Resolves `{ status, ok, headers, text, json(), cached }`; bodies are text |
 | `aura.agents.providers()` / `models(p)` / `runOnce(opts)` / `cancel(id)` | `agents` | One headless, read-only agent run: `{ provider, prompt, cwd, model?, jsonSchema?, timeoutMs? }` resolves `{ output, text, modelId }` |
-| `aura.orchestrator.tool(def, fn)` | `orchestratorTools` | An MCP tool `<id>_<name>` for orchestrator sessions; `fn(args, { sessionId })` |
+| `aura.orchestrator.tool(def, fn)` | `orchestratorTools` | An MCP tool `<id>_<name>` (`-` in the id becomes `_`) for orchestrator sessions, or every session's agent (plain sessions and workers too) with `def.audience: "all"`; `fn(args, { sessionId })`, where `sessionId` is the calling session's, from its token, never from the arguments |
 | `aura.mods.call(modId, name, params)` / `on(modId, name, fn)` | `mods: [modId]` | Use another mod's daemon methods and broadcasts |
 | `aura.inbox.set(items)` | | Replace this mod's items in Aura's inbox: `[{ id, title, detail?, at, unread, data? }]` |
 | `aura.notify({ title, body, target })` | | A desktop notification; a click calls the UI half's `ctx.onNotificationClick(fn)` with `target` |

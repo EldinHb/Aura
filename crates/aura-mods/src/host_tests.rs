@@ -22,6 +22,7 @@ struct Setup {
     host: ModHost,
     notes: broadcast::Receiver<Value>,
     manager: Manager,
+    store: Arc<dyn Store>,
     _tmp: tempfile::TempDir,
 }
 
@@ -44,7 +45,7 @@ async fn setup(bundled: &[(&str, Value, &str)], user: &[(&str, Value, &str)]) ->
             data_dir: tmp.path().join("data"),
         },
         manager.clone(),
-        store,
+        store.clone(),
         tx,
     )
     .await;
@@ -52,6 +53,7 @@ async fn setup(bundled: &[(&str, Value, &str)], user: &[(&str, Value, &str)]) ->
         host,
         notes,
         manager,
+        store,
         _tmp: tmp,
     }
 }
@@ -316,6 +318,21 @@ async fn emits_reach_the_ui_and_listening_mods() {
     assert_eq!(got, json!([{"x": 1}]));
 }
 
+/// A session in the manager, restored from its store (no agent runs).
+fn add_session(s: &Setup, title: &str, orchestrator: bool) -> String {
+    let mut session = aura_core::Session::new(&aura_core::CreateSessionOpts {
+        provider: aura_core::ProviderKind::Claude,
+        cwd: "/tmp".into(),
+        title: Some(title.into()),
+        orchestrator,
+        ..Default::default()
+    });
+    session.status = aura_core::SessionStatus::Idle;
+    s.store.upsert_session(&session).unwrap();
+    s.manager.restore().unwrap();
+    session.id
+}
+
 #[tokio::test]
 async fn orchestrator_tools_are_listed_and_called_per_session() {
     let s = setup(
@@ -326,6 +343,9 @@ async fn orchestrator_tools_are_listed_and_called_per_session() {
                 r#"export default (aura) => {
                     aura.orchestrator.tool({name: "reviews_list", description: "List", inputSchema: {type: "object"}},
                       (args, ctx) => ({args, session: ctx.sessionId}));
+                    aura.orchestrator.tool({name: "add_pr", description: "Add", audience: "all"},
+                      (args, ctx) => ({args, session: ctx.sessionId}));
+                    try { aura.orchestrator.tool({name: "odd", description: "", audience: "workers"}, () => 1); } catch (e) { aura.emit("audience", e.message); }
                 }"#,
             ),
             (
@@ -339,20 +359,75 @@ async fn orchestrator_tools_are_listed_and_called_per_session() {
         &[],
     )
     .await;
+    let lead = add_session(&s, "Lead", true);
+    let plain = add_session(&s, "Plain", false);
     let h = &s.host;
-    let tools = call(h, "mods.tools.list", json!({})).await.unwrap();
-    assert_eq!(tools.as_array().unwrap().len(), 1);
-    assert_eq!(tools[0]["name"], "pull_requests_reviews_list");
+    let names = |tools: &Value| -> Vec<String> {
+        tools
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|t| t["name"].as_str().unwrap().to_string())
+            .collect()
+    };
+    // The user and orchestrators see every tool; other sessions only the ones offered to all.
+    let all = call(h, "mods.tools.list", json!({})).await.unwrap();
+    assert_eq!(
+        names(&all),
+        ["pull_requests_reviews_list", "pull_requests_add_pr"]
+    );
+    assert!(
+        all[1].get("audience").is_none(),
+        "Aura's own field is not listed: {all}"
+    );
+    let for_lead = h
+        .handle("mods.tools.list", &json!({}), Some(&lead))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        names(&for_lead),
+        ["pull_requests_reviews_list", "pull_requests_add_pr"]
+    );
+    let for_plain = h
+        .handle("mods.tools.list", &json!({}), Some(&plain))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(names(&for_plain), ["pull_requests_add_pr"]);
     let r = h
         .handle(
             "mods.tools.call",
             &json!({"name": "pull_requests_reviews_list", "args": {"a": 1}}),
-            Some("s-1"),
+            Some(&lead),
         )
         .await
         .unwrap()
         .unwrap();
-    assert_eq!(r, json!({"args": {"a": 1}, "session": "s-1"}));
+    assert_eq!(r, json!({"args": {"a": 1}, "session": lead}));
+    // The calling session comes from the caller, not from what it sends.
+    let r = h
+        .handle(
+            "mods.tools.call",
+            &json!({"name": "pull_requests_add_pr", "args": {"sessionId": lead}, "sessionId": lead}),
+            Some(&plain),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(r, json!({"args": {"sessionId": lead}, "session": plain}));
+    // An orchestrators' tool is one a plain session does not have, and so is one of an unknown session.
+    for who in [plain.as_str(), "s-unknown"] {
+        let e = h
+            .handle(
+                "mods.tools.call",
+                &json!({"name": "pull_requests_reviews_list"}),
+                Some(who),
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(e.to_string(), "no tool pull_requests_reviews_list");
+    }
     assert!(h
         .handle(
             "mods.tools.call",

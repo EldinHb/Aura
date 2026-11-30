@@ -34,10 +34,11 @@ status words --md-success/-tertiary/-error; classes `prs-`. Blocked: a reason, c
   `gh pr view`, pasted links) are not the session's. An unlinked PR stays hidden when
   `gh pr create` prints it again, and shows again when the agent adds it with the tool.
   Before 1.1 every PR URL in the transcript was kept (`detected`): dropped on load.
-- Tool `pr_status_add_pull_request {url}` (an orchestrator tool: Aura offers mod tools to
-  orchestrator sessions only): adds the PR to the calling session's list. Same URL rules as
-  "Link PR…"; agents are told to call it right after opening a PR, or when they start on an
-  existing PR they own.
+- Tool `pr_status_add_pull_request {url}` (`audience: "all"`: every session's agent gets it,
+  plain sessions and workers too): adds the PR to the calling session's list (the session
+  comes from the caller's token). Same URL rules as "Link PR…"; agents are told to call it
+  right after opening a PR, or when they start on an existing PR they own. A worker's PR
+  shows on its orchestrator's cards too.
 - Status: one batched GraphQL query (`batchNodes`, 20 PRs each), then the pages left of the
   checks and reviews (up to 10 each; beyond that GitHub's rollup state is used and the
   reviewer list is marked incomplete). Branch PRs come from a paced queue, 2 a round.

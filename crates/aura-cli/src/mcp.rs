@@ -3,7 +3,11 @@
 //! tool call to the daemon's `orchestrator.*` methods. A feature owner's
 //! server (`--feature-owner`) has the owner's tools too, which call `owner.*`.
 //! A worker on a feature owner's team gets a server of its own (`--worker`)
-//! with only the team's tools, which call `team.*`.
+//! with the team's tools, which call `team.*`. Every other session (a plain
+//! one, a worker on no team) gets one too (`--session`), with only the tools
+//! mods offer. Orchestrators and team members get the mods' tools as well;
+//! they call `mods.tools.*`, and the mod learns the calling session from the
+//! token, never from the arguments.
 //!
 //! It connects with the session token Aura made for its session (`--token`),
 //! not the daemon's own token: the daemon lets it act for that session only.
@@ -27,8 +31,10 @@ const PROTOCOL_VERSIONS: &[&str] = &["2025-06-18", "2025-03-26", "2024-11-05"];
 pub enum Role {
     /// An orchestrator; one that owns a feature gets the owner's tools too.
     Orchestrator { id: String, feature_owner: bool },
-    /// A worker on a feature owner's team: the team's tools only.
+    /// A worker on a feature owner's team: the team's tools, and the mods'.
     Worker { id: String },
+    /// Any other session: the tools mods offer, nothing else.
+    Session { id: String },
 }
 
 struct Server {
@@ -39,15 +45,18 @@ struct Server {
     feature_owner: bool,
     /// The session is a worker on a feature owner's team.
     worker: bool,
+    /// The session neither orchestrates nor is on a team: mods' tools only.
+    mods_only: bool,
     /// The session token the daemon made for this session's tools.
     token: String,
     client: Mutex<Option<RpcClient>>,
 }
 
 pub async fn run(data_dir: PathBuf, role: Role, token: String) -> Result<()> {
-    let (orchestrator, feature_owner, worker) = match role {
-        Role::Orchestrator { id, feature_owner } => (id, feature_owner, false),
-        Role::Worker { id } => (id, false, true),
+    let (orchestrator, feature_owner, worker, mods_only) = match role {
+        Role::Orchestrator { id, feature_owner } => (id, feature_owner, false, false),
+        Role::Worker { id } => (id, false, true, false),
+        Role::Session { id } => (id, false, false, true),
     };
     let server = Arc::new(Server {
         data_dir,
@@ -55,6 +64,7 @@ pub async fn run(data_dir: PathBuf, role: Role, token: String) -> Result<()> {
         feature_owner,
         token,
         worker,
+        mods_only,
         client: Mutex::new(None),
     });
     let (out_tx, mut out_rx) = tokio::sync::mpsc::unbounded_channel::<Value>();
@@ -120,7 +130,9 @@ impl Server {
                     "protocolVersion": version,
                     "capabilities": { "tools": {} },
                     "serverInfo": { "name": "aura", "title": "Aura", "version": env!("CARGO_PKG_VERSION") },
-                    "instructions": if self.worker {
+                    "instructions": if self.mods_only {
+                        "Tools that Aura's mods add for this session (their names start with the mod's id)."
+                    } else if self.worker {
                         "Work with your team in Aura: see who is on it, and ask a teammate or the feature owner a question. Answers come back as messages from Aura."
                     } else if self.feature_owner {
                         "Own a feature in Aura: hire specialists as worker sessions, direct and follow them, hold meetings, put the user's decisions to them, and deliver a report. Workers are normal Aura sessions the user can open and message too. Use the tools Aura's mods add (their names start with the mod's id). Manage the user's scheduled tasks, which start a session with a prompt on a schedule."
@@ -131,10 +143,13 @@ impl Server {
             }
             "ping" => Ok(json!({})),
             "tools/list" => {
-                if self.worker {
-                    return Ok(json!({ "tools": worker_tools() }));
-                }
-                let mut all = tools(self.feature_owner);
+                let mut all = if self.mods_only {
+                    json!([])
+                } else if self.worker {
+                    worker_tools()
+                } else {
+                    tools(self.feature_owner)
+                };
                 // Tools mods offer orchestrators; a daemon without mods offers none.
                 if let (Some(list), Ok(Value::Array(extra))) = (
                     all.as_array_mut(),
@@ -224,9 +239,17 @@ impl Server {
     }
 
     async fn call(&self, tool: &str, a: &Value) -> Result<String> {
-        if self.worker {
+        let teams = worker_tools();
+        let team_tool = teams
+            .as_array()
+            .into_iter()
+            .flatten()
+            .any(|t| t.get("name").and_then(Value::as_str) == Some(tool));
+        if self.worker && team_tool {
             return self.call_teammate(tool, a).await;
         }
+        // The daemon names the calling session to the mod from this server's
+        // token; nothing in `a` can choose another.
         if self.is_mod_tool(tool).await {
             let answer = self
                 .rpc("mods.tools.call", json!({ "name": tool, "args": a }))
@@ -236,6 +259,9 @@ impl Server {
                 Value::Null => "Done.".into(),
                 other => serde_json::to_string_pretty(&other)?,
             });
+        }
+        if self.worker || self.mods_only {
+            bail!("unknown tool {tool}");
         }
         let o = &self.orchestrator;
         match tool {
@@ -1164,6 +1190,7 @@ mod tests {
             feature_owner: false,
             token: "t".into(),
             worker: false,
+            mods_only: false,
             client: Mutex::new(None),
         };
         let err = server.call("hire", &json!({})).await.unwrap_err();
@@ -1179,6 +1206,7 @@ mod tests {
             orchestrator: "w".into(),
             feature_owner: false,
             worker: true,
+            mods_only: false,
             token: "t".into(),
             client: Mutex::new(None),
         };
@@ -1193,6 +1221,7 @@ mod tests {
             orchestrator: "w".into(),
             feature_owner: false,
             worker: true,
+            mods_only: false,
             token: "t".into(),
             client: Mutex::new(None),
         };
@@ -1209,6 +1238,7 @@ mod tests {
             orchestrator: "w".into(),
             feature_owner: false,
             worker: true,
+            mods_only: false,
             token: "t".into(),
             client: Mutex::new(None),
         };
@@ -1256,5 +1286,256 @@ mod tests {
             describe_models(&models),
             "  - model `big` (Big), the default: Strongest; efforts: low, high (default high)\n  - model `small`\n"
         );
+    }
+
+    /// A session's `aura mcp` against a real daemon (RPC server and mod host):
+    /// what it lists and what it may call, for each kind of session.
+    mod end_to_end {
+        use super::*;
+        use aura_rpc::server::{ExtCall, ExtHandler, RpcServer};
+
+        struct Daemon {
+            manager: Manager,
+            dir: tempfile::TempDir,
+            _server: RpcServer,
+            plain: String,
+            lead: String,
+            helper: String,
+            owner: String,
+            designer: String,
+        }
+
+        /// A daemon with one bundled mod whose tool says whom it acts for, and
+        /// sessions: a plain one, an orchestrator with a worker on no team, and
+        /// a feature owner with a team member.
+        async fn daemon() -> Daemon {
+            let dir = tempfile::tempdir().unwrap();
+            let m = dir.path().join("bundled/whoami");
+            std::fs::create_dir_all(&m).unwrap();
+            std::fs::write(
+                m.join("mod.json"),
+                json!({"id": "who-am-i", "name": "Who", "version": "1.0.0", "apiVersion": 1, "daemon": "daemon.js",
+                       "permissions": {"orchestratorTools": true}})
+                .to_string(),
+            )
+            .unwrap();
+            std::fs::write(
+                m.join("daemon.js"),
+                r#"export default (aura) => {
+                    aura.orchestrator.tool({name: "whoami", description: "Who calls", inputSchema: {type: "object"}, audience: "all"},
+                      (args, ctx) => `session ${ctx.sessionId}, args ${JSON.stringify(args)}`);
+                    aura.orchestrator.tool({name: "leads_only", description: "For orchestrators"}, (args, ctx) => ctx.sessionId);
+                }"#,
+            )
+            .unwrap();
+            let store = Arc::new(MemoryStore::default());
+            let add = |title: &str, orchestrator: bool, owner: bool, under: Option<&str>| {
+                let mut s = Session::new(&CreateSessionOpts {
+                    provider: ProviderKind::Claude,
+                    cwd: "/tmp".into(),
+                    title: Some(title.into()),
+                    orchestrator,
+                    feature_owner: owner,
+                    orchestrator_id: under.map(Into::into),
+                    ..Default::default()
+                });
+                s.status = SessionStatus::Idle;
+                store.upsert_session(&s).unwrap();
+                s.id
+            };
+            let plain = add("Plain", false, false, None);
+            let lead = add("Lead", true, false, None);
+            let helper = add("Helper", false, false, Some(&lead));
+            let owner = add("Owner", true, true, None);
+            let designer = add("Designer", false, false, Some(&owner));
+            let manager = Manager::new(store.clone(), vec![], None);
+            manager.restore().unwrap();
+            let (tx, _rx) = tokio::sync::broadcast::channel(64);
+            let mods = aura_mods::ModHost::start(
+                aura_mods::Config {
+                    dirs: vec![(aura_mods::ModSource::Bundled, dir.path().join("bundled"))],
+                    data_dir: dir.path().join("mods-data"),
+                },
+                manager.clone(),
+                store,
+                tx,
+            )
+            .await;
+            // As aurad routes calls to the mod host.
+            let ext: ExtHandler = Arc::new(move |call: ExtCall| {
+                let mods = mods.clone();
+                Box::pin(async move {
+                    mods.handle_as(
+                        &call.method,
+                        &call.params,
+                        call.session.as_deref(),
+                        call.window,
+                    )
+                    .await
+                })
+            });
+            let server = RpcServer::start(manager.clone(), dir.path(), Some(ext))
+                .await
+                .unwrap();
+            Daemon {
+                manager,
+                dir,
+                _server: server,
+                plain,
+                lead,
+                helper,
+                owner,
+                designer,
+            }
+        }
+
+        /// The server Aura would start for `id`, from the arguments it gives `aura mcp`.
+        fn server_for(d: &Daemon, id: &str) -> Server {
+            let s = d.manager.get_session(id).unwrap();
+            let (worker, mods_only, token) = if s.orchestrator {
+                (false, false, d.manager.session_token(id))
+            } else if s.orchestrator_id.as_deref() == Some(d.owner.as_str()) {
+                (true, false, d.manager.session_token(id))
+            } else {
+                (false, true, d.manager.mod_tools_token(id))
+            };
+            Server {
+                data_dir: d.dir.path().to_path_buf(),
+                orchestrator: id.into(),
+                feature_owner: s.feature_owner,
+                worker,
+                mods_only,
+                token,
+                client: Mutex::new(None),
+            }
+        }
+
+        async fn listed(s: &Server) -> Vec<String> {
+            let r = s.handle("tools/list", json!({})).await.unwrap();
+            names(&r["tools"]).into_iter().map(String::from).collect()
+        }
+
+        async fn called(s: &Server, tool: &str, args: Value) -> (bool, String) {
+            let r = s
+                .handle("tools/call", json!({ "name": tool, "arguments": args }))
+                .await
+                .unwrap();
+            (
+                r["isError"].as_bool().unwrap(),
+                r["content"][0]["text"].as_str().unwrap().to_string(),
+            )
+        }
+
+        #[tokio::test]
+        async fn a_plain_session_lists_and_calls_only_mods_tools_as_itself() {
+            let d = daemon().await;
+            let s = server_for(&d, &d.plain);
+            assert_eq!(listed(&s).await, ["who_am_i_whoami"]);
+            // The mod hears the caller from the token; an argument cannot pick another session.
+            let (err, text) = called(&s, "who_am_i_whoami", json!({ "sessionId": d.lead })).await;
+            assert!(!err, "{text}");
+            assert!(
+                text.starts_with(&format!("session {}, ", d.plain)),
+                "{text}"
+            );
+            // Neither are Aura's own tools, nor a mod's tool for orchestrators.
+            for tool in [
+                "who_am_i_leads_only",
+                "start_session",
+                "list_workers",
+                "hire",
+                "list_team",
+                "ask_teammate",
+                "ask_owner",
+                "list_scheduled_tasks",
+            ] {
+                let (err, text) =
+                    called(&s, tool, json!({ "teammate": "Lead", "question": "x" })).await;
+                assert!(
+                    err && text == format!("unknown tool {tool}"),
+                    "{tool}: {text}"
+                );
+            }
+            // And its token reaches no other daemon method, even for itself.
+            for (method, params) in [
+                ("orchestrator.workers", json!({ "orchestrator": d.plain })),
+                ("orchestrator.projects", json!({})),
+                ("team.list", json!({ "worker": d.plain })),
+                (
+                    "owner.record_decision",
+                    json!({ "owner": d.plain, "decision": "x", "rationale": "y" }),
+                ),
+                ("provider.list", json!({})),
+                ("session.list", json!({})),
+                ("mods.list", json!({})),
+            ] {
+                let e = s.rpc(method, params).await.unwrap_err().to_string();
+                assert!(e.contains("mods' tools only"), "{method}: {e}");
+            }
+            s.rpc("daemon.ping", json!({})).await.unwrap();
+        }
+
+        #[tokio::test]
+        async fn workers_get_the_mods_tools_and_a_team_member_keeps_its_teams_tools() {
+            let d = daemon().await;
+            // A worker on no team: like a plain session.
+            let helper = server_for(&d, &d.helper);
+            assert_eq!(listed(&helper).await, ["who_am_i_whoami"]);
+            let (_, text) = called(&helper, "who_am_i_whoami", json!({})).await;
+            assert!(
+                text.starts_with(&format!("session {}, ", d.helper)),
+                "{text}"
+            );
+            for tool in ["list_workers", "who_am_i_leads_only"] {
+                let (err, text) = called(&helper, tool, json!({})).await;
+                assert!(err && text == format!("unknown tool {tool}"), "{text}");
+            }
+            // A team member: its team's tools, then the mods'.
+            let designer = server_for(&d, &d.designer);
+            assert_eq!(
+                listed(&designer).await,
+                ["list_team", "ask_teammate", "ask_owner", "who_am_i_whoami"]
+            );
+            let (_, text) = called(&designer, "who_am_i_whoami", json!({})).await;
+            assert!(
+                text.starts_with(&format!("session {}, ", d.designer)),
+                "{text}"
+            );
+            let (err, text) = called(&designer, "list_team", json!({})).await;
+            assert!(!err && text.contains("Owner"), "{text}");
+            let (err, text) = called(&designer, "start_session", json!({})).await;
+            assert!(err && text == "unknown tool start_session", "{text}");
+            // An orchestrator: its own tools and all of the mods'.
+            let lead = server_for(&d, &d.lead);
+            let tools = listed(&lead).await;
+            assert!(tools.contains(&"start_session".to_string()), "{tools:?}");
+            let mut theirs: Vec<&String> = tools
+                .iter()
+                .filter(|t| t.starts_with("who_am_i_"))
+                .collect();
+            theirs.sort();
+            assert_eq!(theirs, ["who_am_i_leads_only", "who_am_i_whoami"]);
+            let (err, text) = called(&lead, "who_am_i_leads_only", json!({})).await;
+            assert!(!err && text == d.lead, "{text}");
+            let (_, text) = called(&lead, "who_am_i_whoami", json!({})).await;
+            assert!(text.starts_with(&format!("session {}, ", d.lead)), "{text}");
+        }
+
+        #[tokio::test]
+        async fn a_mods_tools_token_outlives_its_orchestrator_and_goes_with_its_session() {
+            let d = daemon().await;
+            let helper = server_for(&d, &d.helper);
+            assert_eq!(listed(&helper).await, ["who_am_i_whoami"]);
+            // Its orchestrator stops orchestrating: a worker on no team keeps its mods' tools.
+            d.manager.set_orchestrator(&d.lead, false).await.unwrap();
+            let (err, text) = called(&helper, "who_am_i_whoami", json!({})).await;
+            assert!(!err, "{text}");
+            // Deleted: its token goes, and the open connection with it.
+            let token = d.manager.mod_tools_token(&d.helper);
+            d.manager.delete(&d.helper, false).await.unwrap();
+            assert_eq!(d.manager.token_scope(&token), None);
+            let (err, _) = called(&helper, "who_am_i_whoami", json!({})).await;
+            assert!(err);
+        }
     }
 }

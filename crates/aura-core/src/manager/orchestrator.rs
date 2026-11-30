@@ -84,8 +84,9 @@ pub(super) struct State {
     retry_gen: HashMap<SessionId, u64>,
     /// Overrides [`NOTE_RETRY_DELAYS`].
     retry_delays: Option<Vec<Duration>>,
-    /// Session token -> the session whose tools hold it (see `session_token`).
-    tokens: HashMap<String, SessionId>,
+    /// Session token -> the session whose tools hold it, and what it may do
+    /// (see `session_token` and `mod_tools_token`).
+    tokens: HashMap<String, (SessionId, TokenScope)>,
     /// Feature owners the user stopped: sent nothing from Aura until a turn
     /// of theirs starts, which only the user can start then (see `pause_owner`).
     paused: HashSet<SessionId>,
@@ -237,6 +238,18 @@ pub struct Project {
     pub last_used: DateTime<Utc>,
 }
 
+/// What a session token lets its session's tools do (see
+/// [`Manager::session_token`] and [`Manager::mod_tools_token`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TokenScope {
+    /// An orchestrator's or a team member's tools: its own `orchestrator.*`,
+    /// `owner.*` and `team.*` methods (which the manager checks again), and
+    /// the tools mods offer.
+    Session,
+    /// The tools mods offer (`mods.tools.*`) and nothing else.
+    ModTools,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct WaitResult {
     pub timed_out: bool,
@@ -259,10 +272,29 @@ impl Manager {
     /// The token a session's tools (its `aura mcp`) connect to the daemon
     /// with, made the first time it is asked for. It only lets them act for
     /// this session, never as the user; the daemon forgets it when the
-    /// session is deleted or stops orchestrating, and when it stops.
+    /// session is deleted or stops orchestrating, and when it stops. This is
+    /// the token of an orchestrator's or a team member's tools
+    /// ([`TokenScope::Session`]); other sessions get [`Self::mod_tools_token`].
     pub fn session_token(&self, id: &str) -> String {
+        self.token_for(id, TokenScope::Session)
+    }
+
+    /// The token of a session's mods' tools, for a session that is neither an
+    /// orchestrator nor on a team (a plain session, or any other worker). It
+    /// reaches only `mods.tools.*` (and `daemon.ping`), acting for this session:
+    /// a mod's tool learns the caller from the token, never from arguments.
+    /// Forgotten when the session is deleted, and when the daemon stops.
+    pub fn mod_tools_token(&self, id: &str) -> String {
+        self.token_for(id, TokenScope::ModTools)
+    }
+
+    fn token_for(&self, id: &str, scope: TokenScope) -> String {
         let mut st = self.inner.orchestration.lock();
-        if let Some((token, _)) = st.tokens.iter().find(|(_, s)| *s == id) {
+        if let Some((token, _)) = st
+            .tokens
+            .iter()
+            .find(|(_, (s, sc))| s == id && *sc == scope)
+        {
             return token.clone();
         }
         let token = format!(
@@ -270,12 +302,17 @@ impl Manager {
             crate::new_id().replace('-', ""),
             crate::new_id().replace('-', "")
         );
-        st.tokens.insert(token.clone(), id.to_string());
+        st.tokens.insert(token.clone(), (id.to_string(), scope));
         token
     }
 
     /// The session a session token belongs to.
     pub fn session_for_token(&self, token: &str) -> Option<SessionId> {
+        self.token_scope(token).map(|(id, _)| id)
+    }
+
+    /// The session a session token belongs to, and what it may do.
+    pub fn token_scope(&self, token: &str) -> Option<(SessionId, TokenScope)> {
         self.inner.orchestration.lock().tokens.get(token).cloned()
     }
 
@@ -337,12 +374,6 @@ impl Manager {
     }
 
     pub(super) fn mcp_servers_for(&self, s: &Session) -> Vec<McpServer> {
-        // A worker on a feature owner's team gets the team's tools; other
-        // workers get none.
-        let teammate = !s.orchestrator && self.team_owner(s).is_some();
-        if !s.orchestrator && !teammate {
-            return vec![];
-        }
         let Some((aura, data_dir)) = self.inner.orchestration.lock().cli.clone() else {
             return vec![];
         };
@@ -351,18 +382,19 @@ impl Manager {
             "--data-dir".into(),
             data_dir.to_string_lossy().into_owned(),
         ];
-        // Its own token lets the server act for this session only.
-        let role = if teammate {
-            "--worker"
+        // Its own token lets the server act for this session only. An
+        // orchestrator gets its tools; a worker on a feature owner's team the
+        // team's; every other session (a plain one, a worker on no team) only
+        // the tools mods offer, with a token that reaches nothing else.
+        let teammate = !s.orchestrator && self.team_owner(s).is_some();
+        let (role, token) = if s.orchestrator {
+            ("--orchestrator", self.session_token(&s.id))
+        } else if teammate {
+            ("--worker", self.session_token(&s.id))
         } else {
-            "--orchestrator"
+            ("--session", self.mod_tools_token(&s.id))
         };
-        args.extend([
-            role.into(),
-            s.id.clone(),
-            "--token".into(),
-            self.session_token(&s.id),
-        ]);
+        args.extend([role.into(), s.id.clone(), "--token".into(), token]);
         // A feature owner's server adds the owner's tools.
         if s.feature_owner {
             args.push("--feature-owner".into());
@@ -452,9 +484,11 @@ impl Manager {
             let _ = self.update_session(w, |s| s.orchestrator_id = None);
         }
         self.drop_reports(id);
-        // They are on no team now: their team's tools and messages go.
+        // They are on no team now: their team's tools and messages go (the
+        // mods' tools of a worker that was on no team stay).
         let mut st = self.inner.orchestration.lock();
-        st.tokens.retain(|_, s| !workers.contains(s));
+        st.tokens
+            .retain(|_, (s, scope)| !(workers.contains(s) && *scope == TokenScope::Session));
         for w in &workers {
             st.answer_next.remove(w);
             st.answering.remove(w);
@@ -479,7 +513,7 @@ impl Manager {
         st.held.remove(id);
         st.retry_gen.remove(id);
         st.paused.remove(id);
-        st.tokens.retain(|_, s| s != id);
+        st.tokens.retain(|_, (s, _)| s != id);
         st.answer_next.remove(id);
         st.answering.remove(id);
         for q in st.queued.values_mut() {

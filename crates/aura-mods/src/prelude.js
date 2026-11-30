@@ -340,8 +340,12 @@
     orchestrator: {
       tool(def, fn) {
         if (!def || !/^[a-z0-9_]+$/.test(def.name)) throw new TypeError("tool names are [a-z0-9_]+");
+        if (def.audience !== undefined && def.audience !== "orchestrators" && def.audience !== "all") {
+          throw new TypeError('a tool\'s audience is "orchestrators" or "all"');
+        }
         const d = { name: def.name, description: def.description || "", inputSchema: def.inputSchema || { type: "object" } };
         if (def.annotations) d.annotations = def.annotations;
+        if (def.audience === "all") d.audience = "all";
         tools.set(def.name, { def: d, fn });
         syncTools();
         return disposer(() => {

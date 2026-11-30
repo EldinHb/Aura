@@ -19,6 +19,10 @@ use tokio::sync::broadcast;
 /// The longest a `mod.<id>.<name>` call may take.
 const CALL_TIMEOUT: Duration = Duration::from_secs(15 * 60);
 const LOG_LINES: usize = 300;
+/// A tool's `audience` that offers it to every session, not only to
+/// orchestrators (the default). The mod still learns the calling session from
+/// its token alone.
+pub const AUDIENCE_ALL: &str = "all";
 /// File events settle for this long, with no new event, before mods reload.
 const QUIET: Duration = Duration::from_millis(400);
 /// A burst of events never delays a reload longer than this.
@@ -1443,10 +1447,10 @@ impl ModHost {
                 .iter()
                 .map(|(m, items)| json!({"modId": m, "items": items}))
                 .collect::<Vec<_>>()),
-            "mods.tools.list" => json!(self.tools()),
+            "mods.tools.list" => json!(self.tools(session)),
             "mods.tools.call" => {
                 let Some(session) = session else {
-                    anyhow::bail!("mods.tools.call acts for an orchestrator session and needs its session token");
+                    anyhow::bail!("mods.tools.call acts for a session and needs its session token");
                 };
                 let name = params
                     .get("name")
@@ -1536,39 +1540,70 @@ impl ModHost {
         format!("{}_", id.replace('-', "_"))
     }
 
-    fn tools(&self) -> Vec<Value> {
+    /// Whether `session` is offered a tool of `audience`: orchestrators every
+    /// tool; any other session (a plain one, a worker) only the tools a mod
+    /// offers `"all"` sessions. None is the user (the app, the CLI): every tool.
+    fn offered(&self, audience: Option<&str>, session: Option<&str>) -> bool {
+        audience == Some(AUDIENCE_ALL)
+            || session.is_none_or(|id| self.0.manager.get_session(id).is_ok_and(|s| s.orchestrator))
+    }
+
+    /// The tools offered to `session` (see [`Self::offered`]), named for the
+    /// agent (`<mod id>_<name>`), without the `audience` only Aura reads.
+    fn tools(&self, session: Option<&str>) -> Vec<Value> {
+        // Asked before the mods are locked: it reads the session.
+        let orchestrator = self.offered(None, session);
         let mods = self.0.mods.read();
         mods.values()
             .filter(|e| e.status == Status::Running && e.manifest.permissions.orchestrator_tools)
             .flat_map(|e| {
                 let prefix = Self::tool_prefix(&e.manifest.id);
-                e.tools.iter().map(move |t| {
-                    let mut t = t.clone();
-                    if let Some(name) = t.get("name").and_then(Value::as_str) {
-                        t["name"] = json!(format!("{prefix}{name}"));
-                    }
-                    t
-                })
+                e.tools
+                    .iter()
+                    .filter(move |t| {
+                        orchestrator
+                            || t.get("audience").and_then(Value::as_str) == Some(AUDIENCE_ALL)
+                    })
+                    .map(move |t| {
+                        let mut t = t.clone();
+                        if let Some(o) = t.as_object_mut() {
+                            o.remove("audience");
+                        }
+                        if let Some(name) = t.get("name").and_then(Value::as_str) {
+                            t["name"] = json!(format!("{prefix}{name}"));
+                        }
+                        t
+                    })
             })
             .collect()
     }
 
     async fn call_tool(&self, full: &str, args: Value, session: &str) -> Result<Value> {
-        let (runtime, name) = {
+        let (runtime, name, audience) = {
             let mods = self.0.mods.read();
             let found = mods.values().find_map(|e| {
                 let prefix = Self::tool_prefix(&e.manifest.id);
                 let name = full.strip_prefix(&prefix)?;
-                let has = e
+                let tool = e
                     .tools
                     .iter()
-                    .any(|t| t.get("name").and_then(Value::as_str) == Some(name));
-                (has && e.manifest.permissions.orchestrator_tools)
-                    .then(|| e.runtime.clone().map(|r| (r, name.to_string())))
+                    .find(|t| t.get("name").and_then(Value::as_str) == Some(name))?;
+                let audience = tool
+                    .get("audience")
+                    .and_then(Value::as_str)
+                    .map(String::from);
+                e.manifest
+                    .permissions
+                    .orchestrator_tools
+                    .then(|| e.runtime.clone().map(|r| (r, name.to_string(), audience)))
                     .flatten()
             });
             found.with_context(|| format!("no tool {full}"))?
         };
+        // A tool not offered to this session is one it does not have.
+        if !self.offered(audience.as_deref(), Some(session)) {
+            anyhow::bail!("no tool {full}");
+        }
         let r = tokio::time::timeout(
             CALL_TIMEOUT,
             runtime.call(

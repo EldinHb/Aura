@@ -471,3 +471,68 @@ async fn an_orchestrators_schedule_tools_act_for_it_and_the_users_schedule_metho
         json!([])
     );
 }
+
+#[tokio::test]
+async fn a_mods_tools_token_reaches_the_mods_tools_alone_as_its_own_session() {
+    let (m, a, _b, plain) = sessions();
+    let worker = {
+        // A session that is no orchestrator: a mods' tools token is what Aura gives it.
+        let s = m.get_session(&plain).unwrap();
+        m.set_orchestrator(&s.id, false).await.unwrap();
+        s.id
+    };
+    let dir = tempfile::tempdir().unwrap();
+    // Stands in for the mod host: says which method reached it, for which session.
+    let ext: aura_rpc::server::ExtHandler = Arc::new(|call: aura_rpc::server::ExtCall| {
+        Box::pin(async move {
+            Ok(call
+                .method
+                .starts_with("mods.tools.")
+                .then(|| json!({ "method": call.method, "session": call.session })))
+        })
+    });
+    let server = RpcServer::start(m.clone(), dir.path(), Some(ext))
+        .await
+        .unwrap();
+    let token = m.mod_tools_token(&worker);
+    assert_ne!(token, m.session_token(&worker), "a token per scope");
+    assert_eq!(
+        m.token_scope(&token),
+        Some((worker.clone(), TokenScope::ModTools))
+    );
+    let tools = RpcClient::connect(server.info.port, &token).await.unwrap();
+    // The mods' tools, as itself, whatever the parameters say.
+    assert_eq!(
+        tools
+            .call(
+                "mods.tools.call",
+                json!({ "name": "x", "args": {}, "session": a, "sessionId": a })
+            )
+            .await
+            .unwrap(),
+        json!({ "method": "mods.tools.call", "session": worker })
+    );
+    tools.call("mods.tools.list", json!({})).await.unwrap();
+    tools.call("daemon.ping", json!({})).await.unwrap();
+    // Nothing else: not its own orchestrator, team or owner methods, nor the user's.
+    for (method, params) in [
+        ("orchestrator.workers", json!({ "orchestrator": worker })),
+        ("orchestrator.projects", json!({})),
+        ("team.list", json!({ "worker": worker })),
+        (
+            "owner.record_decision",
+            json!({ "owner": worker, "decision": "x", "rationale": "y" }),
+        ),
+        ("provider.list", json!({})),
+        ("session.list", json!({})),
+        ("mods.list", json!({})),
+    ] {
+        let e = err(&tools, method, params).await;
+        assert!(e.contains("mods' tools only"), "{method}: {e}");
+    }
+    // It goes with its session, and the open connection with it.
+    m.delete(&worker, false).await.unwrap();
+    assert_eq!(m.token_scope(&token), None);
+    assert!(tools.call("mods.tools.list", json!({})).await.is_err());
+    assert!(RpcClient::connect(server.info.port, &token).await.is_err());
+}

@@ -1023,12 +1023,19 @@ declare namespace Aura {
     inputSchema: Json;
     /** MCP tool annotations, e.g. { readOnlyHint: true } or { destructiveHint: true }. */
     annotations?: Record<string, Json>;
+    /**
+     * Which sessions' agents get the tool. "orchestrators" (the default): orchestrator
+     * sessions only. "all": every session, also plain sessions and workers. Either way
+     * `fn` learns the calling session from its token, never from the arguments.
+     */
+    audience?: "orchestrators" | "all";
   }
 
   export interface Orchestrator {
     /**
-     * An MCP tool offered to orchestrator sessions. `fn` gets the calling
-     * orchestrator's session id. Needs `permissions.orchestratorTools`.
+     * An MCP tool offered to agents: orchestrator sessions, or every session with
+     * `audience: "all"`. `fn` gets the calling session's id. Needs
+     * `permissions.orchestratorTools`.
      */
     tool(def: ToolDef, fn: (args: any, ctx: { sessionId: string }) => unknown): Disposer;
   }

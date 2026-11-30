@@ -147,10 +147,7 @@ impl Ops for ModOps {
             "tools.set" => {
                 let tools: Vec<Value> = arg(&args, "tools")?;
                 if !tools.is_empty() {
-                    self.need(
-                        self.permissions.orchestrator_tools,
-                        "offer orchestrator tools",
-                    )?;
+                    self.need(self.permissions.orchestrator_tools, "offer agent tools")?;
                 }
                 self.host()?.set_tools(&self.id, tools);
                 Ok(Value::Null)

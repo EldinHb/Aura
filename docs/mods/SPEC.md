@@ -153,7 +153,7 @@ mods/github/
     "sessions": "write",                // none | read | write
     "git": true,                        // core local-git API
     "agents": false,                    // headless one-shot agent runs
-    "orchestratorTools": false,         // contribute MCP tools to orchestrators
+    "orchestratorTools": false,         // contribute MCP tools to agents (orchestrators; every session with audience "all")
     "mods": []                          // other mods it may call
   },
   "settings": [                         // optional; rendered by core in Settings → Mods → <name>
@@ -205,7 +205,7 @@ export default function activate(aura: DaemonApi): void | (() => void | Promise<
 | `aura.http.fetch(url, init)` | `net: [hosts]` | `fetch`-like, Rust `reqwest` + rustls. Host checked against the list. Optional `cache: "etag"` gives an ETag/LRU cache in Rust (what `aura-github` does today) |
 | `aura.agents.providers()` / `models(provider)` | `agents` | |
 | `aura.agents.runOnce({provider, model, prompt, cwd, jsonSchema, timeoutMs})` | `agents` | Headless one-shot run with structured output. Generalizes `aura-review`'s `CliRunner` and core's suggestion runner |
-| `aura.orchestrator.tool(name, schema, fn)` | `orchestratorTools` | Contributes an MCP tool to orchestrator sessions. `fn` receives the calling session's id |
+| `aura.orchestrator.tool(def, fn)` | `orchestratorTools` | Contributes an MCP tool to orchestrator sessions, or with `def.audience: "all"` to every session (plain sessions and workers, through an `aura mcp` whose token reaches only `mods.tools.*`). `fn` receives the calling session's id, taken from its token |
 | `aura.mods.call(modId, name, params)` | `mods: [modId]` | Calls another mod's `aura.rpc.handle` method |
 | `aura.inbox.set(items)` | none | Items shown in core's inbox and counted in its badge, so PR changes no longer need special-casing in core |
 | `aura.notify(title, body, {target})` | none | Desktop notification; clicking it routes to the mod's UI half |

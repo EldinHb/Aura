@@ -283,7 +283,7 @@ describe("self-contained: no other mod, only aura.process", () => {
   it("offers agents add_pull_request, which puts the PR on the calling session's list and rolls up to its orchestrator", async () => {
     const t = selfContained();
     const { dispose } = activate(t.host.api, { loop: false });
-    expect(t.host.tools()).toEqual([expect.objectContaining({ name: "add_pull_request", inputSchema: expect.objectContaining({ required: ["url"] }) })]);
+    expect(t.host.tools()).toEqual([expect.objectContaining({ name: "add_pull_request", audience: "all", inputSchema: expect.objectContaining({ required: ["url"] }) })]);
     expect(t.host.tools()[0].description).toMatch(/right after you open a pull request/);
     expect(await t.host.tool("add_pull_request", { url: "https://github.com/acme/api/pull/9" }, "worker")).toBe("Added https://github.com/acme/api/pull/9 to this session's pull request list.");
     const view = await t.host.call<SessionView>("watch", { viewer: "v", sessionId: "lead", refresh: true });

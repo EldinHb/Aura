@@ -135,10 +135,10 @@ enum Cmd {
         /// mods | themes (none: what there is)
         topic: Option<String>,
     },
-    /// Serve an orchestrator's tools over MCP on stdin/stdout (Aura starts this itself)
+    /// Serve a session's Aura tools over MCP on stdin/stdout (Aura starts this itself)
     Mcp {
         /// The orchestrator session the tools act for
-        #[arg(long, required_unless_present = "worker", conflicts_with = "worker")]
+        #[arg(long, required_unless_present_any = ["worker", "session"], conflicts_with_all = ["worker", "session"])]
         orchestrator: Option<String>,
         /// The orchestrator is a feature owner: serve the owner's tools too
         #[arg(long, requires = "orchestrator")]
@@ -147,8 +147,11 @@ enum Cmd {
         #[arg(long)]
         token: String,
         /// A worker on a feature owner's team: serve the team's tools instead
-        #[arg(long)]
+        #[arg(long, conflicts_with = "session")]
         worker: Option<String>,
+        /// Any other session: serve only the tools mods offer
+        #[arg(long)]
+        session: Option<String>,
     },
 }
 
@@ -208,12 +211,14 @@ async fn main() -> Result<()> {
         feature_owner,
         token,
         worker,
+        session,
     } = cli.cmd
     {
-        let role = match (orchestrator, worker) {
-            (Some(id), _) => mcp::Role::Orchestrator { id, feature_owner },
-            (None, Some(id)) => mcp::Role::Worker { id },
-            (None, None) => bail!("give --orchestrator or --worker"),
+        let role = match (orchestrator, worker, session) {
+            (Some(id), _, _) => mcp::Role::Orchestrator { id, feature_owner },
+            (None, Some(id), _) => mcp::Role::Worker { id },
+            (None, None, Some(id)) => mcp::Role::Session { id },
+            (None, None, None) => bail!("give --orchestrator, --worker or --session"),
         };
         return mcp::run(data_dir, role, token).await;
     }

@@ -1668,6 +1668,13 @@ async fn orchestrators_get_tools_and_workers_report_back() {
         })
         .await
         .unwrap();
+    // A plain session: the mods' tools only.
+    let pmcp = provider.mcp.lock().last().cloned().unwrap();
+    assert_eq!(pmcp[0].args[3..5], ["--session", plain.id.as_str()]);
+    assert_eq!(
+        m.token_scope(&pmcp[0].args[6]),
+        Some((plain.id.clone(), TokenScope::ModTools))
+    );
     assert!(m
         .start_worker(
             &plain.id,
@@ -1704,8 +1711,30 @@ async fn orchestrators_get_tools_and_workers_report_back() {
         "same agent inherits the mode"
     );
     assert!(calls.lock().iter().any(|c| c == "send:build it"));
-    // Workers get no tools and know who they work for.
-    assert!(provider.mcp.lock().last().unwrap().is_empty());
+    // Workers get only the mods' tools, with a token for those alone, and
+    // know who they work for.
+    let wmcp = provider.mcp.lock().last().cloned().unwrap();
+    let wtoken = m.mod_tools_token(&worker.id);
+    assert_eq!(
+        wmcp[0].args,
+        [
+            "mcp",
+            "--data-dir",
+            "/data",
+            "--session",
+            worker.id.as_str(),
+            "--token",
+            wtoken.as_str()
+        ]
+    );
+    assert_eq!(
+        m.token_scope(&wtoken),
+        Some((worker.id.clone(), TokenScope::ModTools))
+    );
+    assert_eq!(
+        m.token_scope(&token),
+        Some((orch.id.clone(), TokenScope::Session))
+    );
     let wprompt = provider.prompts.lock().last().cloned().flatten().unwrap();
     assert!(
         wprompt.contains("You are a worker") && wprompt.contains("\"Lead\""),
@@ -5371,8 +5400,10 @@ async fn only_a_feature_owners_workers_get_the_teams_tools_and_prompt() {
         )
         .await
         .unwrap();
-    // Exactly as before: no MCP server, the worker prompt and nothing else.
-    assert!(provider.mcp.lock().last().unwrap().is_empty());
+    // As before, the worker prompt and nothing else; its MCP server has only
+    // the mods' tools.
+    let pmcp = provider.mcp.lock().last().cloned().unwrap();
+    assert_eq!(pmcp[0].args[3..5], ["--session", pw.id.as_str()]);
     let prompt = provider.prompts.lock().last().cloned().flatten().unwrap();
     assert_eq!(
         prompt,

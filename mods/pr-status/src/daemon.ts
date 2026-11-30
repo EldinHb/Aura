@@ -24,7 +24,7 @@
 //   pulls.sessions {url}                   → ids of the sessions working on the PR
 // Notification `changed {sessionIds}`: ask `view` again for those sessions.
 //
-// Orchestrator tool (`pr_status_add_pull_request` for the agent): see ADD_PULL_REQUEST.
+// Agent tool (`pr_status_add_pull_request`, offered to every session): see ADD_PULL_REQUEST.
 import { defineDaemon, type DaemonApi, type ToolDef } from "@aura/mod-sdk/daemon";
 import { errorData, messageOf, type Github } from "@aura/github-client";
 import { GhCli } from "./daemon/ghcli";
@@ -59,6 +59,8 @@ export const ADD_PULL_REQUEST: ToolDef = {
     additionalProperties: false,
   },
   annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+  // Workers and plain sessions open most PRs: every session's agent gets it.
+  audience: "all",
 };
 
 export function activate(aura: DaemonApi, opts: { gh?: Github; now?: () => number; loop?: boolean } = {}) {

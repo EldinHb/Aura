@@ -196,10 +196,15 @@ struct WsQuery {
 enum Caller {
     /// The daemon's own token, from `daemon.json`: the app, the CLI. The user.
     User,
-    /// The token of one session's tools (`Manager::session_token`), which
-    /// Aura hands that session's `aura mcp` and nobody else. Checked again
-    /// on every request: once the daemon revokes it, the connection closes.
-    Session { id: String, token: String },
+    /// The token of one session's tools (`Manager::session_token`, or
+    /// `Manager::mod_tools_token` with scope `ModTools`), which Aura hands
+    /// that session's `aura mcp` and nobody else. Checked again on every
+    /// request: once the daemon revokes it, the connection closes.
+    Session {
+        id: String,
+        token: String,
+        scope: TokenScope,
+    },
     /// A connection to the remote listener: a paired device once it has
     /// paired or authenticated, nobody before that.
     Remote(Arc<RemoteConn>),
@@ -249,6 +254,8 @@ impl RemoteConn {
 /// nothing that is the user's (answers, settings, sessions, history, the
 /// daemon's own token). The user's token cannot act as a session's tools.
 /// Whom a team member may reach is up to the manager: its own team only.
+/// A token of scope `ModTools` (a plain session's, a worker's on no team)
+/// reaches the tools mods offer and nothing else.
 fn authorize(caller: &Caller, method: &str, params: &Value) -> Result<(), DispatchError> {
     let session_tool = method.starts_with("owner.")
         || method.starts_with("team.")
@@ -270,6 +277,15 @@ fn authorize(caller: &Caller, method: &str, params: &Value) -> Result<(), Dispat
             "{method} acts for a session's tools and needs that session's own session token, which Aura hands only to its `aura mcp`"
         ))),
         Caller::User => Ok(()),
+        Caller::Session {
+            scope: TokenScope::ModTools,
+            ..
+        } => match method {
+            "daemon.ping" | "mods.tools.list" | "mods.tools.call" => Ok(()),
+            _ => Err(forbidden(format!(
+                "{method} is not allowed: this connection holds a session token for mods' tools only"
+            ))),
+        },
         Caller::Session { id, .. } => {
             let acts_for = |key: &str| params.get(key).and_then(Value::as_str) == Some(id.as_str());
             let allowed = match method {
@@ -277,7 +293,7 @@ fn authorize(caller: &Caller, method: &str, params: &Value) -> Result<(), Dispat
                 // Closing remote access is anyone's; opening it is refused in
                 // `dispatch` (see `remote.configure`).
                 "remote.configure" | "remote.revokeDevice" => true,
-                // Mods' orchestrator tools act for the calling session, which the host is told.
+                // Mods' tools act for the calling session, which the host is told.
                 "mods.tools.list" | "mods.tools.call" => true,
                 m if m.starts_with("orchestrator.") => acts_for("orchestrator"),
                 m if m.starts_with("owner.") => acts_for("owner"),
@@ -303,10 +319,11 @@ async fn ws_handler(
 ) -> impl IntoResponse {
     let caller = match q.token.as_deref() {
         Some(t) if t == state.token => Caller::User,
-        Some(t) => match state.manager.session_for_token(t) {
-            Some(id) => Caller::Session {
+        Some(t) => match state.manager.token_scope(t) {
+            Some((id, scope)) => Caller::Session {
                 id,
                 token: t.to_string(),
+                scope,
             },
             None => return (axum::http::StatusCode::UNAUTHORIZED, "bad token").into_response(),
         },
@@ -951,7 +968,7 @@ async fn handle_socket(socket: WebSocket, state: AppState, caller: Caller) {
                 }
                 // A revoked token (its session deleted or no longer
                 // orchestrating) ends the connection, whatever it asks.
-                if let Caller::Session { id, token } = &caller {
+                if let Caller::Session { id, token, .. } = &caller {
                     if state.manager.session_for_token(token).as_deref() != Some(id.as_str()) {
                         if let Some(rid) = req.id {
                             let resp = Response {
