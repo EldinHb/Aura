@@ -61,9 +61,10 @@ function RemoteSwitch({ mod, remoteAccess }: { mod: ModInfo; remoteAccess: boole
   const toast = useStore((st) => st.toast);
   const spec = mod.remote;
   if (!spec) return null;
-  const set = (enabled: boolean, accept?: RemoteSpec) =>
+  // What is turned on is what this card shows, for the revision of the mod it shows.
+  const set = (enabled: boolean, spec: RemoteSpec) =>
     modsApi
-      .setRemote(mod.id, enabled, accept)
+      .setRemote(mod.id, enabled, enabled ? { spec, revision: mod.remoteRevision ?? "" } : undefined)
       .then(() => syncMods())
       .catch((e) => toast(String(e?.message ?? e), "error"));
   const shown = mod.remoteEnabled && mod.remoteGranted ? mod.remoteGranted : spec;
@@ -72,7 +73,7 @@ function RemoteSwitch({ mod, remoteAccess }: { mod: ModInfo; remoteAccess: boole
     <div className="mod-remote">
       <label className="mod-setting mod-remote-switch">
         <span>
-          <input type="checkbox" checked={!!mod.remoteEnabled} onChange={(e) => void set(e.target.checked)} /> Allow paired computers to use this mod
+          <input type="checkbox" checked={!!mod.remoteEnabled} onChange={(e) => void set(e.target.checked, shown)} /> Allow paired computers to use this mod
         </span>
       </label>
       <ul className="mod-perms">

@@ -80,6 +80,8 @@ export type ModInfo = {
   remoteNeedsReview?: boolean;
   /** SHA-256 of its window code (ui.js ‖ 0x00 ‖ ui.css), hex. */
   uiSha256?: string | null;
+  /** Its folder, version and `remote` section, as one token: consent is given for this revision. */
+  remoteRevision?: string | null;
 };
 
 /** A mod a paired computer offers (`mods.remote_list`). */
@@ -846,8 +848,13 @@ export const modsApi = {
   /** The user's mods folder (and $AURA_MODS_DIR, when set). */
   dirs: () => localCall<{ user: string | null; dev: string | null }>("mods.dirs", {}),
   setSetting: (id: string, key: string, value: unknown) => localCall("mods.settings.set", { id, key, value }),
-  /** Let paired computers use the mod, or stop them; `spec`: accept an update's grown `remote` section. */
-  setRemote: (id: string, enabled: boolean, spec?: RemoteSpec) => localCall<ModInfo>("mods.remote_set", { id, enabled, ...(spec ? { spec } : {}) }),
+  /**
+   * Let paired computers use the mod (or accept an update's grown list) with exactly the `spec`
+   * the user was shown, for the mod `revision` it was shown for; the daemon refuses a stale one.
+   * Turning it off needs neither.
+   */
+  setRemote: (id: string, enabled: boolean, consent?: { spec: RemoteSpec; revision: string }) =>
+    localCall<ModInfo>("mods.remote_set", { id, enabled, ...(enabled && consent ? consent : {}) }),
 };
 
 function localCall<T = unknown>(method: string, params: unknown): Promise<T> {
