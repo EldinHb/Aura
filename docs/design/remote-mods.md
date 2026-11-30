@@ -32,15 +32,16 @@ installing or approving mods from a remote (all stay "Always this computer").
 "remote": {
   "rpc":    ["status", "chats", "messages", "send"],  // aura.rpc.handle names
   "events": ["status", "chats", "newMessages"],       // aura.emit names
+  "settings": ["pollSeconds"],  // setting keys they may read (default none)
   "inbox":  true,   // its aura.inbox items go to paired computers (default false)
   "notify": true    // its aura.notify notifications go to them (default false)
 }
 ```
 
 - `Manifest.remote: Option<RemoteSpec>` in `crates/aura-mods/src/manifest.rs`;
-  `RemoteSpec { rpc: Vec<String>, events: Vec<String>, inbox: bool, notify: bool }`.
+  `RemoteSpec { rpc, events, settings: Vec<String>, inbox: bool, notify: bool }`.
 - `validate`: each name `[A-Za-z0-9_]{1,64}`, no duplicates, at most 64 per
-  list; no wildcards. A mod without a `ui` entry may still opt in (RPC only),
+  list; no wildcards; every `settings` key is one of the manifest's settings. A mod without a `ui` entry may still opt in (RPC only),
   but the desktop shows nothing for it.
 - `apiVersion` stays 1: the field is additive; an older Aura ignores it
   (`Manifest` does not deny unknown fields) and so never offers the mod.
@@ -54,6 +55,8 @@ Stored in `mods.state.v1` (`SavedState` in `crates/aura-mods/src/host.rs`):
 remote: BTreeMap<String, RemoteGrant>,   // mod id → what the user allowed
 struct RemoteGrant { spec: RemoteSpec, dir: String /* identity(&e.dir) */ }
 ```
+plus, in memory, a **grant generation** per mod: bumped by every
+`mods.remote_set` for it (on, off, a new spec). §4 uses it to drop late replies.
 
 - **On** = a grant exists, holding the `remote` section the user saw and the
   folder identity (like `approved_dirs`: another folder claiming the id does
@@ -84,7 +87,8 @@ struct RemoteGrant { spec: RemoteSpec, dir: String /* identity(&e.dir) */ }
 
 ## 4. Protocol (remote listener)
 
-All refusals are -32003 (connection stays) with `data.reason`.
+All refusals are -32003 (connection stays) with `data.code` (as `busy` for
+git reads and as mods' own error codes, so the UI half sees `err.code`).
 
 | method | params | result |
 |---|---|---|
@@ -97,8 +101,8 @@ All refusals are -32003 (connection stays) with `data.reason`.
 type RemoteModInfo = {
   id: string; name: string; version: string; description?: string;
   source: "bundled" | "user" | "dev"; hasUi: boolean; uiSha256: string | null;
-  remote: { rpc: string[]; events: string[]; inbox: boolean; notify: boolean }; // effective
-  settings: Setting[]; settingValues: Record<string, Json>;  // read-only for the client
+  remote: { rpc: string[]; events: string[]; settings: string[]; inbox: boolean; notify: boolean }; // effective
+  settings: Setting[]; settingValues: Record<string, Json>;  // only the effective `settings` keys; read-only
 };
 ```
 
@@ -108,12 +112,21 @@ to the next message): device authenticated (as today) → mod known, `Running`,
 approved → manifest has `remote` → grant exists for this folder → name in the
 effective list.
 
-| `data.reason` | when |
+| `data.code` | when |
 |---|---|
 | `not_offered` | unknown mod, no `remote` section, switch off, or not running/approved. One reason for all, so the device learns only "not available" |
 | `not_allowed` | the mod is offered but this RPC is not in its effective list |
 | `busy` (code -32000) | over the call limits below; `data.retryAfterSecs: 1` |
 | `too_large` | params over 1 MB (-32602), or a result over 8 MB (-32000) |
+| `revoked` | the reply was ready but the gate no longer holds (below) |
+
+**Late replies.** A call records the mod's grant generation when it passes
+the gate. Before its answer (result or error) is sent, aura-rpc checks again:
+the device still paired, the gate still passing for that name, and the
+generation unchanged. Otherwise the answer is dropped and replaced by
+-32003 `revoked`, so a reply that finishes after the switch went off (even if
+it went on again), the name left the list, or the device was revoked never
+reaches the device. The mod's side effects stand (the call cannot be undone).
 
 Mod errors pass through as today (`data.code`, `data.data`).
 
@@ -130,7 +143,8 @@ filter that runs the gate per message and passes only:
 - `mod.<id>.<event>` with `event` in the effective `events`;
 - `mods.notify` (`{modId, title, body, target}`) when `notify` is granted;
 - `mods.inbox.changed {modId}` when `inbox` is granted;
-- `mods.settings.changed {modId, key, value}` for an offered mod;
+- `mods.settings.changed {modId, key, value}` for an offered mod and a `key`
+  in its effective `settings`;
 - `mods.remote_changed {}` (any switch, grant, reload, start/stop of an
   opted-in mod): the client re-reads `mods.remote_list`;
 - `notifications.lagged`.
@@ -150,7 +164,10 @@ Everything else on the bus (`mods.changed`, `approval.request`,
   A new trait, injected through `RpcServer::start_full`:
   ```rust
   pub trait RemoteModGate: Send + Sync {
-      fn allows_call(&self, mod_id: &str, name: &str) -> bool;
+      /// The grant generation when `name` may be called now; None: refused.
+      fn admit(&self, mod_id: &str, name: &str) -> Result<u64, RemoteRefusal>;
+      /// Still allowed, with the same generation, when the answer is ready.
+      fn still_admits(&self, mod_id: &str, name: &str, generation: u64) -> bool;
       fn forwards(&self, notification: &Value) -> bool;
   }
   ```
@@ -164,14 +181,30 @@ Everything else on the bus (`mods.changed`, `approval.request`,
 ## 5. Caller
 
 ```ts
+type RemoteOrigin = { deviceId: string; deviceName: string };
 type Caller =
-  | { kind: "user" } | { kind: "mod"; id: string } | { kind: "session"; sessionId: string }
-  | { kind: "remote"; deviceId: string; deviceName: string }; // a paired computer
+  | { kind: "user" } | { kind: "session"; sessionId: string }
+  | { kind: "mod"; id: string; via?: RemoteOrigin } // via: a remote call led here
+  | ({ kind: "remote" } & RemoteOrigin);             // a paired computer
 ```
 
 Built in `handle_as` from `ExtCall.remote`. Mods that ignore `caller` treat a
 remote like the user, which matches remote.md §2 ("a paired device is the
 user for what the allowlist permits"); mods may refuse more for `remote`.
+
+**Remote origin across `aura.mods.call`.** A remote must not reach mod B
+through an offered mod A that calls B. The host keeps, per mod, the remote
+origins of the calls running in it (a call from a device, or a `mods.call`
+that itself carries `via`). While mod A has any such call running, every
+`aura.mods.call` A makes is sent as `{kind: "mod", id: "A", via: origin}`
+(the first running origin), set by the host, not by A's code. A call with
+`via` passes **B's** gate (B offered, `name` in B's effective `rpc`, else
+`not_offered`/`not_allowed`), and B's remote-only rules see `via`; it counts
+as a remote origin inside B in turn. QuickJS has no async context, so this
+over-approximates: A's background work during a remote call is treated as
+remote too (a refusal, never a widening). Work A defers past the call's end
+(a timer) is not tracked; that needs A itself to carry it, and A is code the
+host's user approved.
 
 ## 6. Where the UI half comes from
 
@@ -204,6 +237,10 @@ client trusts that exact code.**
     `remote_mod_trust {remoteId, modId, sha256}` / `remote_mod_untrust`;
     `remotes_list` returns `modTrust`. Like every UI-half approval, this is a
     prompt for the user, not a boundary against code already in the window.
+  - **Un-trusting** (or removing the computer) stops new loads and unloads
+    the instance, but code that already ran may have left listeners or state
+    in the window: only a window reload clears it. The Settings row says
+    "Reload the window to finish removing it" and offers the reload.
 
 ## 7. The desktop: one instance per computer
 
@@ -227,15 +264,30 @@ from `settingValues`, `settings.set` rejects "change it on <name>";
 
 | slot kind | shows |
 |---|---|
-| global: sidebar sections, status-bar items, views, dialogs, commands, key bindings, which-key groups, `when` context | for each mod id, **C's instance if C offers it, else the local one**. One "Teams" section: the Mac's while the Mac is shown, the local one otherwise |
+| global: sidebar sections, status-bar items, views, dialogs, commands, key bindings, which-key groups, `when` context | for each mod id, **C's instance if C offers it, else the local one**. One "Teams" section: the Mac's while the Mac is shown, the local one otherwise. A local fallback shown under a remote is **attributed** (below) |
 | session-bound: inspector sections, session-row chips, branch decorations, new-session fields, transcript links | only the instance of the computer the session belongs to (today a local mod also renders on a remote's sessions, against the wrong daemon: fixed here) |
 | settings tabs | local only (settings are "Always this computer") |
 | inbox renderers, notification clicks | the instance that owns the item, whatever is shown |
 
-Commands keep their ids (`teams.openChat`): the command registry holds one
-entry per id that runs the shown computer's instance (else local), so key
-bindings work unchanged. Mod view tabs belong to their computer's tab state
-already (remote.md §11) and resolve their view in that computer's instance.
+**Local fallback under a remote** (C ≠ local, C does not offer the mod):
+- Its sidebar section title, status-bar item, view tabs, dialogs and palette
+  entries carry the computer: "Teams · This PC" (`localName()`), styled as
+  "not the computer shown".
+- `ctx.computer` gains `fallback: boolean` (true while the instance is shown
+  under another computer). Destructive actions need the local instance
+  explicitly chosen: core's `ctx.confirm` shows "This PC" for a fallback
+  instance, and mods gate sends on it (Teams: the composer stays disabled
+  with "Send from This PC's Teams" until clicked, per view).
+
+**Actions are bound to the instance that was displayed.** Every rendered
+piece, view tab, dialog and confirmation holds its instance (computer + mod
+id) from when it was shown; a click, Enter or an approval runs there even if
+the shown computer changed meanwhile. Commands keep their ids
+(`teams.openChat`); the palette and key bindings resolve the instance when
+the palette opens or the key is pressed (what is displayed then) and carry
+it into `run`, never resolving again at the end of an async step. Mod view
+tabs belong to their computer's tab state (remote.md §11) and resolve their
+view in that computer's instance.
 
 **Inbox, badge, notifications.** Each remote's `mods.remote_inbox` items are
 listed like other computers' approvals: labelled with the computer, counted
@@ -254,12 +306,13 @@ one of them).
 - **Device revoked / remote access off**: `Kill::Device` / `Kill::All` close
   the socket (as today); the notification task and pending answers go with it.
   A call already inside the mod runs to completion on the host (QuickJS calls
-  cannot be aborted); its answer is dropped. The client's bridge goes
+  cannot be aborted); its answer is dropped (§4, late replies). The client's bridge goes
   `revoked`; it unloads that computer's instances, closes their tabs and drops
   their inbox items.
-- **Switch off / list shrinks / mod stops**: the next call is refused and the
-  next event not forwarded (per-message gate); `mods.remote_changed` makes
-  clients unload (or reload) the instance. In-flight calls finish.
+- **Switch off / list shrinks / mod stops**: the next call is refused, the
+  next event not forwarded (per-message gate), and replies of calls still
+  running become `revoked` (§4); `mods.remote_changed` makes clients unload
+  (or reload) the instance.
 - **Host offline**: instances stay loaded and show their own offline state
   (`ctx.onConnection`); calls fail with the client's connection error.
 
@@ -273,6 +326,7 @@ one of them).
           "refresh", "agentSends", "pendingSends", "approveSend", "rejectSend"],
   "events": ["status", "auth", "chats", "newMessages", "agentSent", "messagesChanged",
              "sendRequest", "sendRequestResolved"],
+  "settings": ["pollSeconds"],
   "inbox": true, "notify": true
 }
 ```
@@ -282,11 +336,13 @@ one of them).
   is why the PC cannot sign in at all; a remote sign-in could also swap the
   host's account. Sign-out stays on the host: a lost PC is handled by revoking
   the device, which leaves the host's sign-in intact. The daemon half also
-  refuses these four for `caller.kind === "remote"` (defence in depth).
+  refuses these four for a remote caller (`kind: "remote"`, or `kind: "mod"`
+  with `via`), as defence in depth.
 - **Approving agent sends remotely: yes** (the key use case). `approveSend`
   for a remote caller records `approval: "remote"` with `approvedBy:
-  deviceName` in `agentSends` / `agentSendAudit` (`AgentSend.approval` gains
-  `"remote"`).
+  {deviceId, deviceName}` in `agentSends` / `agentSendAudit`
+  (`AgentSend.approval` gains `"remote"`). The id is what identifies the
+  device; the name is the device's own claim, kept for people.
 - **UI** (`ctx.computer.remote`): signed out or unconfigured shows "Sign in to
   Teams on Studio Mac" without a button; Sign in/Sign out commands get
   `when: !mod.teams.remote`. `viewing` works per viewer as is (a focused chat
@@ -312,23 +368,28 @@ one of them).
 
 ## 11. Implementation plan
 
-**B1 aura-mods** — `RemoteSpec` parse/validate; `RemoteGrant` in `SavedState`;
-effective spec and gate; `mods.remote_set` (window for on); `mods.list`
-fields and `uiSha256`; `mods.remote_list/ui/inbox`; `Caller` `remote`;
-`mods.remote_changed`. Tests (`host_tests.rs`): absent section → never
-offered; switch off → `not_offered`; name outside list → `not_allowed`; grown
-manifest keeps the old intersection and flags review; shrunk applies at once;
-other folder with the same id not granted; enabling without window refused,
-disabling with user token allowed; remote caller reaches the mod as `remote`.
+**B1 aura-mods** — `RemoteSpec` (with `settings`) parse/validate;
+`RemoteGrant` in `SavedState` and the grant generation; effective spec and
+gate (`admit`/`still_admits`/`forwards`); `mods.remote_set` (window for on);
+`mods.list` fields and `uiSha256`; `mods.remote_list/ui/inbox` with settings
+filtered; `Caller` `remote` and `via`, remote origins tracked per mod across
+`aura.mods.call` with the target's gate; `mods.remote_changed`. Tests
+(`host_tests.rs`): absent section → never offered; switch off →
+`not_offered`; name outside list → `not_allowed`; grown manifest keeps the
+old intersection and flags review; shrunk applies at once; other folder with
+the same id not granted; enabling without window refused, disabling with
+user token allowed; only listed settings in the snapshot; remote caller
+reaches the mod as `remote`; A→B with `via` refused when B is not offered;
+generation changes on off→on.
 
 **B2 aura-rpc** — `REMOTE_MOD_METHODS`, `mod.` prefix in `authorize`,
-`ExtCall.remote`, `RemoteModGate`, notification filter for remote
-connections, limits. Tests on the real listener (as the existing remote
-tests): allowed call round-trips; refused call never reaches `ext`; only
-allowed events arrive (mod event, other mod's event, `mods.changed`,
-`approval.request`); switch off mid-subscription stops events at once;
-revoke closes and drops a pending answer; 9th concurrent call `busy`;
-oversize params `too_large`.
+`ExtCall.remote`, `RemoteModGate`, the late-reply check, notification filter
+for remote connections, limits. Tests on the real listener (as the existing
+remote tests): allowed call round-trips; refused call never reaches `ext`;
+only allowed events arrive (mod event, other mod's event, unlisted setting,
+`mods.changed`, `approval.request`); switch off mid-call turns the reply into
+`revoked`; switch off mid-subscription stops events at once; revoke closes;
+9th concurrent call `busy`; oversize params `too_large`.
 
 **B3 aurad** — pass `ModHost` as the gate; `aura mods remote off|status <id>`
 in aura-cli.
@@ -337,13 +398,14 @@ in aura-cli.
 files load), `remote_mod_trust`/`remote_mod_untrust`, dropped on remove and
 re-pair. Tests in `store.rs`.
 
-**B5 mods/teams** — `remote` section; refuse sign-in RPCs for remote callers;
-`approval: "remote"` + `approvedBy`; UI `ctx.computer.remote` states. Vitest:
-remote caller refused for the four, audit record, section renders the
-"sign in on" state.
+**B5 mods/teams** — `remote` section; refuse sign-in RPCs for remote callers
+(direct and `via`); `approval: "remote"` + `approvedBy {deviceId,
+deviceName}`; UI `ctx.computer.remote` and `fallback` states. Vitest: remote
+and `via` callers refused for the four, audit record, section renders the
+"sign in on" state, composer gated in fallback.
 
-**F1 apps/desktop: instances** — loader per computer; `ctx.computer`; per-
-instance storage, settings, context; registry keys with computer;
+**F1 apps/desktop: instances** — loader per computer; `ctx.computer`
+(`fallback` too); per-instance storage, settings, context; registry keys with computer;
 `remoteCapabilities` mirror. Tests: `registry.test.ts` (twin resolution:
 remote shown → remote Teams only; local shown → local only; mod only local →
 shown on both), loader with a fake remote client (sync on
@@ -351,12 +413,16 @@ shown on both), loader with a fake remote client (sync on
 
 **F2 trust** — hash check, auto-trust when equal to the local bundled hash,
 approval dialog (extend `ApprovalDialog.tsx`), Settings › Mods "From other
-computers" list. Tests: wrong hash never imports; changed hash asks again.
+computers" list; un-trust unloads and asks for a window reload. Tests: wrong
+hash never imports; changed hash asks again; un-trust offers the reload.
 
-**F3 slots, commands, inbox, notifications** — slot filtering per §7 (session-
+**F3 slots, commands, inbox, notifications** — fallback attribution and
+instance-bound actions per §7; slot filtering per §7 (session-
 bound slots by the session's computer), command dispatch to the shown
 instance, remote inbox items and badge, notification routing with switch.
-Tests next to `views.test.ts`, `openSessions.test.ts`, inbox tests.
+Tests next to `views.test.ts`, `openSessions.test.ts`, inbox tests: a
+fallback piece is labelled; an action started on the Mac's instance still
+runs there after switching to This PC.
 
 **F4 host settings** — the switch, lists, review row, remote-access-off hint.
 
