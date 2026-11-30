@@ -5,6 +5,7 @@
 // (read, reviewed, pasted) are not the session's.
 import type { DaemonApi } from "@aura/mod-sdk";
 import { parsePr, prKey } from "./collect";
+import { commandsOf, ghCommand, ShellSyntax, type Commands } from "./shell";
 
 /** PRs the agent opened or added, kept per session (the latest). */
 export const MAX_OPENED = 50;
@@ -14,7 +15,7 @@ export const MAX_LIST = 100;
 export const MAX_URL = 300;
 /** A session's stored document, at most (JSON characters). */
 export const MAX_DOC = 16_000;
-/** Characters of a command's output that are read for the URL `gh pr create` printed. */
+/** Characters at the end of a command's output that are read for the URL `gh pr create` printed. */
 const SCAN_LIMIT = 200_000;
 
 export interface SessionDoc {
@@ -27,30 +28,42 @@ export interface SessionDoc {
 }
 
 /**
- * `gh pr create` as a command of its own: at the start, after a separator (`;`, `&&`, `|`, a
- * subshell) or inside a quoted `bash -c "…"`, and followed by its arguments or the end.
- */
-const GH_PR_CREATE = /(?:^|[\s;&|("'`])gh\s+pr\s+create(?=$|[\s;&|)"'`])/;
-
-/**
- * The PRs a finished transcript item opened: only a command (`command_exec`, as every provider
- * maps a shell call) that ran `gh pr create`, and only the lines of its output that are a PR URL
- * and nothing else, which is how gh prints the PR it created. Anything else (an agent's or the
- * user's message, `gh pr view`, a URL inside other output) opens nothing.
+ * The PR a finished transcript item opened: only a command (`command_exec`, as every provider
+ * maps a shell call) whose command line runs `gh pr create` (also as `gh -R owner/repo pr
+ * create`, by a path, inside `bash -c '…'`), once, and runs gh nowhere else, so nothing else in
+ * it can print a PR URL. Of its output, the last line that is a PR URL and nothing else, which
+ * is how gh prints the PR it created. Anything else opens nothing: an agent's or the user's
+ * message, `gh pr view`, a `gh pr create` in a comment or a quoted string, a command line that
+ * also runs other gh commands, or one this cannot read for certain. The agent's
+ * `add_pull_request` tool covers what this leaves out.
  */
 export function prsCreatedBy(item: { kind?: string; data?: unknown } | null | undefined): string[] {
   if (item?.kind !== "command_exec" || !item.data || typeof item.data !== "object") return [];
   const data = item.data as { command?: unknown; output?: unknown };
-  if (typeof data.command !== "string" || !GH_PR_CREATE.test(data.command)) return [];
-  if (typeof data.output !== "string") return [];
-  const out: string[] = [];
-  for (const line of data.output.slice(0, SCAN_LIMIT).split("\n")) {
-    const text = line.trim();
+  if (typeof data.command !== "string" || typeof data.output !== "string") return [];
+  if (!createsOnePr(data.command)) return [];
+  const lines = data.output.slice(-SCAN_LIMIT).split("\n");
+  for (let i = lines.length - 1; i >= 0; i--) {
+    const text = lines[i].trim();
     if (!text.startsWith("https://") || text.length > MAX_URL || /\s/.test(text)) continue;
     const pr = parsePr(text);
-    if (pr && !out.some((u) => prKey(u) === prKey(pr.url))) out.push(pr.url);
+    if (pr) return [pr.url];
   }
-  return out;
+  return [];
+}
+
+/** Whether `command` runs exactly one `gh pr create` and no other gh command. */
+export function createsOnePr(command: string): boolean {
+  let cmds: Commands;
+  try {
+    cmds = commandsOf(command);
+  } catch (e) {
+    if (e instanceof ShellSyntax) return false;
+    throw e;
+  }
+  const run = cmds.run.map(ghCommand);
+  const nested = cmds.nested.map(ghCommand);
+  return run.filter((g) => g === "create").length === 1 && run.filter((g) => g === "other").length === 0 && nested.every((g) => g === null);
 }
 
 /** A stored list of URLs, or none when it is not one. */

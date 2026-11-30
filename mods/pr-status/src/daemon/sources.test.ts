@@ -44,6 +44,29 @@ describe("the PRs a session opened with gh pr create", () => {
     expect(prsCreatedBy({ kind: "command_exec", data: { command: "gh pr create", output: null } })).toEqual([]);
   });
 
+  it("finds gh pr create with gh's flags, by a path, or behind a comment-free shell wrapper", () => {
+    expect(prsCreatedBy(command("gh --repo acme/api pr create --fill", `${PR(10)}\n`))).toEqual([PR(10)]);
+    expect(prsCreatedBy(command("gh -R acme/api pr create --fill", `${PR(10)}\n`))).toEqual([PR(10)]);
+    expect(prsCreatedBy(command("/opt/homebrew/bin/gh pr create --fill", `${PR(11)}\n`))).toEqual([PR(11)]);
+    expect(prsCreatedBy(command("git push -u origin HEAD 2>&1 && gh pr create --fill # opens the PR", `To github.com:acme/api\n${PR(12)}\n`))).toEqual([PR(12)]);
+    const body = "gh pr create --title T --body-file - <<'EOF'\nFollows up on the review; see gh pr view 3.\nEOF";
+    expect(prsCreatedBy(command(body, `${PR(13)}\n`))).toEqual([PR(13)]);
+    // gh prints one PR: the last standalone URL is it.
+    expect(prsCreatedBy(command("gh pr create --fill", `${PR(1)}\nWarning: 2 uncommitted changes\n${PR(14)}\n`))).toEqual([PR(14)]);
+  });
+
+  it("takes nothing from a command line that also runs other gh commands, or only mentions gh pr create", () => {
+    expect(prsCreatedBy(command("gh pr create --fill && gh pr view 42 --json url --jq .url", `${PR(41)}\n${PR(42)}\n`))).toEqual([]);
+    expect(prsCreatedBy(command('gh pr create --fill; echo "$(gh pr view --json url -q .url)"', `${PR(41)}\n${PR(42)}\n`))).toEqual([]);
+    expect(prsCreatedBy(command("gh pr create --fill || gh pr list", `${PR(41)}\n`))).toEqual([]);
+    expect(prsCreatedBy(command("gh pr create -t a && gh pr create -t b", `${PR(41)}\n${PR(42)}\n`))).toEqual([]);
+    expect(prsCreatedBy(command("gh pr view 42 --json url --jq .url # gh pr create", `${PR(42)}\n`))).toEqual([]);
+    expect(prsCreatedBy(command("# gh pr create\ngh pr view 42", `${PR(42)}\n`))).toEqual([]);
+    expect(prsCreatedBy(command("echo 'gh pr create' && gh pr view 42", `${PR(42)}\n`))).toEqual([]);
+    expect(prsCreatedBy(command('git commit -m "gh pr create next"', `${PR(42)}\n`))).toEqual([]);
+    expect(prsCreatedBy(command("gh pr create --fill 'unterminated", `${PR(42)}\n`))).toEqual([]);
+  });
+
   it("keeps the opened, linked and unlinked PRs of a session in its own storage", async () => {
     const host = createTestHost({ id: "pr-status" });
     const sources = new Sources(host.api);

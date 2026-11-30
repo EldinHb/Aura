@@ -396,8 +396,9 @@ describe("PrPoller", () => {
       const url = (n: number) => `https://github.com/acme/api/pull/${n}`;
       await t.setLinked("lead", many.slice(0, 100).map(url));
       await t.setLinked("worker", many.slice(100, 200).map(url));
-      const output = many.slice(200).map(url).join("\n");
-      t.host.fire({ type: "item_completed", session_id: "lead", item: { kind: "command_exec", data: { command: "gh pr create --fill", output } } } as any);
+      for (const n of many.slice(200)) {
+        t.host.fire({ type: "item_completed", session_id: "lead", item: { kind: "command_exec", data: { command: "gh pr create --fill", output: `${url(n)}\n` } } } as any);
+      }
       await new Promise((r) => setTimeout(r, 0));
       t.poller.invalidate();
       await t.watch();
