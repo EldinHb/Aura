@@ -131,18 +131,25 @@ describe("selectors at scale", () => {
     expect(list).toHaveLength(2000);
     st().setSessions(list);
     useStore.setState({ expandedOrchestras: list.filter((s) => !s.orchestrator_id).slice(0, 50).map((s) => s.id) });
-    // A fresh sessions object, as every daemon event makes one.
-    useStore.setState({ sessions: { ...st().sessions } });
-    const cold = {
-      visible: time(() => selectVisibleSessions(st())),
-      listed: time(() => selectListedSessions(st())),
-      nested: time(() => selectVisibleSessions(st()).forEach((l) => selectNestedRows(st(), l.id))),
-      rail: time(() => selectRail(st())),
-      scheduled: time(() => selectScheduledRail(st())),
-      tabs: time(() => selectTabActivity(st(), "sessions")),
-      workspaces: time(() => selectWorkspaceActivity(st())),
+    // Each from a fresh sessions object, as every daemon event makes one. The best of three: one
+    // run can stall while other test files load the machine; slow code is slow in all three.
+    const coldRun = () => {
+      useStore.setState({ sessions: { ...st().sessions } });
+      return {
+        visible: time(() => selectVisibleSessions(st())),
+        listed: time(() => selectListedSessions(st())),
+        nested: time(() => selectVisibleSessions(st()).forEach((l) => selectNestedRows(st(), l.id))),
+        rail: time(() => selectRail(st())),
+        scheduled: time(() => selectScheduledRail(st())),
+        tabs: time(() => selectTabActivity(st(), "sessions")),
+        workspaces: time(() => selectWorkspaceActivity(st())),
+      };
     };
-    for (const [name, ms] of Object.entries(cold)) expect(ms, `${name}: ${ms.toFixed(1)} ms`).toBeLessThan(20);
+    const runs = [coldRun(), coldRun(), coldRun()];
+    for (const name of Object.keys(runs[0]) as Array<keyof (typeof runs)[0]>) {
+      const ms = Math.min(...runs.map((r) => r[name]));
+      expect(ms, `${name}: ${ms.toFixed(1)} ms`).toBeLessThan(20);
+    }
     expect(selectListedSessions(st())).toHaveLength(2000);
     // A transcript growing changes none of it: the same lists, at no cost.
     const visible = selectVisibleSessions(st());
