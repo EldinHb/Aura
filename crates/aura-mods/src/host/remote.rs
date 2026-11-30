@@ -66,6 +66,9 @@ impl RemoteRefusal {
     }
 }
 
+/// A call running in a mod: its sequence number and the party it acts for.
+type RunningCall = (u64, Option<RemoteOrigin>);
+
 /// The host's remote state, in memory.
 #[derive(Default)]
 pub(crate) struct RemoteState {
@@ -75,14 +78,30 @@ pub(crate) struct RemoteState {
     /// an older one is not delivered (design §4, late replies).
     generations: Mutex<HashMap<String, u64>>,
     next_generation: AtomicU64,
-    /// Per mod, the remote origins of the calls running in it now.
-    origins: Mutex<HashMap<String, Vec<(u64, RemoteOrigin)>>>,
+    /// Per mod, the calls running in it now: a paired computer's (Some) or
+    /// this computer's (None: the user, a session's tool).
+    origins: Mutex<HashMap<String, Vec<RunningCall>>>,
     next_origin: AtomicU64,
     /// `uiSha256` per mod, with the UI stamp it was computed for.
     ui_shas: Mutex<HashMap<String, (u64, Option<String>)>>,
 }
 
-/// While alive, a call with a remote origin runs in a mod.
+/// Who the calls running in a mod act for, as far as the host can tell. A
+/// mod's `aura.mods.call` cannot be tied to the call it was made for (QuickJS
+/// has no async context), so a delegated call is attributed only when every
+/// call running in the mod acts for the same party.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum RunningOrigin {
+    /// Nothing from a paired computer runs in it: the call is this computer's.
+    Local,
+    /// Only calls of this paired computer run in it.
+    Remote(RemoteOrigin),
+    /// Calls of several paired computers, or of one and this computer: a
+    /// delegated call cannot be attributed, and is refused.
+    Mixed,
+}
+
+/// While alive, a call runs in a mod (see [`RunningOrigin`]).
 pub(crate) struct OriginGuard<'a> {
     state: &'a RemoteState,
     mod_id: String,
@@ -151,17 +170,31 @@ impl Inner {
         Ok(self.remote_generation(id))
     }
 
-    /// The remote origin of a call running in `id` now (the first one), if any.
-    pub(crate) fn running_origin(&self, id: &str) -> Option<RemoteOrigin> {
-        self.remote
-            .origins
-            .lock()
-            .get(id)
-            .and_then(|l| l.first())
-            .map(|(_, o)| o.clone())
+    /// Who the calls running in `id` now act for.
+    pub(crate) fn running_origin(&self, id: &str) -> RunningOrigin {
+        let origins = self.remote.origins.lock();
+        let Some(list) = origins.get(id) else {
+            return RunningOrigin::Local;
+        };
+        let remote: Vec<&RemoteOrigin> = list.iter().filter_map(|(_, o)| o.as_ref()).collect();
+        let Some(first) = remote.first() else {
+            return RunningOrigin::Local;
+        };
+        let one_device = remote.iter().all(|o| o.device_id == first.device_id);
+        if one_device && remote.len() == list.len() {
+            RunningOrigin::Remote((*first).clone())
+        } else {
+            RunningOrigin::Mixed
+        }
     }
 
-    fn track_origin(&self, id: &str, origin: RemoteOrigin) -> OriginGuard<'_> {
+    /// How many calls run in `id` now.
+    #[cfg(test)]
+    pub(crate) fn running_calls(&self, id: &str) -> usize {
+        self.remote.origins.lock().get(id).map_or(0, Vec::len)
+    }
+
+    pub(super) fn track_origin(&self, id: &str, origin: Option<RemoteOrigin>) -> OriginGuard<'_> {
         let seq = self.remote.next_origin.fetch_add(1, Ordering::SeqCst);
         self.remote
             .origins
@@ -176,8 +209,8 @@ impl Inner {
         }
     }
 
-    /// Call `mod.<id>.<name>`; with `origin`, the call counts as remote inside
-    /// `id` while it runs, so the calls `id` makes to other mods carry it.
+    /// Call `mod.<id>.<name>`, counted as running in `id` for `origin` (a
+    /// paired computer's, or None: this computer's) while it runs.
     pub(crate) async fn call_mod_from(
         &self,
         id: &str,
@@ -186,8 +219,50 @@ impl Inner {
         caller: Value,
         origin: Option<RemoteOrigin>,
     ) -> OpResult {
-        let _guard = origin.map(|o| self.track_origin(id, o));
+        let _guard = self.track_origin(id, origin);
         self.call_mod(id, name, params, caller).await
+    }
+
+    /// `aura.mods.call` from mod `from`: as `from`'s own call when nothing of
+    /// a paired computer runs in it; as that computer's (`via`) when only its
+    /// calls do, through `target`'s own remote gate, with the answer (result
+    /// or error) held back if that gate changed meanwhile; refused when calls
+    /// of several parties run in `from`, as it cannot be told whose it is.
+    pub(crate) async fn delegate(
+        &self,
+        from: &str,
+        target: &str,
+        name: &str,
+        params: Value,
+    ) -> OpResult {
+        match self.running_origin(from) {
+            RunningOrigin::Local => {
+                self.call_mod_from(target, name, params, json!({"kind": "mod", "id": from}), None)
+                    .await
+            }
+            RunningOrigin::Mixed => Err(ModError::new(
+                "ambiguous_origin",
+                format!(
+                    "mod {from} is handling calls from more than one computer (a paired one among them), so Aura cannot tell for whom it calls mod.{target}.{name}; try again when they have finished"
+                ),
+            )),
+            RunningOrigin::Remote(origin) => {
+                let generation = self
+                    .remote_admit(target, name)
+                    .map_err(|r| r.error(target, name))?;
+                let caller = json!({"kind": "mod", "id": from, "via": origin});
+                let answer = self
+                    .call_mod_from(target, name, params, caller, Some(origin))
+                    .await;
+                if self.remote_admit(target, name) != Ok(generation) {
+                    return Err(ModError::new(
+                        "revoked",
+                        format!("mod {target} stopped offering {name} to paired computers while it ran; the answer was dropped"),
+                    ));
+                }
+                answer
+            }
+        }
     }
 
     /// `uiSha256` of `id`'s UI half as on disk, cached per UI stamp.
@@ -388,10 +463,11 @@ impl ModHost {
         json!(out)
     }
 
-    /// `mods.remote_set {id, enabled, spec?}`: the user's switch. Turning it
-    /// on (with the manifest's section, or `spec` within it) needs the window
-    /// (`window`); turning it off works for the user's CLI too. Session tokens
-    /// may do neither.
+    /// `mods.remote_set {id, enabled, spec?, revision?}`: the user's switch.
+    /// Turning it on needs the window (`window`), the `spec` the user was
+    /// shown (within the manifest's section) and the `remoteRevision` it was
+    /// shown for; a changed mod is refused as `stale`. Turning it off works
+    /// for the user's CLI too. Session tokens may do neither.
     pub(crate) fn remote_set(
         &self,
         params: &Value,
@@ -432,17 +508,28 @@ impl ModHost {
             let offered = offered.with_context(|| {
                 format!("mod {id} does not offer itself to paired computers (its mod.json has no remote section)")
             })?;
-            let spec = match params.get("spec").filter(|v| !v.is_null()) {
-                None => offered.clone(),
-                Some(v) => {
-                    let spec: RemoteSpec = serde_json::from_value(v.clone())
-                        .context("spec is not a remote section")?;
-                    if !spec.within(&offered) {
-                        anyhow::bail!("spec allows more than mod {id}'s remote section offers");
-                    }
-                    spec
-                }
-            };
+            // Consent is for what the user was shown: that spec, of that
+            // revision of the mod (folder, version, remote section).
+            let spec: RemoteSpec = serde_json::from_value(
+                params
+                    .get("spec")
+                    .filter(|v| !v.is_null())
+                    .cloned()
+                    .context("spec (the remote section the user was shown) is required")?,
+            )
+            .context("spec is not a remote section")?;
+            let revision = params
+                .get("revision")
+                .and_then(Value::as_str)
+                .context("revision (the mod's remoteRevision the user was shown) is required")?;
+            let current = self.remote_revision(&id);
+            if current.as_deref() != Some(revision) || !spec.within(&offered) {
+                return Err(ModError::new(
+                    "stale",
+                    format!("mod {id} changed since this was shown (its mod.json or folder); review what it offers again"),
+                )
+                .into());
+            }
             saved.remote.insert(id.clone(), RemoteGrant { spec, dir });
         } else {
             saved.remote.remove(&id);
@@ -471,6 +558,23 @@ impl ModHost {
             .unwrap_or(Value::Null))
     }
 
+    /// What the user consents to when allowing remote use: a hash of the mod's
+    /// folder, version and `remote` section (`remoteRevision` in `mods.list`).
+    pub(crate) fn remote_revision(&self, id: &str) -> Option<String> {
+        let mods = self.0.mods.read();
+        let e = mods.get(id)?;
+        let remote = e.manifest.remote.as_ref()?;
+        let text =
+            json!({"dir": e.identity, "version": e.manifest.version, "remote": remote}).to_string();
+        use sha2::{Digest, Sha256};
+        Some(
+            Sha256::digest(text.as_bytes())
+                .iter()
+                .map(|b| format!("{b:02x}"))
+                .collect(),
+        )
+    }
+
     /// The `remote*` fields of a mod in `mods.list`.
     pub(super) fn remote_fields(&self, saved: &SavedState, id: &str) -> Value {
         let (offered, dir) = match self.0.mods.read().get(id) {
@@ -487,6 +591,7 @@ impl ModHost {
             "remoteEnabled": grant.is_some(),
             "remoteGranted": granted,
             "remoteNeedsReview": matches!((&offered, grant), (Some(o), Some(g)) if !o.within(&g.spec)),
+            "remoteRevision": self.remote_revision(id),
             "uiSha256": self.0.ui_sha256_of(id),
         })
     }

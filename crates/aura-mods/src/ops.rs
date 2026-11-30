@@ -413,19 +413,9 @@ impl ModOps {
                 let target = str_arg(&a, "modId")?;
                 self.need(p.mods.contains(&target), &format!("call mod {target}"))?;
                 let name = name_arg(&a, "name")?;
-                // A call a paired computer led to stays remote: the host, not
-                // the mod, says so, and the target's own remote gate applies.
-                let origin = host.running_origin(id);
-                let caller = match &origin {
-                    Some(o) => json!({"kind": "mod", "id": id, "via": o}),
-                    None => json!({"kind": "mod", "id": id}),
-                };
-                if origin.is_some() {
-                    host.remote_admit(&target, &name)
-                        .map_err(|r| r.error(&target, &name))?;
-                }
-                host.call_mod_from(&target, &name, a["params"].clone(), caller, origin)
-                    .await
+                // A call a paired computer led to stays remote (the host, not
+                // the mod, says so) and meets the target's own remote gate.
+                host.delegate(id, &target, &name, a["params"].clone()).await
             }
             "inbox.set" => {
                 let items: Vec<Value> = arg(&a, "items")?;

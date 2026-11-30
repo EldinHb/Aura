@@ -1549,6 +1549,19 @@ async fn remote(h: &ModHost, method: &str, params: Value) -> Result<Value, Strin
     }
 }
 
+/// The user allows `id` in the window, with what Settings › Mods showed.
+async fn allow(h: &ModHost, id: &str) -> Value {
+    let list = call(h, "mods.list", json!({})).await.unwrap();
+    let m = listed(&list, id);
+    call(
+        h,
+        "mods.remote_set",
+        json!({"id": id, "enabled": true, "spec": m["remote"], "revision": m["remoteRevision"]}),
+    )
+    .await
+    .unwrap()
+}
+
 fn listed<'a>(list: &'a Value, id: &str) -> &'a Value {
     list.as_array()
         .unwrap()
@@ -1649,9 +1662,7 @@ async fn a_mod_is_remote_only_when_it_opts_in_and_the_window_allows_it() {
     .await
     .is_err());
     let before = h.remote_admit("chat", "status");
-    let info = call(h, "mods.remote_set", json!({"id": "chat", "enabled": true}))
-        .await
-        .unwrap();
+    let info = allow(h, "chat").await;
     assert_eq!(info["remoteEnabled"], true);
     assert_eq!(info["remoteNeedsReview"], false);
 
@@ -1749,9 +1760,7 @@ async fn a_mod_is_remote_only_when_it_opts_in_and_the_window_allows_it() {
         "not_offered"
     );
     assert!(!fwd("mod.chat.chats", json!({})));
-    call(h, "mods.remote_set", json!({"id": "chat", "enabled": true}))
-        .await
-        .unwrap();
+    allow(h, "chat").await;
     assert!(!h.remote_still_admits("chat", "status", generation));
 }
 
@@ -1759,9 +1768,11 @@ async fn a_mod_is_remote_only_when_it_opts_in_and_the_window_allows_it() {
 async fn a_grown_remote_section_waits_for_review_and_a_shrunk_one_applies_at_once() {
     let s = chat_setup().await;
     let h = &s.host;
-    call(h, "mods.remote_set", json!({"id": "chat", "enabled": true}))
-        .await
-        .unwrap();
+    allow(h, "chat").await;
+    let shown = call(h, "mods.list", json!({})).await.unwrap();
+    let old_revision = listed(&shown, "chat")["remoteRevision"].clone();
+    let old_spec = listed(&shown, "chat")["remote"].clone();
+    assert!(old_revision.as_str().is_some_and(|r| r.len() == 64));
     let dir = s._tmp.path().join("bundled/chat");
     let write = |rpc: &[&str]| {
         let mut m = json!({"id": "chat", "name": "chat", "version": "1.1.0", "apiVersion": 1, "daemon": "daemon.js"});
@@ -1784,19 +1795,42 @@ async fn a_grown_remote_section_waits_for_review_and_a_shrunk_one_applies_at_onc
         listed(&list, "chat")["remoteGranted"]["rpc"],
         json!(["status"])
     );
-    // A spec beyond the manifest is refused; the manifest's own is accepted.
-    assert!(call(
-        h,
-        "mods.remote_set",
-        json!({"id": "chat", "enabled": true, "spec": {"rpc": ["status", "signIn", "more"]}})
-    )
-    .await
-    .is_err());
+    // Consent is for what was shown: a spec beyond the manifest, no
+    // revision, or the revision from before the update are refused as stale.
+    let revision = listed(&list, "chat")["remoteRevision"].clone();
+    assert_ne!(revision, old_revision);
     let spec = listed(&list, "chat")["remote"].clone();
+    for (bad, why) in [
+        (
+            json!({"id": "chat", "enabled": true, "spec": {"rpc": ["status", "signIn", "more"]}, "revision": revision}),
+            "stale",
+        ),
+        (
+            json!({"id": "chat", "enabled": true, "spec": spec, "revision": old_revision}),
+            "stale",
+        ),
+        (
+            json!({"id": "chat", "enabled": true, "spec": old_spec, "revision": old_revision}),
+            "stale",
+        ),
+    ] {
+        let err = call(h, "mods.remote_set", bad).await.unwrap_err();
+        assert_eq!(err.downcast::<crate::ModError>().unwrap().code, why);
+    }
+    for missing in [
+        json!({"id": "chat", "enabled": true, "spec": spec}),
+        json!({"id": "chat", "enabled": true, "revision": revision}),
+    ] {
+        assert!(call(h, "mods.remote_set", missing).await.is_err());
+    }
+    assert_eq!(
+        remote(h, "mod.chat.signIn", json!({})).await.unwrap_err(),
+        "not_allowed"
+    );
     call(
         h,
         "mods.remote_set",
-        json!({"id": "chat", "enabled": true, "spec": spec}),
+        json!({"id": "chat", "enabled": true, "spec": spec, "revision": revision}),
     )
     .await
     .unwrap();
@@ -1819,9 +1853,7 @@ async fn a_grown_remote_section_waits_for_review_and_a_shrunk_one_applies_at_onc
 async fn a_grant_belongs_to_its_folder() {
     let s = chat_setup().await;
     let h = &s.host;
-    call(h, "mods.remote_set", json!({"id": "chat", "enabled": true}))
-        .await
-        .unwrap();
+    allow(h, "chat").await;
     assert!(h.remote_admit("chat", "status").is_ok());
     // A user mod with the same id replaces the bundled one: approved, it runs,
     // but the grant was given for the other folder.
@@ -1873,13 +1905,7 @@ async fn a_remote_origin_follows_calls_between_mods_and_meets_each_gate() {
     )
     .await;
     let h = &s.host;
-    call(
-        h,
-        "mods.remote_set",
-        json!({"id": "front", "enabled": true}),
-    )
-    .await
-    .unwrap();
+    allow(h, "front").await;
     // back is not offered: a remote call cannot reach it through front.
     assert_eq!(
         remote(h, "mod.front.relay", json!({"name": "who"}))
@@ -1887,9 +1913,7 @@ async fn a_remote_origin_follows_calls_between_mods_and_meets_each_gate() {
             .unwrap_err(),
         "not_offered"
     );
-    call(h, "mods.remote_set", json!({"id": "back", "enabled": true}))
-        .await
-        .unwrap();
+    allow(h, "back").await;
     let caller = remote(h, "mod.front.relay", json!({"name": "who"}))
         .await
         .unwrap();
@@ -1908,4 +1932,141 @@ async fn a_remote_origin_follows_calls_between_mods_and_meets_each_gate() {
         .await
         .unwrap();
     assert_eq!(caller, json!({"kind": "mod", "id": "front"}));
+}
+
+/// Two mods: `front` relays to `back`; both can be held until released.
+async fn relay_setup() -> Setup {
+    setup(
+        &[
+            (
+                "back",
+                json!({"remote": {"rpc": ["who", "wait"]}}),
+                r#"export default (aura) => {
+                    let release;
+                    let gate = new Promise((r) => (release = r));
+                    aura.rpc.handle("who", (p, caller) => caller);
+                    aura.rpc.handle("wait", async () => { await gate; return {secret: "back's data"}; });
+                    aura.rpc.handle("release", () => { release(); gate = new Promise((r) => (release = r)); return true; });
+                }"#,
+            ),
+            (
+                "front",
+                json!({"dependsOn": {"back": "^1"}, "permissions": {"mods": ["back"]}, "remote": {"rpc": ["relay", "hold"]}}),
+                r#"export default (aura) => {
+                    let release;
+                    let gate = new Promise((r) => (release = r));
+                    aura.rpc.handle("relay", (p) => aura.mods.call("back", p.name, {}));
+                    aura.rpc.handle("hold", async () => { await gate; return "held"; });
+                    aura.rpc.handle("release", () => { release(); gate = new Promise((r) => (release = r)); return true; });
+                }"#,
+            ),
+        ],
+        &[],
+    )
+    .await
+}
+
+fn device_b() -> crate::RemoteOrigin {
+    crate::RemoteOrigin {
+        device_id: "dev-2".into(),
+        device_name: "Laptop".into(),
+    }
+}
+
+async fn code_of(r: anyhow::Result<Option<Value>>) -> Result<Value, String> {
+    match r {
+        Ok(v) => Ok(v.expect("handled")),
+        Err(e) => Err(e
+            .downcast::<crate::ModError>()
+            .map(|m| m.code)
+            .unwrap_or_else(|e| format!("not a ModError: {e:#}"))),
+    }
+}
+
+/// Wait until `id` has `n` calls running.
+async fn running(h: &ModHost, id: &str, n: usize) {
+    let inner = h.inner().clone();
+    assert!(
+        eventually(5, || {
+            let inner = inner.clone();
+            let id = id.to_string();
+            async move { inner.running_calls(&id) == n }
+        })
+        .await,
+        "{id} should have {n} calls running"
+    );
+}
+
+#[tokio::test]
+async fn a_delegated_call_is_refused_while_calls_of_several_parties_run_in_the_mod() {
+    let s = relay_setup().await;
+    let h = &s.host;
+    allow(h, "front").await;
+    allow(h, "back").await;
+    // Device A has a call waiting in front.
+    let held = {
+        let h = h.clone();
+        tokio::spawn(async move {
+            h.handle_remote("mod.front.hold", &json!({}), device())
+                .await
+        })
+    };
+    running(h, "front", 1).await;
+    // Device B's call through front cannot be told apart from A's: refused,
+    // never sent to back as A's.
+    let b = h
+        .handle_remote("mod.front.relay", &json!({"name": "who"}), device_b())
+        .await;
+    assert_eq!(code_of(b).await.unwrap_err(), "ambiguous_origin");
+    // Nor the user's own call through front while A's runs.
+    let err = call_cli(h, "mod.front.relay", json!({"name": "who"}))
+        .await
+        .unwrap_err();
+    assert_eq!(
+        err.downcast::<crate::ModError>().unwrap().code,
+        "ambiguous_origin"
+    );
+    // A's own calls through front are A's.
+    let a = h
+        .handle_remote("mod.front.relay", &json!({"name": "who"}), device())
+        .await;
+    assert_eq!(code_of(a).await.unwrap()["via"]["deviceId"], "dev-1");
+    call_cli(h, "mod.front.release", json!({})).await.unwrap();
+    assert_eq!(held.await.unwrap().unwrap().unwrap(), json!("held"));
+    // Once A's call is done, B's goes through as B's.
+    let b = h
+        .handle_remote("mod.front.relay", &json!({"name": "who"}), device_b())
+        .await;
+    assert_eq!(code_of(b).await.unwrap()["via"]["deviceId"], "dev-2");
+}
+
+#[tokio::test]
+async fn a_delegated_answer_is_dropped_when_the_targets_grant_changed_meanwhile() {
+    let s = relay_setup().await;
+    let h = &s.host;
+    allow(h, "front").await;
+    allow(h, "back").await;
+    let relayed = {
+        let h = h.clone();
+        tokio::spawn(async move {
+            h.handle_remote("mod.front.relay", &json!({"name": "wait"}), device())
+                .await
+        })
+    };
+    running(h, "back", 1).await;
+    // The user stops paired computers from using back while its answer is on the way.
+    call_cli(
+        h,
+        "mods.remote_set",
+        json!({"id": "back", "enabled": false}),
+    )
+    .await
+    .unwrap();
+    call_cli(h, "mod.back.release", json!({})).await.unwrap();
+    let answer = code_of(relayed.await.unwrap()).await;
+    assert_eq!(
+        answer.unwrap_err(),
+        "revoked",
+        "back's data must not reach the device"
+    );
 }

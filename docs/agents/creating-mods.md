@@ -172,7 +172,10 @@ half from here (after its user approves that code) and calls the names you list.
   `caller.via` (set by Aura). `remoteOrigin(caller)` from `@aura/mod-sdk/daemon`
   gives the device either way: refuse there what must stay on this computer,
   even if it is listed by mistake. A mod you call while handling a remote call
-  must offer that name to paired computers itself.
+  must offer that name to paired computers itself. While calls of more than
+  one party run in your mod (two computers, or a paired one and this one),
+  `aura.mods.call` rejects with `code: "ambiguous_origin"`: Aura cannot tell
+  for whom it is, so try again once they have finished.
 - In the UI half, `ctx.computer.remote` is true when it runs for a paired
   computer (say where to sign in instead of offering a button), and
   `ctx.computer.fallback` when this computer's copy is shown while the window

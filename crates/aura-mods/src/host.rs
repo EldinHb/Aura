@@ -1187,7 +1187,9 @@ impl ModHost {
                 None => json!({"kind": "user"}),
             };
             return Ok(Some(
-                self.0.call_mod(id, name, params.clone(), caller).await?,
+                self.0
+                    .call_mod_from(id, name, params.clone(), caller, None)
+                    .await?,
             ));
         }
         let id = || -> Result<String> {
@@ -1604,7 +1606,7 @@ impl ModHost {
     }
 
     async fn call_tool(&self, full: &str, args: Value, session: &str) -> Result<Value> {
-        let (runtime, name, audience) = {
+        let (runtime, name, audience, mod_id) = {
             let mods = self.0.mods.read();
             let found = mods.values().find_map(|e| {
                 let prefix = Self::tool_prefix(&e.manifest.id);
@@ -1620,7 +1622,11 @@ impl ModHost {
                 e.manifest
                     .permissions
                     .orchestrator_tools
-                    .then(|| e.runtime.clone().map(|r| (r, name.to_string(), audience)))
+                    .then(|| {
+                        e.runtime
+                            .clone()
+                            .map(|r| (r, name.to_string(), audience, e.manifest.id.clone()))
+                    })
                     .flatten()
             });
             found.with_context(|| format!("no tool {full}"))?
@@ -1629,6 +1635,8 @@ impl ModHost {
         if !self.offered(audience.as_deref(), Some(session)) {
             anyhow::bail!("no tool {full}");
         }
+        // This computer's call while it runs (see `RunningOrigin`).
+        let _local = self.0.track_origin(&mod_id, None);
         let r = tokio::time::timeout(
             CALL_TIMEOUT,
             runtime.call(

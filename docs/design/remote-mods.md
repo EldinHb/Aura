@@ -72,15 +72,20 @@ plus, in memory, a **grant generation** per mod: bumped by every
   grant is kept, so re-adding the same list needs no new click).
 - The gate also requires the mod `Running` and, for a non-bundled mod,
   `approved` (unchanged rules).
-- New loopback method `mods.remote_set {id, enabled, spec?}` → the mod's
-  `ModInfo`. Enabling (or accepting a grown list: `spec` = the manifest's)
-  needs the window secret (`needs_window`, as `mods.approve`); disabling is
+- New loopback method `mods.remote_set {id, enabled, spec?, revision?}` → the
+  mod's `ModInfo`. Enabling (also to accept a grown list) needs the window
+  secret (`needs_window`, as `mods.approve`), the `spec` the user was shown
+  (within the manifest's section) and the `remoteRevision` it was shown for;
+  if the mod changed since (another folder, version or `remote` section),
+  it is refused with `code: "stale"` and the window shows it again. Disabling is
   allowed for the user token too (`aura mods remote off <id>`), so the CLI
   can always close it. Session tokens: refused (they reach only `mods.tools.*`).
   Remote devices: refused (all `mods.*` but §4's three).
 - `mods.list` gains per mod: `remote` (manifest spec or null), `remoteEnabled`,
-  `remoteGranted` (effective spec), `remoteNeedsReview`, and `uiSha256`
-  (hex SHA-256 of `ui.js` bytes ‖ `0x00` ‖ `ui.css` bytes) for §6.
+  `remoteGranted` (effective spec), `remoteNeedsReview`, `remoteRevision`
+  (hex SHA-256 of the folder identity, version and `remote` section: what a
+  consent is for), and `uiSha256` (hex SHA-256 of `ui.js` bytes ‖ `0x00` ‖
+  `ui.css` bytes) for §6.
 - Settings › Mods (`apps/desktop/src/mods/ModsSettings.tsx`): the switch with
   the exact lists ("Paired computers may call: … and receive: …"), a hint when
   remote access is off, and the review row above. Every change broadcasts
@@ -194,18 +199,26 @@ remote like the user, which matches remote.md §2 ("a paired device is the
 user for what the allowlist permits"); mods may refuse more for `remote`.
 
 **Remote origin across `aura.mods.call`.** A remote must not reach mod B
-through an offered mod A that calls B. The host keeps, per mod, the remote
-origins of the calls running in it (a call from a device, or a `mods.call`
-that itself carries `via`). While mod A has any such call running, every
-`aura.mods.call` A makes is sent as `{kind: "mod", id: "A", via: origin}`
-(the first running origin), set by the host, not by A's code. A call with
-`via` passes **B's** gate (B offered, `name` in B's effective `rpc`, else
-`not_offered`/`not_allowed`), and B's remote-only rules see `via`; it counts
-as a remote origin inside B in turn. QuickJS has no async context, so this
-over-approximates: A's background work during a remote call is treated as
-remote too (a refusal, never a widening). Work A defers past the call's end
-(a timer) is not tracked; that needs A itself to carry it, and A is code the
-host's user approved.
+through an offered mod A that calls B, and B must not mistake one party for
+another. QuickJS has no async context, so an `aura.mods.call` cannot be tied
+to the call it was made for. The host therefore keeps, per mod, every call
+running in it with the party it acts for (a device's, also a `mods.call`
+carrying `via`; or this computer's: the user's RPC, a session's tool) and
+decides each `aura.mods.call` A makes by all of them (`RunningOrigin`):
+
+- nothing of a paired device runs in A: A's own call, `{kind: "mod", id}`;
+- only calls of one device D run in A: `{kind: "mod", id, via: D}`, set by
+  the host, not by A's code. It passes **B's** gate (B offered, `name` in B's
+  effective `rpc`, else `not_offered`/`not_allowed`), counts as D's inside B
+  in turn, and B's answer (result or error) is replaced by `revoked` when
+  B's grant generation changed while it ran;
+- calls of several parties (two devices, or a device and this computer):
+  refused with `code: "ambiguous_origin"`, fail closed, rather than guessed.
+
+A's background work while one device's call runs is treated as that
+device's (a refusal or a narrower gate, never a widening). Work A defers
+past the call's end (a timer) is not tracked; that needs A itself to carry
+it, and A is code the host's user approved.
 
 ## 6. Where the UI half comes from
 
