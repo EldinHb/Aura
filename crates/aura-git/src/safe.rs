@@ -1087,6 +1087,11 @@ fn run_git(
     deadline: Instant,
     cap: usize,
 ) -> Result<Vec<u8>> {
+    // A deadline already past stops git before it starts: a git that finishes
+    // before the first check would otherwise slip through.
+    if Instant::now() >= deadline {
+        bail!("git {} took too long and was stopped", args[0]);
+    }
     let mut cmd = Command::new("git");
     cmd.arg("--no-pager")
         .arg("--literal-pathspecs")
