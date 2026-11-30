@@ -40,7 +40,7 @@ export const prKey = (url: string) => url.toLowerCase();
 
 /** What the github mod knows of one session's PRs. */
 export interface SessionPrs {
-  /** `sessions.prs`: the PRs the user chose, else the ones detected in the conversation. */
+  /** The PRs the user linked and the ones the session's agent opened or added, minus the unlinked. */
   linked: string[];
   /** `pulls`: PRs opened from the session's branch. */
   pulls: string[];

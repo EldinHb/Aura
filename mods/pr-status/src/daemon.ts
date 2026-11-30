@@ -1,5 +1,6 @@
-// The pr-status mod's daemon half: finds the PRs of a session tree by itself (PR URLs in the
-// conversations, the user's links, the PR of each session's branch) and keeps the ones on screen
+// The pr-status mod's daemon half: finds the PRs of a session tree by itself (the PRs its agents
+// opened with `gh pr create` or added with the `add_pull_request` tool, the user's links, the PR
+// of each session's branch) and keeps the ones on screen
 // up to date, through the GitHub CLI (`gh`, run with aura.process). Its one write is "Squash and
 // merge" (`merge`), asked for by the user.
 //
@@ -18,16 +19,19 @@
 //   page.files {repo, number}              → PageFile[]: changed files with their patches
 //   page.notified {repo, number}           → the PR's latest notification time, or null
 //   links.add    {sessionId, url}          → the PR's URL: linked to the session
-//   links.remove {sessionId, url}          → true: unlinked, and hidden however it is found
+//   links.remove {sessionId, url}          → true: unlinked, and hidden however it is found, until
+//                                            the agent adds it again with the tool
 //   pulls.sessions {url}                   → ids of the sessions working on the PR
 // Notification `changed {sessionIds}`: ask `view` again for those sessions.
-import { defineDaemon, type DaemonApi } from "@aura/mod-sdk/daemon";
+//
+// Orchestrator tool (`pr_status_add_pull_request` for the agent): see ADD_PULL_REQUEST.
+import { defineDaemon, type DaemonApi, type ToolDef } from "@aura/mod-sdk/daemon";
 import { errorData, messageOf, type Github } from "@aura/github-client";
 import { GhCli } from "./daemon/ghcli";
 import { Merger, mergeError, mergeRequest, readMergeDefaults } from "./daemon/merge";
 import { readFiles, readPage } from "./daemon/page";
 import { PrPoller } from "./daemon/poller";
-import { itemText, Sources } from "./daemon/sources";
+import { prsCreatedBy, Sources } from "./daemon/sources";
 
 function number(params: any): number {
   const n = params?.number;
@@ -41,12 +45,28 @@ function text(params: any, key: string): string {
   return v;
 }
 
+/** The tool agents call to put a PR they own on their session's list. */
+export const ADD_PULL_REQUEST: ToolDef = {
+  name: "add_pull_request",
+  description:
+    "Add a GitHub pull request to your session's PR list in Aura's PR status panel, where the user follows its state, checks, reviews and merge readiness next to your session (and your orchestrator's). Call it right after you open a pull request, and when you start working on an existing pull request that you own (you push to its branch or address its review). Do not call it for pull requests you only read, review or mention. A pull request you opened with `gh pr create` in this session is added by itself; calling this for it too is harmless. A pull request the user removed from the panel is shown again.",
+  inputSchema: {
+    type: "object",
+    properties: {
+      url: { type: "string", description: "The pull request's URL, like https://github.com/owner/repo/pull/123." },
+    },
+    required: ["url"],
+    additionalProperties: false,
+  },
+  annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+};
+
 export function activate(aura: DaemonApi, opts: { gh?: Github; now?: () => number; loop?: boolean } = {}) {
   const gh = opts.gh ?? new GhCli(aura, { now: opts.now });
   const sources = new Sources(aura);
   const poller = new PrPoller({ aura, gh, sources, now: opts.now });
-  const changed = (detected: boolean) => {
-    if (detected) poller.invalidate();
+  const changed = (found: boolean) => {
+    if (found) poller.invalidate();
   };
   const merger = new Merger(gh);
 
@@ -93,8 +113,17 @@ export function activate(aura: DaemonApi, opts: { gh?: Github; now?: () => numbe
       return true;
     }),
     aura.rpc.handle("pulls.sessions", (p) => poller.sessionsOf(text(p, "url"))),
-    // PR URLs said in a conversation (an agent's message, a command's output) are the session's.
-    aura.events.on("item_completed", (e) => void sources.detect(e.session_id, itemText(e.item)).then(changed, () => {})),
+    // An agent's own PR, at its request: the calling session's.
+    aura.orchestrator.tool(ADD_PULL_REQUEST, async (args, ctx) => {
+      const { url, result } = await sources.add(ctx.sessionId, args?.url);
+      poller.invalidate();
+      if (result === "already") return `${url} is already on this session's pull request list.`;
+      if (result === "shown") return `${url} is on this session's pull request list again (the user had removed it).`;
+      return `Added ${url} to this session's pull request list.`;
+    }),
+    // A PR the session opened itself: the URL its `gh pr create` printed. URLs that are only
+    // mentioned (in a message, in `gh pr view`'s output) are not the session's.
+    aura.events.on("item_completed", (e) => void sources.opened(e.session_id, prsCreatedBy(e.item)).then(changed, () => {})),
     // A new worker, or a finished turn (it may have pushed or opened a PR), can change a tree's PRs.
     aura.events.on("session_created", () => poller.invalidate()),
     aura.events.on("turn_completed", () => poller.invalidate()),

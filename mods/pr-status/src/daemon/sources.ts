@@ -1,52 +1,60 @@
-// Which PRs each session works on, as far as this mod knows by itself: the PR URLs seen in the
-// session's conversation, the ones the user linked, and the ones the user unlinked (hidden). Kept
-// per session in the mod's own storage, so they survive a daemon restart.
+// Which PRs each session works on, as far as this mod knows by itself: the ones its agent opened
+// (the URL a `gh pr create` it ran printed) or added (the `add_pull_request` tool), the ones the
+// user linked, and the ones the user unlinked (hidden). Kept per session in the mod's own
+// storage, so they survive a daemon restart. PR URLs that are only mentioned in a conversation
+// (read, reviewed, pasted) are not the session's.
 import type { DaemonApi } from "@aura/mod-sdk";
 import { parsePr, prKey } from "./collect";
 
-/** Detected PRs kept per session (the latest). */
-export const MAX_DETECTED = 50;
+/** PRs the agent opened or added, kept per session (the latest). */
+export const MAX_OPENED = 50;
 /** Linked, and unlinked (hidden), PRs per session, at most. */
 export const MAX_LIST = 100;
 /** A PR URL longer than this is not taken, typed or seen. */
 export const MAX_URL = 300;
 /** A session's stored document, at most (JSON characters). */
 export const MAX_DOC = 16_000;
-/** Characters of one transcript item that are scanned for PR URLs. */
+/** Characters of a command's output that are read for the URL `gh pr create` printed. */
 const SCAN_LIMIT = 200_000;
 
 export interface SessionDoc {
-  /** Seen in the conversation, oldest first. */
-  detected: string[];
+  /** Opened by the session's agent (`gh pr create`) or added with the tool, oldest first. */
+  opened: string[];
   /** Linked by the user. */
   linked: string[];
-  /** Unlinked by the user: not shown, whatever finds them. */
+  /** Unlinked by the user: not shown, unless the agent adds it again. */
   hidden: string[];
 }
 
-const PR_URL = /https:\/\/github\.com\/[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+\/pull\/\d+/gi;
+/**
+ * `gh pr create` as a command of its own: at the start, after a separator (`;`, `&&`, `|`, a
+ * subshell) or inside a quoted `bash -c "…"`, and followed by its arguments or the end.
+ */
+const GH_PR_CREATE = /(?:^|[\s;&|("'`])gh\s+pr\s+create(?=$|[\s;&|)"'`])/;
 
-/** The canonical PR URLs in `text`, in order, once each. */
-export function prUrlsIn(text: string): string[] {
+/**
+ * The PRs a finished transcript item opened: only a command (`command_exec`, as every provider
+ * maps a shell call) that ran `gh pr create`, and only the lines of its output that are a PR URL
+ * and nothing else, which is how gh prints the PR it created. Anything else (an agent's or the
+ * user's message, `gh pr view`, a URL inside other output) opens nothing.
+ */
+export function prsCreatedBy(item: { kind?: string; data?: unknown } | null | undefined): string[] {
+  if (item?.kind !== "command_exec" || !item.data || typeof item.data !== "object") return [];
+  const data = item.data as { command?: unknown; output?: unknown };
+  if (typeof data.command !== "string" || !GH_PR_CREATE.test(data.command)) return [];
+  if (typeof data.output !== "string") return [];
   const out: string[] = [];
-  for (const m of text.slice(0, SCAN_LIMIT).matchAll(PR_URL)) {
-    if (m[0].length > MAX_URL) continue;
-    const pr = parsePr(m[0]);
+  for (const line of data.output.slice(0, SCAN_LIMIT).split("\n")) {
+    const text = line.trim();
+    if (!text.startsWith("https://") || text.length > MAX_URL || /\s/.test(text)) continue;
+    const pr = parsePr(text);
     if (pr && !out.some((u) => prKey(u) === prKey(pr.url))) out.push(pr.url);
   }
   return out;
 }
 
-/** The text of a transcript item worth scanning: its text, and its data (a command's output, a tool's result). */
-export function itemText(item: { text?: string | null; data?: unknown }): string {
-  let data = "";
-  try {
-    data = item.data === undefined || item.data === null ? "" : JSON.stringify(item.data);
-  } catch {
-    // not serialisable: the text alone
-  }
-  return `${item.text ?? ""}\n${data}`;
-}
+/** A stored list of URLs, or none when it is not one. */
+const urls = (v: unknown): string[] => (Array.isArray(v) ? v.filter((u): u is string => typeof u === "string") : []);
 
 const has = (list: string[], url: string) => list.some((u) => prKey(u) === prKey(url));
 const without = (list: string[], url: string) => list.filter((u) => prKey(u) !== prKey(url));
@@ -75,12 +83,24 @@ export class Sources {
     this.ready = this.load().catch((e) => console.warn(`PR status: could not read the sessions' PRs: ${e instanceof Error ? e.message : String(e)}`));
   }
 
-  /** Read what was kept; forget sessions that no longer exist. */
+  /**
+   * Read what was kept; forget sessions that no longer exist. Documents from before 1.1 hold
+   * `detected`: every PR URL the conversation mentioned, which made PRs that were only read,
+   * reviewed or pasted the session's. They are dropped, and the document is stored without them;
+   * the user's links and unlinks stay.
+   */
   private async load(): Promise<void> {
     const existing = new Set((await this.aura.sessions.list()).map((s) => s.id));
-    for (const [id, doc] of await this.store.all()) {
-      if (existing.has(id)) this.docs.set(id, { detected: doc.detected ?? [], linked: doc.linked ?? [], hidden: doc.hidden ?? [] });
-      else await this.store.delete(id);
+    for (const [id, kept] of await this.store.all()) {
+      if (!existing.has(id)) {
+        await this.store.delete(id);
+        continue;
+      }
+      const doc: SessionDoc = { opened: urls(kept.opened), linked: urls(kept.linked), hidden: urls(kept.hidden) };
+      const empty = !doc.opened.length && !doc.linked.length && !doc.hidden.length;
+      if (empty) await this.store.delete(id);
+      else this.docs.set(id, doc);
+      if (!empty && "detected" in kept) await this.store.put(id, doc);
     }
   }
 
@@ -98,7 +118,7 @@ export class Sources {
   }
 
   private doc(id: string): SessionDoc {
-    return this.docs.get(id) ?? { detected: [], linked: [], hidden: [] };
+    return this.docs.get(id) ?? { opened: [], linked: [], hidden: [] };
   }
 
   /** Store the session's document; null when it would be larger than MAX_DOC. */
@@ -109,28 +129,53 @@ export class Sources {
     return doc;
   }
 
-  /** The PRs linked to the session: the user's and the detected ones, without the hidden. */
+  /** The PRs linked to the session: the user's and the ones its agent opened or added, without the hidden. */
   linkedOf(id: string): string[] {
     const doc = this.doc(id);
-    return [...doc.linked, ...doc.detected].filter((u, i, all) => !has(doc.hidden, u) && all.findIndex((x) => prKey(x) === prKey(u)) === i);
+    return [...doc.linked, ...doc.opened].filter((u, i, all) => !has(doc.hidden, u) && all.findIndex((x) => prKey(x) === prKey(u)) === i);
   }
 
   isHidden(id: string, url: string): boolean {
     return has(this.doc(id).hidden, url);
   }
 
-  /** Remember the PR URLs in `text` for the session; true when one is new. */
-  detect(id: string, text: string): Promise<boolean> {
-    const found = prUrlsIn(text);
-    if (found.length === 0) return Promise.resolve(false);
+  /** Store `opened` as the session's, the oldest giving way until the document fits; false when nothing fits. */
+  private async saveOpened(id: string, doc: SessionDoc, opened: string[]): Promise<boolean> {
+    let kept = opened.slice(-MAX_OPENED);
+    while (kept.length && !(await this.save(id, { ...doc, opened: kept }))) kept = kept.slice(1);
+    return kept.length > 0;
+  }
+
+  /**
+   * Remember the PRs a `gh pr create` of the session printed; true when one is new. One the
+   * user unlinked stays hidden: this is seen, not asked for.
+   */
+  opened(id: string, urls: string[]): Promise<boolean> {
+    if (urls.length === 0) return Promise.resolve(false);
     return this.change(id, async () => {
       const doc = this.doc(id);
-      const fresh = found.filter((u) => !has(doc.detected, u));
+      const fresh = urls.filter((u) => !has(doc.opened, u));
       if (fresh.length === 0) return false;
-      // The newest are kept: the oldest go until the document fits.
-      let detected = [...doc.detected, ...fresh].slice(-MAX_DETECTED);
-      while (detected.length && !(await this.save(id, { ...doc, detected }))) detected = detected.slice(1);
-      return true;
+      return this.saveOpened(id, doc, [...doc.opened, ...fresh]);
+    });
+  }
+
+  /**
+   * Add `url` to the session's PRs at its agent's request (the `add_pull_request` tool). Unlike
+   * a `gh pr create` seen in the transcript, this is an explicit claim, so a PR the user
+   * unlinked is shown again, as a user's link would be. Validated as a URL the user links.
+   */
+  async add(id: string, url: unknown): Promise<{ url: string; result: "added" | "shown" | "already" }> {
+    if (typeof url !== "string" || !url.trim()) throw refuse("url is required: the pull request's GitHub URL, like https://github.com/owner/repo/pull/123");
+    const pr = userPr(url);
+    return this.change(id, async () => {
+      const doc = this.doc(id);
+      const hidden = has(doc.hidden, pr);
+      if (!hidden && (has(doc.opened, pr) || has(doc.linked, pr))) return { url: pr, result: "already" as const };
+      // Newest last, so the cap drops older ones first; it is the last to go when nothing else fits.
+      const saved = await this.saveOpened(id, { ...doc, hidden: without(doc.hidden, pr) }, [...without(doc.opened, pr), pr]);
+      if (!saved) throw refuse("This session keeps too many pull requests to add another");
+      return { url: pr, result: hidden ? ("shown" as const) : ("added" as const) };
     });
   }
 
@@ -158,7 +203,7 @@ export class Sources {
     });
   }
 
-  /** Sessions that link or mention `url` (not hiding it). */
+  /** Sessions that link, opened or added `url` (not hiding it). */
   sessionsOf(url: string): string[] {
     return [...this.docs.keys()].filter((id) => this.linkedOf(id).some((u) => prKey(u) === prKey(url)));
   }

@@ -4,7 +4,7 @@ A card per pull request in the Inspector (the selected session's and all its wor
 with state, reviewers, checks and merge readiness; its title opens a GitHub-style PR page
 in a main-area tab (`pr` view: conversation, commits, checks, files; `page.*` RPCs).
 Self-contained: GitHub through the GitHub CLI (`gh api -i`, `gh pr list`) and git, run with
-`aura.process` (permissions `process: [gh, git]`, `sessions: read`). Its one write: "Squash
+`aura.process` (permissions `process: [gh, git]`, `sessions: read`, `orchestratorTools`). Its one write: "Squash
 and merge" on approved PRs (`PUT …/merge` with the shown head `sha`, after checking gh's login).
 
 ## Layout (Inspector section `status`, order -10: above "Issues & PRs")
@@ -25,9 +25,19 @@ Hidden without PRs. Open PRs first: not ready, ready, drafts. Chips: Material 3 
 status words --md-success/-tertiary/-error; classes `prs-`. Blocked: a reason, cards dated.
 ## Data
 - PRs: the session plus every session whose `orchestrator_id` chain leads to it. Per
-  session: PR URLs in its transcript (`item_completed`), the user's links (minus unlinked),
+  session: the PRs its agent opened or added (`opened`), the user's links (minus unlinked),
   and its branch's PR (`git status`, `git remote -v`, `gh pr list --head`). Kept in the mod's
   storage (sessions, branches, last statuses ≤300): instant cards after a restart.
+- Opened: the PR URL a `gh pr create` of the session printed (a `command_exec` item whose
+  `data.command` runs `gh pr create`; only output lines that are a PR URL alone), and PRs the
+  agent adds with the tool below. PR URLs only mentioned in the conversation (messages,
+  `gh pr view`, pasted links) are not the session's. An unlinked PR stays hidden when
+  `gh pr create` prints it again, and shows again when the agent adds it with the tool.
+  Before 1.1 every PR URL in the transcript was kept (`detected`): dropped on load.
+- Tool `pr_status_add_pull_request {url}` (an orchestrator tool: Aura offers mod tools to
+  orchestrator sessions only): adds the PR to the calling session's list. Same URL rules as
+  "Link PR…"; agents are told to call it right after opening a PR, or when they start on an
+  existing PR they own.
 - Status: one batched GraphQL query (`batchNodes`, 20 PRs each), then the pages left of the
   checks and reviews (up to 10 each; beyond that GitHub's rollup state is used and the
   reviewer list is marked incomplete). Branch PRs come from a paced queue, 2 a round.

@@ -392,11 +392,12 @@ describe("PrPoller", () => {
     it("keeps every watched PR past MAX_CACHED and reads none of them again early (item 1)", async () => {
       const many = Array.from({ length: MAX_CACHED + 20 }, (_, i) => i + 1);
       many.forEach((n) => (t.fake.state.nodes[n] = prNode({ number: n })));
-      // More than a session may link (100): split over the lead, its worker and its conversation.
+      // More than a session may link (100): split over the lead, its worker and what the lead opened.
       const url = (n: number) => `https://github.com/acme/api/pull/${n}`;
       await t.setLinked("lead", many.slice(0, 100).map(url));
       await t.setLinked("worker", many.slice(100, 200).map(url));
-      t.host.fire({ type: "item_completed", session_id: "lead", item: { kind: "agent_message", text: many.slice(200).map(url).join(" "), data: {} } } as any);
+      const output = many.slice(200).map(url).join("\n");
+      t.host.fire({ type: "item_completed", session_id: "lead", item: { kind: "command_exec", data: { command: "gh pr create --fill", output } } } as any);
       await new Promise((r) => setTimeout(r, 0));
       t.poller.invalidate();
       await t.watch();

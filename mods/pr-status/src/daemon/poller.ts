@@ -103,7 +103,7 @@ interface StoredPull {
 export interface PollerDeps {
   aura: DaemonApi;
   gh: Github;
-  /** The sessions' detected, linked and hidden PRs. */
+  /** The sessions' opened, linked and hidden PRs. */
   sources: Sources;
   now?: () => number;
 }
@@ -140,8 +140,6 @@ export class PrPoller {
   /** Folders of the sessions in watched trees, so a removed session's caches can go. */
   private folders = new Map<string, string>();
   private forced = new Set<string>();
-  /** Sessions whose last reply was scanned for PR URLs since the daemon started. */
-  private scanned = new Set<string>();
   /** Stored statuses, by when they were last seen (for MAX_STORED). */
   private storedSeen = new Map<string, number>();
   private blocked: string | null = null;
@@ -460,13 +458,6 @@ export class PrPoller {
   private async collect(sessionId: string): Promise<Tree> {
     const tree = sessionTree(await this.aura.sessions.list(), sessionId);
     if (tree.length === 0) return { refs: [], folders: [] };
-    // A session first seen since the daemon started: its last reply may name a PR from before.
-    for (const { session } of tree) {
-      if (this.scanned.has(session.id)) continue;
-      this.scanned.add(session.id);
-      const reply = await this.aura.sessions.lastReply(session.id).catch(() => null);
-      if (reply) await this.sources.detect(session.id, reply);
-    }
     const branch = new Map<string, string | null>();
     for (const { session } of tree) {
       const url = await this.knownBranchPull(session);
