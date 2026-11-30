@@ -1591,7 +1591,11 @@ async fn chat_setup() -> Setup {
     write_mod(&root, "chat", chat_manifest(&["status"]), CHAT);
     s.host.reconcile().await;
     assert_eq!(
-        state_of(&call(&s.host, "mods.list", json!({})).await.unwrap(), "chat").as_deref(),
+        state_of(
+            &call(&s.host, "mods.list", json!({})).await.unwrap(),
+            "chat"
+        )
+        .as_deref(),
         Some("running")
     );
     s
