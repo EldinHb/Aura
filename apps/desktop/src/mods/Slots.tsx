@@ -168,9 +168,10 @@ export function SidebarModTabButton({ t, on, onSelect, buttonRef }: { t: Sidebar
 /** The panel a mod's tab fills: the rest of the sidebar's height, scrolling when the mod's component is taller. */
 export function SidebarModTabPanel({ t, focused }: { t: SidebarTabEntry; focused: boolean }) {
   return (
-    <div className="sidebar-mod-tab" id={MOD_TAB_PANEL} role="tabpanel" aria-labelledby={`sidebar-tab-mod-${t.modId}-${t.id}`}>
+    <div className="sidebar-mod-tab" id={MOD_TAB_PANEL} role="tabpanel" tabIndex={-1} aria-labelledby={`sidebar-tab-mod-${t.modId}-${t.id}`}>
       <WaitingRemoteMods />
-      <ModPiece entry={t}>
+      {/* Keyed by the tab: another tab gets its own error boundary, not the last one's error. */}
+      <ModPiece key={t.key} entry={t}>
         <t.component focused={focused} />
       </ModPiece>
     </div>

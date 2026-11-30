@@ -23,7 +23,7 @@ export function showSidebarModTab(key: string) {
   requestAnimationFrame(() => void focusSidebarModTab());
 }
 
-/** Focus the mod tab's `[data-autofocus]` element, else its first focusable one, else the panel. False when no mod tab shows. */
+/** Focus the mod tab's `[data-autofocus]` element, else its first focusable one, else the panel itself (`tabIndex=-1`). False when no mod tab shows. */
 export function focusSidebarModTab(): boolean {
   const panel = document.getElementById(MOD_TAB_PANEL);
   if (!panel) return false;

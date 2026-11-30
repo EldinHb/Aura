@@ -663,3 +663,25 @@ it("shows a paired computer's mod tab while it is shown, and this computer's, la
     useStore.setState({ computer: "local" });
   }
 });
+
+it("a mod's tab that fails shows its error; another tab chosen after it shows that tab, and a tab with nothing focusable takes the keyboard on its panel", async () => {
+  vi.spyOn(console, "error").mockImplementation(() => {});
+  const off = [
+    slots.sidebarTab.register("broken", "list", { id: "list", title: "Broken", component: () => { throw new Error("boom"); } }),
+    slots.sidebarTab.register("notes", "list", { id: "list", title: "Notes", component: () => <p>notes here</p> }),
+  ];
+  try {
+    render(<Sidebar />);
+    fireEvent.click(tab(/^Broken/));
+    expect(screen.getByRole("tabpanel").querySelector(".mod-error")?.textContent).toContain("boom");
+    fireEvent.click(tab(/^Notes/));
+    expect(screen.getByRole("tabpanel").querySelector(".mod-error")).toBeNull();
+    expect(screen.getByRole("tabpanel").textContent).toContain("notes here");
+    press("sidebar.tab.mod.notes:list");
+    await vi.waitFor(() => expect(document.activeElement).toBe(screen.getByRole("tabpanel")));
+  } finally {
+    cleanup();
+    off.forEach((f) => f());
+    vi.mocked(console.error).mockRestore();
+  }
+});
