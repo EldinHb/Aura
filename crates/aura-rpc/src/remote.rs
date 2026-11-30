@@ -95,6 +95,9 @@ pub const MAX_MESSAGE: usize = 16 * 1024 * 1024;
 pub const MAX_PRE_AUTH_MESSAGE: usize = 64 * 1024;
 const MAX_DEVICE_NAME: usize = 64;
 const MAX_SERVER_NAME: usize = 64;
+/// How long a port that is in use may take to come free before the listener
+/// gives up on it (see [`bind_listener`]).
+const BIND_GRACE: Duration = Duration::from_secs(1);
 
 // ---------------------------------------------------------------------------
 // Wire types (exported to TypeScript for the desktop app)
@@ -248,6 +251,18 @@ struct Tls {
 struct Running {
     addr: SocketAddr,
     stop: oneshot::Sender<()>,
+    /// The accept loop; it owns the listening socket, so the port is free
+    /// again once this has finished.
+    task: tokio::task::JoinHandle<()>,
+}
+
+impl Running {
+    /// Stop accepting and wait until the listening socket is closed, so the
+    /// address can be bound again straight away.
+    async fn stop(self) {
+        let _ = self.stop.send(());
+        let _ = self.task.await;
+    }
 }
 
 struct PendingCode {
@@ -418,7 +433,7 @@ impl RemoteService {
             let i = self.inner.lock();
             (i.config.enabled, i.config.socket_addr())
         };
-        {
+        let old = {
             let mut i = self.inner.lock();
             let same = match (&i.running, &addr) {
                 (Some(r), Ok(a)) => enabled && r.addr == *a,
@@ -427,15 +442,19 @@ impl RemoteService {
             if same {
                 return;
             }
-            if let Some(r) = i.running.take() {
-                let _ = r.stop.send(());
-                let _ = self.kill.send(Kill::All);
-                tracing::info!(addr = %r.addr, "remote access stopped");
-            }
             i.error = None;
-            if !enabled {
-                return;
-            }
+            i.running.take()
+        };
+        if let Some(r) = old {
+            let _ = self.kill.send(Kill::All);
+            let was = r.addr;
+            // Before binding again: the new address may overlap the old one
+            // (same port, other interface).
+            r.stop().await;
+            tracing::info!(addr = %was, "remote access stopped");
+        }
+        if !enabled {
+            return;
         }
         let addr = match addr {
             Ok(a) => a,
@@ -452,7 +471,7 @@ impl RemoteService {
                 return;
             }
         };
-        let listener = match tokio::net::TcpListener::bind(addr).await {
+        let listener = match bind_listener(addr).await {
             Ok(l) => l,
             Err(e) => {
                 let msg = format!("could not listen on {addr}: {e}");
@@ -462,7 +481,7 @@ impl RemoteService {
             }
         };
         let (stop, stopped) = oneshot::channel();
-        tokio::spawn(serve(
+        let task = tokio::spawn(serve(
             listener,
             tokio_rustls::TlsAcceptor::from(tls),
             crate::server::remote_router(state.clone()),
@@ -472,7 +491,19 @@ impl RemoteService {
             self.limits.clone(),
         ));
         tracing::info!(%addr, "remote access listening");
-        self.inner.lock().running = Some(Running { addr, stop });
+        self.inner.lock().running = Some(Running { addr, stop, task });
+    }
+
+    /// Stop the listener for good and wait until its socket is closed. For
+    /// the daemon's shutdown: a daemon started next on the same data
+    /// directory can listen on the same port.
+    pub async fn shutdown(&self) {
+        let _one_at_a_time = self.applying.lock().await;
+        let old = self.inner.lock().running.take();
+        if let Some(r) = old {
+            let _ = self.kill.send(Kill::All);
+            r.stop().await;
+        }
     }
 
     pub fn status(&self) -> RemoteStatus {
@@ -815,6 +846,26 @@ impl Inner {
 
 // ---------------------------------------------------------------------------
 // Listener
+
+/// Bind `addr`, waiting up to [`BIND_GRACE`] for a port in use to come free.
+/// Closing a listener does not always free its port at once: the daemon this
+/// one replaces may still be exiting, and a child process forked as the old
+/// listener closed (an agent, a terminal, git) holds a copy of it until it
+/// starts its program. A port someone else listens on stays an error.
+async fn bind_listener(addr: SocketAddr) -> std::io::Result<tokio::net::TcpListener> {
+    let give_up = tokio::time::Instant::now() + BIND_GRACE;
+    loop {
+        match tokio::net::TcpListener::bind(addr).await {
+            Err(e)
+                if e.kind() == std::io::ErrorKind::AddrInUse
+                    && tokio::time::Instant::now() < give_up =>
+            {
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+            r => return r,
+        }
+    }
+}
 
 async fn serve(
     listener: tokio::net::TcpListener,

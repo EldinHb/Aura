@@ -161,8 +161,11 @@ impl RpcServer {
         })
     }
 
+    /// Wait until the daemon has shut down (after `shutdown` was sent),
+    /// remote access included: once this returns, its listener is closed.
     pub async fn wait(self) {
         let _ = self.handle.await;
+        self.remote.shutdown().await;
     }
 }
 
