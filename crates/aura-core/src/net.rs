@@ -105,11 +105,14 @@ mod tests {
     use super::*;
     use std::time::Duration;
 
-    /// Run `make_and_close` 300 times while children keep starting; it
+    /// Run `make_and_close` `times` times while children keep starting; it
     /// returns whether its socket outlived it.
-    async fn with_children_starting(mut make_and_close: impl AsyncFnMut() -> bool) -> bool {
+    async fn with_children_starting(
+        times: usize,
+        mut make_and_close: impl AsyncFnMut() -> bool,
+    ) -> bool {
         let _children = crate::test_support::children_starting();
-        for _ in 0..300 {
+        for _ in 0..times {
             if make_and_close().await {
                 return true;
             }
@@ -117,15 +120,28 @@ mod tests {
         false
     }
 
-    /// Closed means its port is free at once: no child kept the listener.
+    /// Closed means its port is free again within a moment: no child kept
+    /// the listener (a child that did would hold it as long as it runs, 5 s
+    /// here). Not at once: a child that any thread starts as the listener
+    /// closes (other tests start some outside the lock) holds a copy of
+    /// every descriptor, close-on-exec or not, for some microseconds until
+    /// it starts its program; on Linux too. Listening again waits that out
+    /// in the product as well (aura-rpc's bind grace).
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn no_child_process_keeps_a_listener() {
         let any: SocketAddr = "127.0.0.1:0".parse().unwrap();
-        let kept = with_children_starting(async || {
+        let kept = with_children_starting(20_000, async || {
             let l = Listener::bind(any).unwrap();
             let addr = l.local_addr().unwrap();
             drop(l);
-            std::net::TcpListener::bind(addr).is_err()
+            let give_up = std::time::Instant::now() + Duration::from_secs(1);
+            while std::net::TcpListener::bind(addr).is_err() {
+                if std::time::Instant::now() > give_up {
+                    return true;
+                }
+                tokio::time::sleep(Duration::from_millis(1)).await;
+            }
+            false
         })
         .await;
         assert!(!kept, "a child process kept the listening socket");
@@ -142,7 +158,7 @@ mod tests {
         // Plain sockets for the other ends, so only ours are on trial.
         let plain = std::net::TcpListener::bind(any).unwrap();
         let plain_addr = plain.local_addr().unwrap();
-        let kept = with_children_starting(async || {
+        let kept = with_children_starting(300, async || {
             let mut ends = vec![];
             for _ in 0..20 {
                 let peer = std::net::TcpStream::connect(addr).unwrap();
