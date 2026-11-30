@@ -16,8 +16,12 @@ import { computerName, localName } from "../state/computers";
 import { remotesApi } from "../lib/remoteComputers";
 import { describePermissions } from "./permissions";
 
-/** `remote-mod`: let `computer`'s mod `id` run its window code here (docs/design/remote-mods.md §6). */
-export type ApprovalPrompt = { kind: "mod" | "theme"; id: string } | { kind: "remote-mod"; id: string; computer: string };
+/**
+ * `remote-mod`: let `computer`'s mod `id` run its window code here (docs/design/remote-mods.md §6).
+ * It holds what the prompt shows, as it was when it opened: approving trusts exactly that hash.
+ */
+export type RemoteModOffer = { computer: string; id: string; sha256: string; name: string; version: string; source: string };
+export type ApprovalPrompt = { kind: "mod" | "theme"; id: string } | ({ kind: "remote-mod" } & RemoteModOffer);
 
 export const useApproval = create<{ prompt: ApprovalPrompt | null }>(() => ({ prompt: null }));
 
@@ -27,9 +31,23 @@ export function openApprovalPrompt(kind: "mod" | "theme", id: string) {
   else void refreshThemes();
 }
 
-/** Ask whether computer `computer`'s mod `id` may run its window code in this window. */
+/** What computer `computer` offers of mod `id` while it waits for the user's trust, as the prompt shows it; null when it does not wait. */
+function currentOffer(computer: string, id: string, remotes = useMods.getState().remotes): RemoteModOffer | null {
+  const r = remotes[computer];
+  const m = r?.mods.find((x) => x.id === id);
+  const sha256 = r?.waiting[id];
+  if (!m || !sha256) return null;
+  return { computer, id, sha256, name: m.name, version: m.version, source: m.source };
+}
+
+function sameOffer(a: RemoteModOffer, b: RemoteModOffer | null): boolean {
+  return !!b && a.computer === b.computer && a.id === b.id && a.sha256 === b.sha256 && a.name === b.name && a.version === b.version && a.source === b.source;
+}
+
+/** Ask whether computer `computer`'s mod `id` may run its window code in this window, as offered now. */
 export function openRemoteModPrompt(computer: string, id: string) {
-  useApproval.setState({ prompt: { kind: "remote-mod", id, computer } });
+  const offer = currentOffer(computer, id);
+  if (offer) useApproval.setState({ prompt: { kind: "remote-mod", ...offer } });
 }
 
 const SOURCE_LABEL: Record<string, string> = { bundled: "bundled mod", user: "user mod", dev: "development mod" };
@@ -40,13 +58,18 @@ export function ApprovalDialog() {
   const prompt = useApproval((s) => s.prompt);
   const mod = useMods((s) => (prompt?.kind === "mod" ? s.mods.find((m) => m.id === prompt.id && !m.broken) : undefined));
   const theme = useThemes((s) => (prompt?.kind === "theme" ? s.themes.find((t) => t.id === prompt.id) : undefined));
-  const remoteComputer = prompt?.kind === "remote-mod" ? prompt.computer : null;
-  const remoteMod = useMods((s) => (prompt?.kind === "remote-mod" ? s.remotes[prompt.computer]?.mods.find((m) => m.id === prompt.id) : undefined));
-  // The hash asked about: the one it waits at. Approving trusts exactly that code.
-  const remoteHash = useMods((s) => (prompt?.kind === "remote-mod" ? s.remotes[prompt.computer]?.waiting[prompt.id] : undefined));
+  const remoteMod = prompt?.kind === "remote-mod" ? prompt : null;
+  // The offer may change while the prompt is open (an update there, another hash): then the
+  // prompt closes rather than trust code the user was not shown.
+  const offerChanged = useMods((s) => (remoteMod ? !sameOffer(remoteMod, currentOffer(remoteMod.computer, remoteMod.id, s.remotes)) : false));
   const toast = useStore((s) => s.toast);
   const ref = useRef<HTMLDialogElement>(null);
-  const show = !!prompt && (!!mod || !!theme || (!!remoteMod && !!remoteHash));
+  useEffect(() => {
+    if (!remoteMod || !offerChanged) return;
+    close();
+    toast(`${computerName(remoteMod.computer)} changed what it offers of ${remoteMod.name}: review it again`, "warn");
+  }, [remoteMod, offerChanged, toast]);
+  const show = !!prompt && (!!mod || !!theme || (!!remoteMod && !offerChanged));
   // Whether this window may grant: it must have presented the window secret
   // its desktop shell gave the daemon (see lib/connection.ts). Not so when the
   // daemon was started by `aura` or by an earlier run of the app.
@@ -94,8 +117,9 @@ export function ApprovalDialog() {
         await modsApi.approve(prompt.id);
         await syncMods();
       } else if (prompt.kind === "remote-mod") {
-        if (!remoteHash) return;
-        await remotesApi.trustMod(prompt.computer, prompt.id, remoteHash);
+        // Exactly the code shown, and only while it is still what is offered.
+        if (!sameOffer(prompt, currentOffer(prompt.computer, prompt.id))) return close();
+        await remotesApi.trustMod(prompt.computer, prompt.id, prompt.sha256);
         await syncRemoteMods(prompt.computer);
       } else {
         await selectLocalClient(useStore.getState())?.call("themes.approve", { id: prompt.id });
@@ -128,8 +152,8 @@ export function ApprovalDialog() {
         )}
       </>
     );
-  } else if (show && remoteMod && remoteComputer) {
-    const where = computerName(remoteComputer);
+  } else if (show && remoteMod) {
+    const where = computerName(remoteMod.computer);
     body = (
       <>
         <h2>
@@ -144,7 +168,7 @@ export function ApprovalDialog() {
           Its background part, sign-ins and data stay on {where}. If its code changes, Aura asks again. Load it only if you trust {where} and this mod.
         </p>
         <p>
-          Code <code>{remoteHash?.slice(0, 16)}…</code>
+          Code <code>{remoteMod.sha256.slice(0, 16)}…</code>
         </p>
       </>
     );

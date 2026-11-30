@@ -139,3 +139,32 @@ it("asks before a paired computer's mod runs its window code here, and trusts ex
   expect(useApproval.getState().prompt).toBeNull();
   useMods.setState({ remotes: {} });
 });
+
+it("closes rather than trust a replaced offer: another hash or other metadata while it is open", async () => {
+  client();
+  const { useComputers } = await import("../state/computers");
+  useComputers.setState({ remotes: [{ id: "mac", name: "Studio Mac" } as never] });
+  const offer = (sha: string, version = "0.3.0") => ({
+    mods: [{ id: "notes", name: "Notes", version, source: "user" as const, hasUi: true, uiSha256: sha, remote: { rpc: [], events: [], settings: [], inbox: false, notify: false }, settings: [], settingValues: {} }],
+    waiting: { notes: sha },
+    uiErrors: {},
+    loaded: [],
+    untrusted: [],
+  });
+  render(<ApprovalDialog />);
+  for (const change of [() => offer("cd".repeat(32)), () => offer("ab".repeat(32), "0.4.0")]) {
+    shell.trustMod.mockClear();
+    act(() => useMods.setState({ remotes: { mac: offer("ab".repeat(32)) } }));
+    act(() => openRemoteModPrompt("mac", "notes"));
+    const dialog = document.body.querySelector("dialog.aura-protected")!;
+    await waitFor(() => expect(dialog.querySelector("button.aura-protected-approve")?.hasAttribute("disabled")).toBe(false));
+    const approve = dialog.querySelector("button.aura-protected-approve")!;
+    act(() => useMods.setState({ remotes: { mac: change() } }));
+    expect(useApproval.getState().prompt).toBeNull();
+    await act(async () => {
+      fireEvent.click(approve);
+    });
+    expect(shell.trustMod).not.toHaveBeenCalled();
+  }
+  useMods.setState({ remotes: {} });
+});
