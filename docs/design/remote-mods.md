@@ -272,13 +272,13 @@ from `settingValues`, `settings.set` rejects "change it on <name>";
 
 **Local fallback under a remote** (C ≠ local, C does not offer the mod):
 - Its sidebar section title, status-bar item, view tabs, dialogs and palette
-  entries carry the computer: "Teams · This PC" (`localName()`), styled as
+  entries carry the computer: "Teams · This computer" (`localName()`: "This Mac" on macOS), styled as
   "not the computer shown".
 - `ctx.computer` gains `fallback: boolean` (true while the instance is shown
   under another computer). Destructive actions need the local instance
   explicitly chosen: core's `ctx.confirm` shows "This PC" for a fallback
   instance, and mods gate sends on it (Teams: the composer stays disabled
-  with "Send from This PC's Teams" until clicked, per view).
+  with "Send from this computer" until clicked, per view).
 
 **Actions are bound to the instance that was displayed.** Every rendered
 piece, view tab, dialog and confirmation holds its instance (computer + mod

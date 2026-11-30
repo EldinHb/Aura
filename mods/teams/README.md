@@ -290,7 +290,7 @@ four sign-in RPCs to a paired computer and to calls another mod makes for one (`
 computer's window shows where to sign in. An agent's message approved there is recorded as
 `approval: "remote"` with the computer's id and name. This computer's Teams shown while the window
 shows a paired computer without Teams (`ctx.computer.fallback`) sends and answers approvals only
-after the user chose "Send from This PC's Teams" in that view.
+after the user chose "Send from this computer" (or "this Mac") in that view.
 
 Agent tools (see below) are registered only while the mod is configured (both variables
 present and GUIDs, on macOS or Windows): `unconfigured` offers agents no Teams tools at all; configured but

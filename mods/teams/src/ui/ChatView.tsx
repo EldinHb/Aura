@@ -9,7 +9,7 @@ import type { AgentSend, MessageAttachment, TeamsMessage } from "../shared/types
 import { PersonAvatar } from "./Avatar";
 import { Composer } from "./Composer";
 import { ApprovalCards, useSessionName } from "./SendApproval";
-import { useComputer } from "./computer";
+import { inSentence, useComputer } from "./computer";
 import { clock, dayLabel, membersLine, sameDay, startsGroup } from "./format";
 import { renderBody, safeHref } from "./html";
 import { markRead, markUnread, reportViewing, useTeams, viewingEveryMs } from "./store";
@@ -124,8 +124,8 @@ function Chat({ chatId, fallbackTitle, active }: { chatId: string; fallbackTitle
         <div className="teams-composer"><p className="notice">{computer.remote ? `Sign in to Teams on ${computer.name} to send messages.` : "Sign in to Teams to send messages."}</p></div>
       ) : gated ? (
         <div className="teams-composer teams-fallback">
-          <p className="notice">This chat is in {computer.name}'s Teams, not on the computer this window shows.</p>
-          <button type="button" className="btn tonal small" onClick={() => setChosen(true)}>Send from {computer.name}'s Teams</button>
+          <p className="notice">This chat is in Teams on {inSentence(computer.name)}, not on the computer this window shows.</p>
+          <button type="button" className="btn tonal small" onClick={() => setChosen(true)}>Send from {inSentence(computer.name)}</button>
         </div>
       ) : (
         <Composer title={title} onSend={data.send} />

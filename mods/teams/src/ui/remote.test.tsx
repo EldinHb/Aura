@@ -102,16 +102,16 @@ describe("this computer's Teams shown under a paired computer", () => {
       [RPC.status]: status(), [RPC.chats]: { chats: [chat({ id: "chat-a", title: "Platform team" })], lastSync: null },
       [RPC.pendingSends]: [request], [RPC.messages]: { chatId: "chat-a", messages: [], before: null }, [RPC.markRead]: true,
     });
-    f.setComputer({ id: "local", name: "This PC", remote: false, fallback: true });
+    f.setComputer({ id: "local", name: "This computer", remote: false, fallback: true });
     off = connect();
     await act(async () => {});
     render(<ChatView props={{ key: "chat-a", chatId: "chat-a" }} close={() => {}} active />);
     await act(async () => {});
-    expect(screen.getByText("This chat is in This PC's Teams, not on the computer this window shows.")).toBeTruthy();
+    expect(screen.getByText("This chat is in Teams on this computer, not on the computer this window shows.")).toBeTruthy();
     expect(screen.queryByRole("textbox")).toBeNull();
     expect((screen.getByRole("button", { name: "Approve and send" }) as HTMLButtonElement).disabled).toBe(true);
     expect((screen.getByRole("button", { name: "Reject" }) as HTMLButtonElement).disabled).toBe(true);
-    fireEvent.click(screen.getByRole("button", { name: "Send from This PC's Teams" }));
+    fireEvent.click(screen.getByRole("button", { name: "Send from this computer" }));
     expect(screen.getByRole("textbox")).toBeTruthy();
     expect((screen.getByRole("button", { name: "Approve and send" }) as HTMLButtonElement).disabled).toBe(false);
   });
@@ -121,7 +121,7 @@ describe("this computer's Teams shown under a paired computer", () => {
       [RPC.status]: status(), [RPC.chats]: { chats: [chat({ id: "chat-a", title: "Platform team" })], lastSync: null },
       [RPC.messages]: { chatId: "chat-a", messages: [], before: null }, [RPC.markRead]: true,
     });
-    f.setComputer({ id: "local", name: "This PC", remote: false, fallback: true });
+    f.setComputer({ id: "local", name: "This Mac", remote: false, fallback: true });
     off = connect();
     await act(async () => {});
     render(<ChatView props={{ key: "chat-a", chatId: "chat-a" }} close={() => {}} active />);

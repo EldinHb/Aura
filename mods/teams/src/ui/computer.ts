@@ -30,6 +30,11 @@ function subscribe(fn: () => void): () => void {
   return ctx?.onComputerChange ? ctx.onComputerChange(() => fn()) : () => {};
 }
 
+/** A computer's name inside a sentence: Aura names this one "This Mac" / "This computer". */
+export function inSentence(name: string): string {
+  return /^This /.test(name) ? `this ${name.slice(5)}` : name;
+}
+
 export function useComputer(): Computer {
   return useSyncExternalStore(subscribe, computerNow, computerNow);
 }
