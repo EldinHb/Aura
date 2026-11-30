@@ -9,6 +9,7 @@ import { request } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
+import { listenOnFreePort } from "../../test/listen";
 import { idleConnection, raw } from "../../test/net";
 import { haveProgram } from "../../test/shells";
 import { PROTECT_PS1, UNPROTECT_PS1 } from "./dpapi";
@@ -43,15 +44,6 @@ function get(port: number, path: string, host = "127.0.0.1"): Promise<{ status: 
   });
 }
 
-async function until(fn: () => boolean, ms = 20_000) {
-  const end = Date.now() + ms;
-  while (!fn()) {
-    if (Date.now() > end) throw new Error("timed out");
-    await new Promise((r) => setTimeout(r, 25));
-  }
-}
-
-const port = () => 49152 + Math.floor(Math.random() * 16000);
 
 describe.skipIf(!available)(`the Windows scripts in ${BIN}`, () => {
   it("parse without errors", async () => {
@@ -76,11 +68,11 @@ describe.skipIf(!available)(`the Windows scripts in ${BIN}`, () => {
       const exit = ps(LISTENER_PS1, { env: { AURA_TEAMS_PORT: String(p), AURA_TEAMS_STATE: state, AURA_TEAMS_DIR: dir, AURA_TEAMS_WAIT: String(wait) } });
       return { dir, exit };
     }
+    /** A listener on a free port (another one is tried when the port is taken or reserved). */
+    const start = (state: string, wait = 30) => listenOnFreePort((p) => run(p, state, wait));
 
     it("answers only the sign-in with the right state, keeps listening after junk, then prints the query", async () => {
-      const p = port();
-      const { dir, exit } = run(p, "goodstate");
-      await until(() => existsSync(join(dir, "ready")));
+      const { port: p, dir, exit } = await start("goodstate");
       expect((await get(p, "/favicon.ico")).status).toBe(404);
       expect((await get(p, "/?code=x&state=bad")).status).toBe(400);
       expect(await raw(p, "GET //[ HTTP/1.1\r\nHost: x\r\n\r\n")).toMatch(/^HTTP\/1\.1 4\d\d /);
@@ -96,9 +88,7 @@ describe.skipIf(!available)(`the Windows scripts in ${BIN}`, () => {
     }, 60_000);
 
     it("escapes Entra's error description and keeps its non-ASCII text", async () => {
-      const p = port();
-      const { dir, exit } = run(p, "s");
-      await until(() => existsSync(join(dir, "ready")));
+      const { port: p, exit } = await start("s");
       const r = await get(p, "/?error=access_denied&error_description=%3Cscript%3Ex%C3%A9%3C%2Fscript%3E&state=s");
       expect(r.body).toContain("&lt;script&gt;");
       expect(r.body).not.toContain("<script>");
@@ -106,9 +96,7 @@ describe.skipIf(!available)(`the Windows scripts in ${BIN}`, () => {
     }, 60_000);
 
     it("is not held up by an idle connection", async () => {
-      const p = port();
-      const { dir, exit } = run(p, "s");
-      await until(() => existsSync(join(dir, "ready")));
+      const { port: p, exit } = await start("s");
       const idle = await idleConnection(p);
       expect((await get(p, "/?code=c&state=s")).status).toBe(200);
       idle.destroy();
@@ -116,10 +104,9 @@ describe.skipIf(!available)(`the Windows scripts in ${BIN}`, () => {
     }, 60_000);
 
     it("says port_in_use (exit 3) when the port is taken, and stops on a cancel file", async () => {
-      const p = port();
-      const first = run(p, "s");
-      await until(() => existsSync(join(first.dir, "ready")));
-      const second = await run(p, "s").exit;
+      const first = await start("s");
+      // A second listener on the port the first one holds.
+      const second = await run(first.port, "s").exit;
       expect(second.code).toBe(3);
       expect(JSON.parse(second.out)).toEqual({ error: "port_in_use" });
       writeFileSync(join(first.dir, "cancel"), "1");
@@ -127,7 +114,7 @@ describe.skipIf(!available)(`the Windows scripts in ${BIN}`, () => {
     }, 60_000);
 
     it("times out", async () => {
-      const r = await run(port(), "s", 0.5).exit;
+      const r = await (await start("s", 0.5)).exit;
       expect(JSON.parse(r.out)).toEqual({ error: "timeout" });
     }, 60_000);
   });
