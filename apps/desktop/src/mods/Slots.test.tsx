@@ -82,3 +82,13 @@ it("renders a view tab in the instance it was opened from, whatever is shown", (
   show(LOCAL);
   expect(document.querySelector(".mod-fallback-banner")).toBeNull();
 });
+
+it("labels this computer's untitled sidebar section under a remote too, with the mod's name", () => {
+  offs.push(slots.sidebarSection.register("notes", "list", { component: () => <div>notes list</div> }));
+  setInstanceLive(LOCAL, "notes", true);
+  render(<SidebarModSections focused={false} />);
+  expect(document.querySelector(".mod-section-title")).toBeNull();
+  show("pc");
+  expect(screen.queryByText("notes list")).not.toBeNull();
+  expect(document.querySelector(".mod-section-title")?.textContent).toBe(`notes · ${localName()}`);
+});

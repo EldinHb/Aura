@@ -67,12 +67,15 @@ function FallbackMark() {
 
 function SidebarSection({ s, focused }: { s: Entry<{ title?: string; component: ComponentType<{ focused: boolean }> }>; focused: boolean }) {
   const fallback = useFallback(s.computer, s.modId);
+  // Without a title of its own, the mod's name: the label is Aura's, whatever the mod draws.
+  const modName = useMods((st) => st.mods.find((m) => m.id === s.modId)?.name ?? s.modId);
+  const heading = s.title ?? (fallback ? modName : null);
   return (
     <ModPiece entry={s}>
       {/* `title`: the same heading Aura's own sidebar sections have. */}
-      {s.title && (
-        <div className="section-title mod-section-title" title={fallback ? `${s.title} on ${localName()}, not the computer shown` : undefined}>
-          {s.title}
+      {heading && (
+        <div className="section-title mod-section-title" title={fallback ? `${heading} on ${localName()}, not the computer shown` : undefined}>
+          {heading}
           {fallback && <FallbackMark />}
         </div>
       )}
