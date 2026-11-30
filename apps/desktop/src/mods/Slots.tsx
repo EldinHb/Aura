@@ -69,7 +69,7 @@ function SidebarSection({ s, focused }: { s: Entry<{ title?: string; component: 
   const fallback = useFallback(s.computer, s.modId);
   // Without a title of its own, the mod's name: the label is Aura's, whatever the mod draws.
   const modName = useMods((st) => st.mods.find((m) => m.id === s.modId)?.name ?? s.modId);
-  const heading = s.title ?? (fallback ? modName : null);
+  const heading = s.title || (fallback ? modName : null);
   return (
     <ModPiece entry={s}>
       {/* `title`: the same heading Aura's own sidebar sections have. */}
