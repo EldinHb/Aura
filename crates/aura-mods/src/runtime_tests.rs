@@ -244,3 +244,113 @@ fn a_ui_half_is_syntax_checked_without_running_it() {
     .unwrap_err();
     assert!(import.contains("may not import"), "{import}");
 }
+
+#[tokio::test]
+async fn a_full_syntax_check_queue_says_busy_at_once() {
+    use crate::runtime::SyntaxChecker;
+    let checker = std::sync::Arc::new(SyntaxChecker::new(2));
+    let held = checker.hold();
+    // Two may wait; they do, for as long as the thread is held.
+    let waiting: Vec<_> = (0..2)
+        .map(|i| {
+            let checker = checker.clone();
+            tokio::spawn(async move {
+                checker
+                    .check(
+                        &format!("w{i}.js"),
+                        "export default 1;".into(),
+                        Duration::from_secs(10),
+                    )
+                    .await
+            })
+        })
+        .collect();
+    // Let both reach the queue.
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    let started = std::time::Instant::now();
+    let e = checker
+        .check(
+            "third.js",
+            "export default 1;".into(),
+            Duration::from_secs(10),
+        )
+        .await
+        .unwrap_err();
+    assert!(e.starts_with("third.js: Aura is busy"), "{e}");
+    assert!(started.elapsed() < Duration::from_secs(1), "at once");
+    // Released: the ones that waited are checked as usual.
+    drop(held);
+    for w in waiting {
+        assert_eq!(w.await.unwrap(), Ok(()));
+    }
+}
+
+#[tokio::test]
+async fn a_slow_check_keeps_no_other_caller_past_its_deadline() {
+    use crate::runtime::SyntaxChecker;
+    let checker = SyntaxChecker::new(4);
+    let held = checker.hold(); // a parse that will not end soon
+    let started = std::time::Instant::now();
+    let e = checker
+        .check(
+            "next.js",
+            "export default 1;".into(),
+            Duration::from_millis(200),
+        )
+        .await
+        .unwrap_err();
+    assert!(e.contains("took longer"), "{e}");
+    let waited = started.elapsed();
+    assert!(
+        waited >= Duration::from_millis(200) && waited < Duration::from_secs(2),
+        "{waited:?}"
+    );
+    // The check given up is dropped unread once the thread is free, and the
+    // next one is answered as usual.
+    drop(held);
+    assert_eq!(
+        checker
+            .check(
+                "after.js",
+                "export default 1;".into(),
+                Duration::from_secs(10)
+            )
+            .await,
+        Ok(())
+    );
+}
+
+#[tokio::test]
+async fn checks_on_the_checker_thread_answer_as_before() {
+    use crate::runtime::{check_module_syntax_within, MAX_CHECKED_SOURCE};
+    let limit = Duration::from_secs(10);
+    assert_eq!(
+        check_module_syntax_within(
+            "ui.js",
+            "export default function activate(ctx) {}\n".into(),
+            limit
+        )
+        .await,
+        Ok(())
+    );
+    let jsx = check_module_syntax_within(
+        "ui.js",
+        "const a = 1;\nexport default function activate(ctx) {\n  return <div/>;\n}\n".into(),
+        limit,
+    )
+    .await
+    .unwrap_err();
+    assert!(jsx.starts_with("ui.js:3:10: SyntaxError:"), "{jsx}");
+    // Up to the cap is checked; past it is refused without parsing.
+    let mut big = "export default 1;\n".to_string();
+    big.push_str(&" ".repeat(MAX_CHECKED_SOURCE - big.len()));
+    assert_eq!(
+        check_module_syntax_within("ui.js", big.clone(), limit).await,
+        Ok(())
+    );
+    big.push(' ');
+    let e = check_module_syntax_within("ui.js", big, limit)
+        .await
+        .unwrap_err();
+    assert!(e.contains("more than the 1024 KB"), "{e}");
+}

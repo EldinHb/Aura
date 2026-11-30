@@ -483,29 +483,141 @@ fn run(
 }
 
 /// How long a syntax check may take before it is given up (the file then
-/// counts as not loadable). With files capped at 4 MB this is never reached
-/// by a real file.
+/// counts as not loadable). A real file within [`MAX_CHECKED_SOURCE`] takes a
+/// fraction of that.
 pub const SYNTAX_CHECK_LIMIT: Duration = Duration::from_secs(3);
 
-/// [`check_module_syntax`] on a blocking thread, given up after `limit`: never
-/// on the async runtime, so a slow parse cannot stall the daemon (its RPC, its
-/// signals) and nothing waits on it longer than `limit`.
+/// The largest script Aura syntax-checks, and so loads: 1 MiB, some six times
+/// the largest bundled one (pull-requests' daemon.js, 179 KB). QuickJS cannot
+/// be stopped while it parses, and some sources take it long (many top-level
+/// names: quadratic), so this bounds how long a crafted file can keep the
+/// checker busy.
+pub const MAX_CHECKED_SOURCE: usize = 1024 * 1024;
+
+/// Checks that may wait for the checker thread while it works on one.
+const SYNTAX_CHECK_QUEUE: usize = 16;
+
+/// [`check_module_syntax`] on the process's one syntax-checker thread (see
+/// [`SyntaxChecker`]), given up after `limit`: never on the async runtime, and
+/// nothing waits on it longer than `limit`.
 pub async fn check_module_syntax_within(
     name: &str,
     source: String,
     limit: Duration,
 ) -> Result<(), String> {
-    let n = name.to_string();
-    let deadline = Instant::now() + limit;
-    let task =
-        tokio::task::spawn_blocking(move || check_module_syntax_until(&n, &source, Some(deadline)));
-    match tokio::time::timeout(limit, task).await {
-        Ok(Ok(r)) => r,
-        Ok(Err(e)) => Err(format!("{name}: the syntax check failed: {e}")),
-        Err(_) => Err(format!(
-            "{name}: checking it took longer than {} s; Aura did not load it",
-            limit.as_secs_f32()
-        )),
+    static CHECKER: std::sync::OnceLock<SyntaxChecker> = std::sync::OnceLock::new();
+    CHECKER
+        .get_or_init(|| SyntaxChecker::new(SYNTAX_CHECK_QUEUE))
+        .check(name, source, limit)
+        .await
+}
+
+enum CheckJob {
+    Check {
+        name: String,
+        source: String,
+        deadline: Instant,
+        reply: oneshot::Sender<Result<(), String>>,
+    },
+    /// Say so on the first channel, then keep the thread busy until the
+    /// sender of the second drops.
+    #[cfg(test)]
+    Hold(mpsc::Sender<()>, mpsc::Receiver<()>),
+}
+
+/// One thread that syntax-checks, one file at a time, with a bounded queue in
+/// front. A parse cannot be stopped once QuickJS has it, so a slow or crafted
+/// file can occupy this one thread, never more: a check that finds the queue
+/// full is told so at once, a caller's deadline holds while it waits, and a
+/// check whose caller has given up is dropped unread.
+pub struct SyntaxChecker {
+    jobs: mpsc::SyncSender<CheckJob>,
+}
+
+impl SyntaxChecker {
+    /// A checker whose thread lets `queue` checks wait while it works on one.
+    /// The thread ends with the checker (after the parse it is on).
+    pub fn new(queue: usize) -> Self {
+        let (jobs, inbox) = mpsc::sync_channel::<CheckJob>(queue);
+        std::thread::Builder::new()
+            .name("aura-syntax-check".into())
+            .spawn(move || {
+                for job in inbox {
+                    match job {
+                        CheckJob::Check {
+                            name,
+                            source,
+                            deadline,
+                            reply,
+                        } => {
+                            if reply.is_closed() || Instant::now() >= deadline {
+                                continue;
+                            }
+                            let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                                check_module_syntax_until(&name, &source, Some(deadline))
+                            }))
+                            .unwrap_or_else(|_| Err(format!("{name}: the syntax check failed")));
+                            let _ = reply.send(r);
+                        }
+                        #[cfg(test)]
+                        CheckJob::Hold(holding, until) => {
+                            let _ = holding.send(());
+                            let _ = until.recv();
+                        }
+                    }
+                }
+            })
+            .expect("start the syntax checker thread");
+        Self { jobs }
+    }
+
+    /// Check `source` as `name` (see [`check_module_syntax`]): an answer by
+    /// `limit` whatever else is being checked.
+    pub async fn check(&self, name: &str, source: String, limit: Duration) -> Result<(), String> {
+        if source.len() > MAX_CHECKED_SOURCE {
+            return Err(format!(
+                "{name}: it is {} KB, more than the {} KB Aura checks and loads; Aura did not load it",
+                source.len().div_ceil(1024),
+                MAX_CHECKED_SOURCE / 1024
+            ));
+        }
+        let (reply, answer) = oneshot::channel();
+        let job = CheckJob::Check {
+            name: name.to_string(),
+            source,
+            deadline: Instant::now() + limit,
+            reply,
+        };
+        match self.jobs.try_send(job) {
+            Ok(()) => {}
+            Err(mpsc::TrySendError::Full(_)) => {
+                return Err(format!(
+                    "{name}: Aura is busy checking other files; try again in a moment"
+                ))
+            }
+            Err(mpsc::TrySendError::Disconnected(_)) => {
+                return Err(format!("{name}: the syntax checker has stopped"))
+            }
+        }
+        match tokio::time::timeout(limit, answer).await {
+            Ok(Ok(r)) => r,
+            Ok(Err(_)) => Err(format!("{name}: the syntax check failed")),
+            Err(_) => Err(format!(
+                "{name}: checking it took longer than {} s; Aura did not load it",
+                limit.as_secs_f32()
+            )),
+        }
+    }
+
+    /// Keep the thread busy until the returned sender drops; returns once the
+    /// thread is held (the queue empty again).
+    #[cfg(test)]
+    pub(crate) fn hold(&self) -> mpsc::Sender<()> {
+        let (holding, held) = mpsc::channel();
+        let (release, until) = mpsc::channel();
+        self.jobs.send(CheckJob::Hold(holding, until)).unwrap();
+        held.recv().unwrap();
+        release
     }
 }
 
