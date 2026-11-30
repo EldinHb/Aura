@@ -5,7 +5,7 @@
 // (read, reviewed, pasted) are not the session's.
 import type { DaemonApi } from "@aura/mod-sdk";
 import { parsePr, prKey } from "./collect";
-import { commandsOf, ghCommand, ShellSyntax, type Commands } from "./shell";
+import { commandsOf, ends, ghCommand, ShellSyntax, type Commands } from "./shell";
 
 /** PRs the agent opened or added, kept per session (the latest). */
 export const MAX_OPENED = 50;
@@ -29,13 +29,13 @@ export interface SessionDoc {
 
 /**
  * The PR a finished transcript item opened: only a command (`command_exec`, as every provider
- * maps a shell call) whose command line runs `gh pr create` (also as `gh -R owner/repo pr
- * create`, by a path, inside `bash -c '…'`), once, and runs gh nowhere else, so nothing else in
- * it can print a PR URL. Of its output, the last line that is a PR URL and nothing else, which
- * is how gh prints the PR it created. Anything else opens nothing: an agent's or the user's
- * message, `gh pr view`, a `gh pr create` in a comment or a quoted string, a command line that
- * also runs other gh commands, or one this cannot read for certain. The agent's
- * `add_pull_request` tool covers what this leaves out.
+ * maps a shell call) whose command line ends with `gh pr create` (also as `gh -R owner/repo pr
+ * create`, by a path, inside `bash -c '…'`; see createsOnePr). Of its output, the last line
+ * that is a PR URL and nothing else, which is how gh prints the PR it created. Anything else
+ * opens nothing: an agent's or the user's message, `gh pr view`, a `gh pr create` in a comment
+ * or a quoted string, one followed by other commands or piped on, a command line that also
+ * runs other gh commands or anything in the background, or one this cannot read for certain.
+ * The agent's `add_pull_request` tool covers what this leaves out.
  */
 export function prsCreatedBy(item: { kind?: string; data?: unknown } | null | undefined): string[] {
   if (item?.kind !== "command_exec" || !item.data || typeof item.data !== "object") return [];
@@ -52,7 +52,12 @@ export function prsCreatedBy(item: { kind?: string; data?: unknown } | null | un
   return [];
 }
 
-/** Whether `command` runs exactly one `gh pr create` and no other gh command. */
+/**
+ * Whether the output of `command` ends with what one `gh pr create` printed: it runs exactly
+ * one, as its last command, not piped into anything, with nothing in the background and no
+ * other gh command anywhere. Then the last PR URL of the output is the created PR's, since
+ * the earlier commands' output comes before it.
+ */
 export function createsOnePr(command: string): boolean {
   let cmds: Commands;
   try {
@@ -62,8 +67,15 @@ export function createsOnePr(command: string): boolean {
     throw e;
   }
   const run = cmds.run.map(ghCommand);
-  const nested = cmds.nested.map(ghCommand);
-  return run.filter((g) => g === "create").length === 1 && run.filter((g) => g === "other").length === 0 && nested.every((g) => g === null);
+  const last = run.length - 1;
+  return (
+    last >= 0 &&
+    run[last] === "create" &&
+    ends(cmds.after[last]) &&
+    !cmds.background &&
+    run.slice(0, last).every((g) => g === null) &&
+    cmds.nested.every((w) => ghCommand(w) === null)
+  );
 }
 
 /** A stored list of URLs, or none when it is not one. */

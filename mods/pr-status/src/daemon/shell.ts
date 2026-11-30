@@ -6,11 +6,23 @@
 
 /** The simple commands of a command line, as words. */
 export interface Commands {
-  /** The commands it runs, whose output is the command line's output. */
+  /** The commands it runs, in order, whose output is the command line's output. */
   run: string[][];
+  /**
+   * The operator after each of `run` (`;`, `&&`, `||`, `|`, `&`, `(`, `)`, a newline), or null
+   * at the end of the line.
+   */
+  after: Array<string | null>;
   /** Commands inside substitutions (`$(…)`, backquotes): their output may end up anywhere. */
   nested: string[][];
+  /** Something runs in the background (`&`): its output may come at any time. */
+  background: boolean;
 }
+
+/** An operator after which a command's output is the line's, and nothing else comes from it. */
+export const ends = (op: string | null) => op === null || op === ";" || op === "\n" || op === ")";
+
+const empty = (): Commands => ({ run: [], after: [], nested: [], background: false });
 
 export class ShellSyntax extends Error {}
 
@@ -28,7 +40,7 @@ export const basename = (word: string) => word.slice(word.lastIndexOf("/") + 1);
 /** The simple commands `src` runs, `bash -c` payloads included; throws ShellSyntax when unsure. */
 export function commandsOf(src: string): Commands {
   if (src.length > MAX_COMMAND) throw new ShellSyntax("too long");
-  const out: Commands = { run: [], nested: [] };
+  const out = empty();
   collect(new Lexer(src, 0).parse(), out, 0);
   return out;
 }
@@ -39,11 +51,26 @@ export function commandsOf(src: string): Commands {
  */
 function collect(parsed: Commands, out: Commands, depth: number, nested = false) {
   if (depth > MAX_DEPTH) throw new ShellSyntax("nested too deep");
-  for (const [words, inner] of [...parsed.run.map((w) => [w, nested] as const), ...parsed.nested.map((w) => [w, true] as const)]) {
+  out.background ||= parsed.background;
+  const all = [
+    ...parsed.run.map((w, i) => ({ words: w, after: parsed.after[i] ?? null, inner: nested })),
+    ...parsed.nested.map((w) => ({ words: w, after: null, inner: true })),
+  ];
+  for (const { words, after, inner } of all) {
     const cmd = unwrap(words);
     const payload = SHELLS.has(basename(cmd[0] ?? "")) ? shellPayload(cmd) : null;
-    if (payload === null) (inner ? out.nested : out.run).push(cmd);
-    else collect(new Lexer(payload, depth + 1).parse(), out, depth + 1, inner);
+    if (payload === null) {
+      if (inner) out.nested.push(cmd);
+      else {
+        out.run.push(cmd);
+        out.after.push(after);
+      }
+      continue;
+    }
+    const start = out.run.length;
+    collect(new Lexer(payload, depth + 1).parse(), out, depth + 1, inner);
+    // The shell's last command is followed by what follows the shell (`bash -c '…' | tee`).
+    if (!inner && out.run.length > start && !ends(after)) out.after[out.after.length - 1] = after;
   }
 }
 
@@ -84,7 +111,7 @@ class Lexer {
   private target = false;
   /** Subshell parentheses open in this scan: a `)` closes one of them before a substitution. */
   private parens = 0;
-  private readonly out: Commands = { run: [], nested: [] };
+  private readonly out: Commands = empty();
 
   constructor(
     private readonly s: string,
@@ -111,10 +138,14 @@ class Lexer {
     this.word = null;
   }
 
-  private endCommand() {
+  /** End the simple command being read, which `op` follows (null: the end of the line). */
+  private endCommand(op: string | null = null) {
     this.endWord();
     this.target = false;
-    if (this.words.length) this.out.run.push(this.words);
+    if (this.words.length) {
+      this.out.run.push(this.words);
+      this.out.after.push(op);
+    }
     this.words = [];
   }
 
@@ -124,14 +155,14 @@ class Lexer {
     while (this.i < s.length) {
       const c = s[this.i];
       if (c === close && this.parens === 0) {
-        this.endCommand();
+        this.endCommand(")");
         return ++this.i;
       }
       if (c === " " || c === "\t" || c === "\r") {
         this.endWord();
         this.i++;
       } else if (c === "\n") {
-        this.endCommand();
+        this.endCommand("\n");
         this.i++;
         this.skipHeredocs();
       } else if (c === "#" && this.word === null) {
@@ -155,8 +186,11 @@ class Lexer {
       } else if (c === ";" || c === "&" || c === "|" || c === "(" || c === ")") {
         if (c === "(") this.parens++;
         else if (c === ")") this.parens = Math.max(0, this.parens - 1);
-        this.endCommand();
-        this.i++;
+        // `&&`, `||` and `;;` are one operator; `&` alone runs the command in the background.
+        const op = (c === "&" || c === "|" || c === ";") && s[this.i + 1] === c ? c + c : c;
+        if (op === "&") this.out.background = true;
+        this.endCommand(op);
+        this.i += op.length;
       } else {
         this.add(c);
         this.i++;
@@ -222,6 +256,7 @@ class Lexer {
 
   private nest(cmds: Commands) {
     this.out.nested.push(...cmds.run, ...cmds.nested);
+    this.out.background ||= cmds.background;
   }
 
   /** `<`, `>`, `>>`, `>&`, `2>&1`, `<<<`, and `<<` / `<<-` here-documents (read after the line). */

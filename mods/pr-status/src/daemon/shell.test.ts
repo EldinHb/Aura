@@ -17,7 +17,7 @@ describe("the simple commands of a command line", () => {
   });
 
   it("reads shells' -c payloads as commands, and substitutions as nested ones", () => {
-    expect(commandsOf(`/bin/zsh -lc 'gh pr create --fill && echo "$(gh pr view)"'`)).toEqual({
+    expect(commandsOf(`/bin/zsh -lc 'gh pr create --fill && echo "$(gh pr view)"'`)).toMatchObject({
       run: [["gh", "pr", "create", "--fill"], ["echo", "$(gh pr view)"]],
       nested: [["gh", "pr", "view"]],
     });
@@ -25,6 +25,17 @@ describe("the simple commands of a command line", () => {
     expect(commandsOf('gh pr create --body "$(cat <<\'EOF\'\nIt\'s (done)\nEOF\n)"').run).toEqual([["gh", "pr", "create", "--body", expect.stringContaining("It's (done)")]]);
     expect(commandsOf("echo $( (gh pr view) ) next").nested).toEqual([["gh", "pr", "view"]]);
     expect(run("env GH_TOKEN=x A=1 command gh pr create")).toEqual([["gh", "pr", "create"]]);
+  });
+
+  it("says what follows each command, and whether anything runs in the background", () => {
+    expect(commandsOf("a && b || c | d; e\nf").after).toEqual(["&&", "||", "|", ";", "\n", null]);
+    expect(commandsOf("a 2>&1 >/dev/null; (b)").after).toEqual([";", ")"]);
+    expect(commandsOf("a && b").background).toBe(false);
+    expect(commandsOf("a & b").background).toBe(true);
+    expect(commandsOf("echo $(a &)").background).toBe(true);
+    // A shell's last command is followed by what follows the shell.
+    expect(commandsOf("bash -c 'a; b' | tee x").after).toEqual([";", "|", null]);
+    expect(commandsOf("bash -c 'a; b'; c").after).toEqual([";", null, null]);
   });
 
   it("refuses what it cannot read for certain", () => {

@@ -55,6 +55,26 @@ describe("the PRs a session opened with gh pr create", () => {
     expect(prsCreatedBy(command("gh pr create --fill", `${PR(1)}\nWarning: 2 uncommitted changes\n${PR(14)}\n`))).toEqual([PR(14)]);
   });
 
+  it("takes the output only when gh pr create is the line's last command, not piped on, nothing in the background", () => {
+    expect(prsCreatedBy(command("git push -u origin HEAD && gh pr create --fill", `branch 'x' set up\n${PR(15)}\n`))).toEqual([PR(15)]);
+    expect(prsCreatedBy(command("cd /code/api && gh pr create --fill;", `${PR(15)}\n`))).toEqual([PR(15)]);
+    expect(prsCreatedBy(command("(cd /code/api && gh pr create --fill)", `${PR(15)}\n`))).toEqual([PR(15)]);
+    expect(prsCreatedBy(command("git push && gh pr create --fill\n# done\n", `${PR(15)}\n`))).toEqual([PR(15)]);
+    for (const line of [
+      "gh pr create --fill && echo https://github.com/acme/api/pull/42",
+      "gh pr create --fill; ls",
+      "gh pr create --fill | tee /tmp/pr.txt",
+      "gh pr create --fill\ncat notes.txt",
+      "bash -c 'gh pr create --fill' | tee /tmp/pr.txt",
+      "sleep 1 & gh pr create --fill",
+      "gh pr create --fill &",
+      "gh pr create --fill &> /tmp/log",
+      "watch-ci $(printer &) && gh pr create --fill",
+    ]) {
+      expect(prsCreatedBy(command(line, `${PR(15)}\n${PR(42)}\n`)), line).toEqual([]);
+    }
+  });
+
   it("takes nothing from a command line that also runs other gh commands, or only mentions gh pr create", () => {
     expect(prsCreatedBy(command("gh pr create --fill && gh pr view 42 --json url --jq .url", `${PR(41)}\n${PR(42)}\n`))).toEqual([]);
     expect(prsCreatedBy(command('gh pr create --fill; echo "$(gh pr view --json url -q .url)"', `${PR(41)}\n${PR(42)}\n`))).toEqual([]);
