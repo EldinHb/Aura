@@ -106,9 +106,13 @@ describe("Card", () => {
   });
 
   it("cuts off deep nesting and huge cards", () => {
-    let deep: unknown = { type: "TextBlock", text: "bottom" };
-    for (let i = 0; i < 5000; i++) deep = { type: "Container", items: [deep] };
-    const root = card([deep]);
+    // Built as text: JSON.stringify of a 5,000-level object runs out of stack on CI.
+    const n = 5000;
+    const deep = '{"type":"Container","items":['.repeat(n) + '{"type":"TextBlock","text":"bottom"}' + "]}".repeat(n);
+    const { container } = render(
+      <Card contentType={ADAPTIVE} content={`{"type":"AdaptiveCard","version":"1.5","body":[${deep}],"actions":[]}`} ctx={ctx} />,
+    );
+    const root = container.firstElementChild as HTMLElement;
     expect(root.textContent).not.toContain("bottom");
     expect(root.querySelectorAll(".teams-card-container").length).toBeLessThanOrEqual(MAX_CARD_DEPTH);
     expect(screen.getByText(/nested too deep/)).toBeTruthy();
