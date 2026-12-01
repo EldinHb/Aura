@@ -107,14 +107,96 @@ export interface MessageSender {
   kind: "user" | "application" | "unknown";
 }
 
-export interface MessageAttachment {
+/** What every attachment has (the fields of before `kind` existed). */
+export interface AttachmentBase {
   id: string;
   name: string | null;
   /** Graph's contentType: "reference" (a file link), "messageReference" (a quoted message), a card type, … */
   contentType: string;
-  /** For files: a link to open them (SharePoint/OneDrive). */
+  /** For files: a link to open them (SharePoint/OneDrive); null for the others. */
   url: string | null;
 }
+
+/** A file shared in the chat (Graph contentType "reference"): opened at `url`. */
+export interface FileAttachment extends AttachmentBase {
+  kind: "file";
+}
+
+/**
+ * A card a bot or connector posted: Adaptive Card, or Bot Framework hero / thumbnail card. Render
+ * from `content` (the card's own JSON) or show `text`.
+ */
+export interface CardAttachment extends AttachmentBase {
+  kind: "card";
+  cardType: "adaptive" | "hero" | "thumbnail";
+  /** The card's JSON as Graph gives it; null when it is not JSON or larger than MAX_CARD_BYTES. */
+  content: unknown;
+  /** The card as plain text: titles, text, facts ("title: value"), images ("[image]"), actions ("title (url)"). */
+  text: string;
+}
+
+/** A quoted message (a reply's quote, or a forwarded message). */
+export interface MessageReferenceAttachment extends AttachmentBase {
+  kind: "messageReference";
+  /** True for a forwarded message (Graph contentType "forwardedMessageReference"), false for a reply's quote. */
+  forwarded: boolean;
+  reference: {
+    messageId: string | null;
+    /** The quoted message's sender's name. */
+    from: string | null;
+    /** Its text, plain, at most 500 characters. */
+    preview: string;
+  };
+}
+
+/** Anything else (a code snippet, an announcement, an app's own type): its contentType and name only. */
+export interface UnknownAttachment extends AttachmentBase {
+  kind: "unknown";
+}
+
+export type MessageAttachment = FileAttachment | CardAttachment | MessageReferenceAttachment | UnknownAttachment;
+
+/** Card JSON larger than this (in characters) is not passed on (`content: null`; `text` still is). */
+export const MAX_CARD_BYTES = 64 * 1024;
+
+/**
+ * An image in a message's body that Teams hosts (a pasted picture, a custom emoji). Its bytes come
+ * from the `hostedContent` RPC with `{chatId, messageId, contentId}`; never load the URL in the
+ * HTML. The ids are the ones in the image's URL: `messageId` can be another message's (a custom
+ * emoji, a quoted image).
+ */
+export interface MessageImage {
+  /**
+   * Its place among the body's `<img>` and `<customemoji>` elements, in document order, from 0:
+   * the n-th such element of `body.content` is this image. Elements that are not hosted images
+   * (an image from elsewhere) have no entry, so indexes can skip.
+   */
+  index: number;
+  element: "img" | "customemoji";
+  chatId: string;
+  messageId: string;
+  contentId: string;
+  alt: string | null;
+}
+
+/** `hostedContent` RPC: one hosted image. */
+export interface HostedContentParams {
+  chatId: string;
+  messageId: string;
+  contentId: string;
+}
+
+/** `hostedContent` answer: the image, checked by its bytes (not Graph's header). */
+export interface HostedContent {
+  mime: "image/png" | "image/jpeg" | "image/gif" | "image/webp";
+  /** `data:<mime>;base64,…`, ready for an `<img src>`. */
+  dataUrl: string;
+  /** Size in bytes, at most MAX_HOSTED_CONTENT_BYTES. */
+  bytes: number;
+}
+
+/** Hosted images larger than this are refused. */
+export const MAX_HOSTED_CONTENT_BYTES = 5 * 1024 * 1024;
 
 export interface MessageMention {
   /** Index Graph gives the `<at id="…">` tag in the HTML body. */
@@ -168,7 +250,10 @@ export interface TeamsMessage {
   body: { contentType: "html" | "text"; content: string };
   /** The body as plain text (also the short description of a system line). */
   text: string;
+  /** Typed by `kind`; every one keeps id, name, contentType and url. */
   attachments: MessageAttachment[];
+  /** Teams-hosted images in `body.content` (pasted pictures, custom emoji); fetch with `hostedContent`. */
+  images: MessageImage[];
   mentions: MessageMention[];
   importance: "normal" | "high" | "urgent";
   /** Present when an agent sent it: label it "sent by an agent from session …". */
@@ -338,6 +423,8 @@ export const RPC = {
   approveSend: "approveSend",
   /** {id} → true: the agent is told the user declined. */
   rejectSend: "rejectSend",
+  /** HostedContentParams → HostedContent: a hosted image's bytes (PNG, JPEG, GIF or WebP, ≤ 5 MB). */
+  hostedContent: "hostedContent",
 } as const;
 
 /** Event names (`ctx.on`). */

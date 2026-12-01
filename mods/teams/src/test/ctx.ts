@@ -142,6 +142,7 @@ export function msg(over: Partial<TeamsMessage> & { id: string }): TeamsMessage 
     body: { contentType: "html", content: "<p>Hello</p>" },
     text: "Hello",
     attachments: [],
+    images: [],
     mentions: [],
     importance: "normal",
     agentSend: null,

@@ -198,6 +198,7 @@ export function toMessage(m: GraphMessage, chatId: string, meId: string | null, 
   const contentType = m.body?.contentType === "html" ? "html" : "text";
   const importance = m.importance === "high" || m.importance === "urgent" ? m.importance : "normal";
   const attachments: MessageAttachment[] = (m.attachments ?? []).map((a) => ({
+    kind: a.contentType === "reference" ? ("file" as const) : ("unknown" as const),
     id: a.id ?? "",
     name: a.name ?? null,
     contentType: a.contentType ?? "unknown",
@@ -220,6 +221,7 @@ export function toMessage(m: GraphMessage, chatId: string, meId: string | null, 
     body: { contentType, content: deleted ? "" : (m.body?.content ?? "") },
     text: system ? systemEventText(m.eventDetail) : deleted ? "This message was deleted." : bodyText(m.body),
     attachments: deleted ? [] : attachments,
+    images: [],
     mentions: deleted ? [] : mentions,
     importance,
     agentSend,

@@ -770,6 +770,7 @@ export class Teams {
       body: { contentType: "html", content },
       text: typeof text === "string" ? text : "",
       attachments: [],
+      images: [],
       mentions: [],
       importance: "normal",
       agentSend: null,
