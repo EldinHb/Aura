@@ -84,12 +84,27 @@ describe("HostedImage", () => {
     expect(srcs()).toEqual([`data:image/png;base64,${PNG}`]);
   });
 
-  it("an Aura too old for images: a plain placeholder", async () => {
-    fakeCtx({ [RPC.hostedContent]: () => Promise.reject(Object.assign(new Error("needs a newer Aura"), { code: "unsupported" })) });
+  it.each([
+    ["unsupported", "Images need a newer Aura"],
+    ["not_found", "The image is no longer in Teams"],
+    ["unsupported_media", "Aura does not show this kind of image"],
+  ])("%s: a plain placeholder, no Retry", async (code, why) => {
+    fakeCtx({ [RPC.hostedContent]: () => Promise.reject(Object.assign(new Error("no"), { code })) });
     render(<HostedImage image={hosted()} alt="pic" />);
     await act(async () => {});
     expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
-    expect(screen.getByText("[pic]")).toBeTruthy();
+    expect(screen.getByText("[pic]").getAttribute("title")).toBe(why);
+  });
+
+  it("rateLimited and signed_out can be retried", async () => {
+    for (const code of ["rateLimited", "signed_out"]) {
+      clearImageCache();
+      fakeCtx({ [RPC.hostedContent]: () => Promise.reject(Object.assign(new Error("later"), { code })) });
+      render(<HostedImage image={hosted()} alt="pic" />);
+      await act(async () => {});
+      expect(screen.getByRole("button", { name: "Retry" })).toBeTruthy();
+      cleanup();
+    }
   });
 
   it("asks only once the image scrolls into view", async () => {

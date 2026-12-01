@@ -32,7 +32,11 @@ const keyOf = (p: HostedContentParams) => `${p.chatId}\n${p.messageId}\n${p.cont
 const cache = new Map<string, Promise<string>>();
 const MAX_CACHED = 150;
 
-/** Rejects with a reason; "unsupported" when the daemon half is too old to serve images. */
+/**
+ * Rejects with the daemon half's reason and `code`: "unsupported" (an Aura without image support),
+ * "not_found", "unsupported_media" (not PNG/JPEG/GIF/WebP, or over 5 MB) are final; others
+ * ("rateLimited", "signed_out", network trouble) can be retried.
+ */
 export function loadHosted(p: HostedContentParams): Promise<string> {
   const key = keyOf(p);
   const known = cache.get(key);
@@ -71,7 +75,14 @@ function useVisible<T extends Element>(): [React.RefObject<T | null>, boolean] {
   return [ref, visible];
 }
 
-type State = { kind: "waiting" } | { kind: "loading" } | { kind: "ready"; src: string } | { kind: "failed"; reason: string; unsupported: boolean };
+/** Answers asking again cannot change: no Retry, just the placeholder. */
+const FINAL: ReadonlyMap<string, string> = new Map([
+  ["unsupported", "Images need a newer Aura"],
+  ["not_found", "The image is no longer in Teams"],
+  ["unsupported_media", "Aura does not show this kind of image"],
+]);
+
+type State = { kind: "waiting" } | { kind: "loading" } | { kind: "ready"; src: string } | { kind: "failed"; reason: string; final: string | null };
 
 /** A Teams-hosted image: a box while it loads, the image (click: full size), or why not. */
 export function HostedImage({ image, alt, emoji = false }: { image: HostedContentParams; alt: string | null; emoji?: boolean }) {
@@ -88,7 +99,7 @@ export function HostedImage({ image, alt, emoji = false }: { image: HostedConten
       (e: unknown) => {
         if (!live) return;
         const code = (e as { code?: unknown })?.code ?? (e as { data?: { code?: unknown } })?.data?.code;
-        setState({ kind: "failed", reason: e instanceof Error ? e.message : String(e), unsupported: code === "unsupported" });
+        setState({ kind: "failed", reason: e instanceof Error ? e.message : String(e), final: typeof code === "string" ? (FINAL.get(code) ?? null) : null });
       },
     );
     return () => {
@@ -106,7 +117,7 @@ export function HostedImage({ image, alt, emoji = false }: { image: HostedConten
     );
   }
   if (state.kind === "failed") {
-    if (emoji || state.unsupported) return <span ref={ref} className="teams-placeholder" title={state.unsupported ? "Images need a newer Aura" : state.reason}>[{label}]</span>;
+    if (emoji || state.final) return <span ref={ref} className="teams-placeholder" title={state.final ?? state.reason}>[{label}]</span>;
     return (
       <span ref={ref} className="teams-image-failed" role="status">
         <span className="teams-placeholder">[{label}]</span> couldn't load
