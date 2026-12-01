@@ -27,6 +27,7 @@ export interface HttpRequest {
   method: string;
   headers: Record<string, string>;
   body?: string;
+  responseType?: "text" | "base64";
 }
 export type HttpHandler = (
   req: HttpRequest,
@@ -39,6 +40,13 @@ export type ProcessHandler = (
   args: string[],
   opts: { cwd?: string; stdin?: string; env?: Record<string, string | null> },
 ) => Partial<ProcessResult> | undefined | Promise<Partial<ProcessResult> | undefined>;
+
+/** Bytes as a Latin-1 string (one character per byte), in chunks: large bodies do not overflow the stack. */
+function latin1(bytes: Uint8Array): string {
+  let s = "";
+  for (let i = 0; i < bytes.length; i += 0x8000) s += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+  return s;
+}
 
 class HostError extends Error {
   constructor(
@@ -181,21 +189,26 @@ export function createTestHost(opts: { id: string; settings?: Record<string, Jso
     },
     http: {
       async fetch(url, init = {}) {
-        const req: HttpRequest = { url, method: init.method ?? "GET", headers: init.headers ?? {}, body: init.body };
+        const req: HttpRequest = { url, method: init.method ?? "GET", headers: init.headers ?? {}, body: init.body, responseType: init.responseType };
         record.http.push(req);
         for (const h of httpHandlers) {
           const r = await h(req);
           if (!r) continue;
           const status = r.status ?? 200;
-          const text = typeof r.body === "string" ? r.body : r.body === undefined ? "" : JSON.stringify(r.body);
+          // A Uint8Array body is binary: whole in `base64`, as Latin-1 in `text` (as lossy as Aura's).
+          const bytes = r.body instanceof Uint8Array ? r.body : null;
+          const text = bytes ? latin1(bytes) : typeof r.body === "string" ? r.body : r.body === undefined ? "" : JSON.stringify(r.body);
           const res: HttpResponse = {
             status,
             ok: status >= 200 && status < 300,
             headers: Object.fromEntries(Object.entries(r.headers ?? {}).map(([k, v]) => [k.toLowerCase(), v])),
-            text,
+            text: req.responseType === "base64" ? "" : text,
             json: () => JSON.parse(text),
             cached: false,
           };
+          if (req.responseType === "base64") {
+            res.base64 = btoa(latin1(bytes ?? new TextEncoder().encode(text)));
+          }
           return res;
         }
         throw new HostError("unavailable", `no test handler for ${req.method} ${url}`);

@@ -983,7 +983,13 @@ declare namespace Aura {
     status: number;
     ok: boolean;
     headers: Record<string, string>; // lower-case names
+    /** The body as UTF-8 text; empty with `responseType: "base64"`. */
     text: string;
+    /**
+     * The body's raw bytes, base64-encoded: only with `responseType: "base64"` (on an Aura without
+     * it the field is missing).
+     */
+    base64?: string;
     json<T = Json>(): T;
     /** True when the answer came from the ETag cache (`cache: "etag"`). */
     cached: boolean;
@@ -1000,6 +1006,11 @@ declare namespace Aura {
         timeoutMs?: number; // default 30s
         /** Revalidate with the ETag of an earlier 200 for the same URL and auth. */
         cache?: "etag";
+        /**
+         * "text" (default): the body in `text`. "base64": its bytes in `base64`, for images and
+         * other binary answers (text decoding would corrupt them); never from the ETag cache.
+         */
+        responseType?: "text" | "base64";
       },
     ): Promise<HttpResponse>;
   }

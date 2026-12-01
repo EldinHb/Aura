@@ -1,4 +1,6 @@
-//! `aura.http.fetch`: text HTTP(S) requests with an optional ETag cache.
+//! `aura.http.fetch`: HTTP(S) requests with an optional ETag cache. Bodies come back as text, or
+//! with `responseType: "base64"` as the raw bytes in base64 (images and other binary answers,
+//! which text decoding would corrupt).
 
 use crate::runtime::ModError;
 use parking_lot::Mutex;
@@ -25,6 +27,10 @@ pub struct FetchArgs {
     pub timeout_ms: Option<u64>,
     #[serde(default)]
     pub cache: Option<String>,
+    /// `"text"` (the default): the body as UTF-8 text in `text`. `"base64"`: the body's bytes,
+    /// base64-encoded, in `base64` (and `text` empty); never served from the ETag cache.
+    #[serde(default)]
+    pub response_type: Option<String>,
 }
 
 #[derive(Clone)]
@@ -83,7 +89,17 @@ impl Http {
             .to_uppercase();
         let method = reqwest::Method::from_bytes(method.as_bytes())
             .map_err(|_| ModError::invalid(format!("bad HTTP method {method}")))?;
-        let cacheable = a.cache.as_deref() == Some("etag") && method == reqwest::Method::GET;
+        let binary = match a.response_type.as_deref() {
+            None | Some("text") => false,
+            Some("base64") => true,
+            Some(other) => {
+                return Err(ModError::invalid(format!(
+                    "responseType must be \"text\" or \"base64\", not {other:?}"
+                )))
+            }
+        };
+        let cacheable =
+            !binary && a.cache.as_deref() == Some("etag") && method == reqwest::Method::GET;
         let key = cacheable.then(|| Self::cache_key(mod_id, &a));
         let cached = key
             .as_ref()
@@ -142,6 +158,17 @@ impl Http {
             .map_err(|e| ModError::failed(format!("{}: reading the answer: {e}", a.url)))?;
         if bytes.len() > MAX_BODY {
             return Err(ModError::failed(format!("{}: answer too large", a.url)));
+        }
+        if binary {
+            use base64::Engine as _;
+            return Ok(json!({
+                "status": status,
+                "ok": (200..300).contains(&status),
+                "headers": headers,
+                "text": "",
+                "base64": base64::engine::general_purpose::STANDARD.encode(&bytes),
+                "cached": false,
+            }));
         }
         let text = String::from_utf8_lossy(&bytes).into_owned();
         if let (Some(key), 200, Some(etag)) = (key, status, headers.get("etag").cloned()) {
@@ -259,6 +286,75 @@ mod tests {
                 Ok(addrs)
             })
         }
+    }
+
+    /// A one-request-at-a-time server answering every request with `body` (and an ETag).
+    async fn serve(body: &'static [u8]) -> String {
+        let server = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = server.local_addr().unwrap();
+        tokio::spawn(async move {
+            while let Ok((mut s, _)) = server.accept().await {
+                let mut buf = [0u8; 4096];
+                let mut req = vec![];
+                while !req.windows(4).any(|w| w == b"\r\n\r\n") {
+                    match s.read(&mut buf).await {
+                        Ok(0) | Err(_) => break,
+                        Ok(n) => req.extend_from_slice(&buf[..n]),
+                    }
+                }
+                let head = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: image/png\r\nETag: \"v1\"\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    body.len()
+                );
+                let _ = s.write_all(head.as_bytes()).await;
+                let _ = s.write_all(body).await;
+            }
+        });
+        format!("http://{addr}/img")
+    }
+
+    fn args(url: &str, response_type: Option<&str>) -> FetchArgs {
+        FetchArgs {
+            url: url.into(),
+            method: None,
+            headers: BTreeMap::new(),
+            body: None,
+            timeout_ms: Some(5_000),
+            cache: Some("etag".into()),
+            response_type: response_type.map(String::from),
+        }
+    }
+
+    /// Bytes that are not UTF-8 (a PNG header) come back intact as base64, never from the cache.
+    #[tokio::test]
+    async fn base64_answers_carry_the_raw_bytes() {
+        const PNG: &[u8] = b"\x89PNG\r\n\x1a\n\x00\xff\xfe\x80";
+        let url = serve(PNG).await;
+        let http = Http::default();
+        for _ in 0..2 {
+            let r = http.fetch("m", args(&url, Some("base64"))).await.unwrap();
+            use base64::Engine as _;
+            let bytes = base64::engine::general_purpose::STANDARD
+                .decode(r["base64"].as_str().unwrap())
+                .unwrap();
+            assert_eq!(bytes, PNG);
+            assert_eq!(r["text"], "");
+            assert_eq!(r["cached"], false);
+            assert_eq!(r["headers"]["content-type"], "image/png");
+        }
+        // As text the same bytes are not intact (what base64 is for).
+        let r = http.fetch("m", args(&url, None)).await.unwrap();
+        assert!(r.get("base64").is_none());
+        assert_ne!(r["text"].as_str().unwrap().as_bytes(), PNG);
+    }
+
+    #[tokio::test]
+    async fn an_unknown_response_type_is_refused() {
+        let err = Http::default()
+            .fetch("m", args("http://127.0.0.1:9/", Some("blob")))
+            .await
+            .unwrap_err();
+        assert!(err.to_string().contains("responseType"), "{err}");
     }
 
     /// The client connects (resolving, making its socket) while children
