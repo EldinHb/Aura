@@ -116,6 +116,22 @@ export class Graph {
    * retry too), so a request never goes out for a session that ended meanwhile.
    */
   async request<T = any>(method: string, path: string, body?: unknown, guard?: () => void): Promise<T> {
+    const res = await this.attempt(method, path, body, guard);
+    if (!res.text) return null as T;
+    return res.json<T>();
+  }
+
+  /**
+   * A GET whose answer is binary (an image): its bytes base64-encoded, and Graph's content type.
+   * `base64` is undefined on an Aura whose http.fetch cannot return bytes yet.
+   */
+  async bytes(path: string, guard?: () => void): Promise<{ base64: string | undefined; contentType: string | null }> {
+    const res = await this.attempt("GET", path, undefined, guard, true);
+    return { base64: res.base64, contentType: res.headers["content-type"] ?? null };
+  }
+
+  /** One request with the token, the guard and the 401 retry; throws GraphError unless 2xx. */
+  private async attempt(method: string, path: string, body: unknown, guard?: () => void, binary = false): Promise<HttpResponse> {
     const url = path.startsWith("https://") ? path : `${GRAPH}${path}`;
     if (!url.startsWith(`${GRAPH}/`)) throw new GraphError(400, "invalid", "Not a Microsoft Graph URL.");
     const token = async (force?: boolean) => {
@@ -124,12 +140,9 @@ export class Graph {
       guard?.();
       return t;
     };
-    let res = await this.send(method, url, body, await token());
-    if (res.status === 401) res = await this.send(method, url, body, await token(true));
-    if (res.ok) {
-      if (!res.text) return null as T;
-      return res.json<T>();
-    }
+    let res = await this.send(method, url, body, await token(), binary);
+    if (res.status === 401) res = await this.send(method, url, body, await token(true), binary);
+    if (res.ok) return res;
     let code: string | null = null;
     let message = `Microsoft Graph answered ${res.status}`;
     try {
@@ -143,16 +156,17 @@ export class Graph {
     throw new GraphError(res.status, code, message, wait);
   }
 
-  private async send(method: string, url: string, body: unknown, token: string): Promise<HttpResponse> {
+  private async send(method: string, url: string, body: unknown, token: string, binary = false): Promise<HttpResponse> {
     try {
       return await this.aura.http.fetch(url, {
         method,
         headers: {
           Authorization: `Bearer ${token}`,
-          Accept: "application/json",
+          Accept: binary ? "*/*" : "application/json",
           ...(body === undefined ? {} : { "Content-Type": "application/json" }),
         },
         body: body === undefined ? undefined : JSON.stringify(body),
+        ...(binary ? { responseType: "base64" as const } : {}),
       });
     } catch (e: any) {
       throw new GraphError(0, e?.code ?? "network", `Could not reach Microsoft Graph (${e?.message ?? e}).`);

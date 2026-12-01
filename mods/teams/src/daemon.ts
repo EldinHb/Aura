@@ -16,6 +16,8 @@
 //   send {chatId, text?, html?}     → TeamsMessage
 //   markRead {chatId}               → true
 //   markUnread {chatId}             → true: the chat's last message is unread again
+//   hostedContent {chatId, messageId, contentId}
+//                                   → HostedContent {mime, dataUrl, bytes}: a Teams-hosted image
 //   viewing {viewerId, chatId|null, focused}
 //                                   → true: per viewer; no desktop notification for a chat any live
 //                                     focused viewer shows; viewed chats watched for edits
@@ -76,6 +78,7 @@ export function activate(aura: DaemonApi, opts: TeamsOptions = {}) {
     aura.rpc.handle(RPC.send, (p) => teams.send(p?.chatId, p?.text, p?.html)),
     aura.rpc.handle(RPC.markRead, (p) => teams.markRead(p?.chatId)),
     aura.rpc.handle(RPC.markUnread, (p) => teams.markUnread(p?.chatId)),
+    aura.rpc.handle(RPC.hostedContent, (p) => teams.hostedContent(p)),
     aura.rpc.handle(RPC.viewing, (p) => teams.setViewing(p?.viewerId, p?.chatId ?? null, p?.focused)),
     aura.rpc.handle(RPC.refresh, () => teams.chats(true)),
     aura.rpc.handle(RPC.agentSends, (p) => teams.agentSends(p?.chatId)),

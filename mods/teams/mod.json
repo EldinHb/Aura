@@ -67,7 +67,8 @@
       "agentSends",
       "pendingSends",
       "approveSend",
-      "rejectSend"
+      "rejectSend",
+      "hostedContent"
     ],
     "events": [
       "status",

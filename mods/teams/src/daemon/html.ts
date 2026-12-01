@@ -44,6 +44,8 @@ export function htmlToText(html: string): string {
   s = s.replace(/<attachment\b[^>]*\/?>/gi, "");
   // Teams emoji: <emoji id="smile" alt="🙂" title="Smile"></emoji>
   s = s.replace(/<emoji\b[^>]*?\balt="([^"]*)"[^>]*>(?:<\/emoji\s*>)?/gi, (_m, alt: string) => alt);
+  // A team's custom emoji (a hosted image): its name.
+  s = s.replace(/<customemoji\b[^>]*?\balt="([^"]*)"[^>]*>(?:<\/customemoji\s*>)?/gi, (_m, alt: string) => `:${alt}:`);
   s = s.replace(/<img\b[^>]*>/gi, (tag) => {
     const alt = /\balt="([^"]*)"/i.exec(tag)?.[1];
     return alt && !/^image$/i.test(alt) ? `[image: ${alt}]` : "[image]";

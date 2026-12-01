@@ -11,6 +11,7 @@ import type {
   TeamsMessage,
 } from "../shared/types";
 import { htmlToText, truncate } from "./html";
+import { attachmentText, hostedImages, toAttachment, type GraphAttachment } from "./media";
 
 // ---- Graph shapes (the fields read) ----
 
@@ -41,7 +42,7 @@ export interface GraphMessage {
   importance?: string;
   from?: GraphFrom | null;
   body?: GraphBody | null;
-  attachments?: Array<{ id?: string; name?: string | null; contentType?: string; contentUrl?: string | null }>;
+  attachments?: GraphAttachment[];
   mentions?: Array<{ id?: number; mentionText?: string; mentioned?: { user?: GraphIdentity | null } | null }>;
   eventDetail?: { "@odata.type"?: string } | null;
 }
@@ -197,13 +198,7 @@ export function toMessage(m: GraphMessage, chatId: string, meId: string | null, 
   const deleted = !!m.deletedDateTime;
   const contentType = m.body?.contentType === "html" ? "html" : "text";
   const importance = m.importance === "high" || m.importance === "urgent" ? m.importance : "normal";
-  const attachments: MessageAttachment[] = (m.attachments ?? []).map((a) => ({
-    kind: a.contentType === "reference" ? ("file" as const) : ("unknown" as const),
-    id: a.id ?? "",
-    name: a.name ?? null,
-    contentType: a.contentType ?? "unknown",
-    url: a.contentType === "reference" ? (a.contentUrl ?? null) : null,
-  }));
+  const attachments: MessageAttachment[] = (m.attachments ?? []).map(toAttachment);
   const mentions: MessageMention[] = (m.mentions ?? []).map((x) => ({
     id: x.id ?? 0,
     text: x.mentionText ?? "",
@@ -221,7 +216,7 @@ export function toMessage(m: GraphMessage, chatId: string, meId: string | null, 
     body: { contentType, content: deleted ? "" : (m.body?.content ?? "") },
     text: system ? systemEventText(m.eventDetail) : deleted ? "This message was deleted." : bodyText(m.body),
     attachments: deleted ? [] : attachments,
-    images: [],
+    images: deleted || contentType !== "html" ? [] : hostedImages(m.body?.content ?? ""),
     mentions: deleted ? [] : mentions,
     importance,
     agentSend,
@@ -242,7 +237,8 @@ export function messageLine(m: TeamsMessage): string {
   const flags = [m.mine ? "you" : null, m.agentSend ? `sent by an agent from session ${m.agentSend.sessionId}` : null, m.editedAt ? "edited" : null]
     .filter(Boolean)
     .join(", ");
-  const files = m.attachments.filter((a) => a.contentType === "reference").map((a) => `[file: ${a.name ?? "attachment"}]`);
-  const text = [m.text, ...files].filter(Boolean).join(" ");
+  // Images are "[image]" in the text already; files, cards and quotes follow it.
+  const extras = m.attachments.map(attachmentText);
+  const text = [m.text, ...extras].filter(Boolean).join(" ");
   return `[${at}] ${who}${flags ? ` (${flags})` : ""}: ${text}`;
 }

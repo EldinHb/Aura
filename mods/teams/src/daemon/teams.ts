@@ -16,6 +16,8 @@ import type {
   ChatSummary,
   ErrorKind,
   MessagesChangedEvent,
+  HostedContent,
+  HostedContentParams,
   MessagesPage,
   InboxData,
   SendRequest,
@@ -35,6 +37,7 @@ import type { SecretStore } from "./keychain";
 import { ListenerUnavailable, startListener, sweepAuthFolders, type ListenerOptions, type ListenerResult, type RunningListener } from "./listener";
 import { authorizeUrl, newPkce, parseRedirectUrl, randomPort, type Pkce, type RandomUuid, type RedirectQuery } from "./pkce";
 import { platformFor, type Platform } from "./platform";
+import { hostedContentPath, ImageCache, ImageRefused, toHostedContent, validHostedIds } from "./media";
 
 export const NOT_SIGNED_IN = "Teams is not signed in — ask the user to sign in in Aura's Teams tab.";
 /** An agent's message stopped because the session it was asked under ended. */
@@ -253,6 +256,8 @@ export class Teams {
    * of it before it was hidden.
    */
   private baselines = new Map<string, Map<string, string>>();
+  /** Hosted images fetched for this account (cleared with it). */
+  private images = new ImageCache();
   /** The last edit check `viewing` started (tests wait for it). */
   editCheck: Promise<void> = Promise.resolve();
   private ready: Promise<void>;
@@ -480,6 +485,7 @@ export class Teams {
     this.access = null;
     this.refreshing = null;
     this.baselines.clear();
+    this.images.clear();
     this.backoffUntil = 0;
     this.failAllRequests("expired", "Teams was signed out before the user answered.");
     return this.gen;
@@ -990,6 +996,53 @@ export class Teams {
     } catch {
       // best effort
     }
+  }
+
+  /**
+   * A Teams-hosted image's bytes (`hostedContent` RPC), for the signed-in user: ids checked
+   * strictly, answered from the cache when it can be, else fetched under the auth generation and
+   * the shared retry deadline; only PNG, JPEG, GIF or WebP (by their bytes) up to 5 MB.
+   */
+  async hostedContent(params: unknown): Promise<HostedContent> {
+    let ids: HostedContentParams;
+    try {
+      ids = validHostedIds(params);
+    } catch (e) {
+      throw invalid((e as Error).message);
+    }
+    await this.requireSignedIn();
+    const key = ImageCache.key(ids);
+    const hit = this.images.get(key);
+    if (hit) return hit;
+    const g = this.gen;
+    let got: { base64: string | undefined };
+    try {
+      got = await this.graph.bytes(hostedContentPath(ids), () => {
+        this.check(g);
+        this.checkBackoff();
+      });
+    } catch (e) {
+      if (e instanceof BackingOff) throw new TeamsError("rateLimited", e.message);
+      this.check(g);
+      if (e instanceof GraphError && e.status === 429) {
+        this.backOff(e);
+        throw new TeamsError("rateLimited", `Microsoft Graph asked Teams to slow down; the image can be loaded in ${Math.ceil(this.backoffLeft() / 1000)} s.`);
+      }
+      if (e instanceof GraphError && e.status === 404) throw new TeamsError("not_found", "That image is no longer in Teams.");
+      throw e;
+    }
+    this.check(g);
+    if (got.base64 === undefined) {
+      throw new TeamsError("unsupported", "Showing Teams images needs a newer Aura (its mods cannot fetch images yet). Update Aura.");
+    }
+    let image: HostedContent;
+    try {
+      image = toHostedContent(got.base64);
+    } catch (e) {
+      throw new TeamsError(e instanceof ImageRefused ? e.code : "failed", (e as Error).message);
+    }
+    this.images.set(key, image);
+    return image;
   }
 
   async markRead(chatIdRaw: unknown): Promise<boolean> {

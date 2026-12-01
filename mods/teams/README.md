@@ -250,6 +250,24 @@ names the variable that is missing or wrong, and agents get no Teams tools.
   signed out or signed in as someone else meanwhile, it is not sent and the request ends `failed`.
   A sign-in that is still starting its listener is registered at once, so a sign-out, a cancel or
   a newer sign-in stops its listener as soon as it is up.
+- **Images.** Pictures pasted into Teams and a team's custom emoji are hosted by Teams: the
+  message's HTML holds `<img src>` (or `<customemoji source>`) with
+  `https://graph.microsoft.com/v1.0/chats/{chat}/messages/{message}/hostedContents/{id}/$value`,
+  which the UI must not load (it needs the user's token). `TeamsMessage.images` lists them with
+  the ids of that URL (the message id can be another message's, as for a custom emoji); only URLs
+  of exactly that shape on graph.microsoft.com count, each id checked against a strict pattern.
+  The `hostedContent` RPC fetches the bytes with the user's token through `http.fetch`'s
+  `responseType: "base64"` (an Aura without it gets the error code `unsupported`), under the auth
+  generation and the shared retry deadline (a 429 sets it). The bytes must be PNG, JPEG, GIF or
+  WebP by their first bytes (Graph's content type is not trusted) and at most 5 MB. Fetched
+  images are kept in memory, least recently used out first, at most 100 or 32 MB, and forgotten
+  on sign-out. Paired computers may call it (the answer is image bytes, never a token).
+- **Attachments.** Graph's `attachments` become typed ones: `reference` → `file` (name, link),
+  Adaptive / hero / thumbnail cards → `card` (the card's JSON when it is JSON and at most 64 KB,
+  and a plain-text form: texts, facts, `[image]`, action titles with their URLs; nested parts read
+  20 levels deep at most, 4000 characters at most), `messageReference` (a reply's quote) and
+  `forwardedMessageReference` → `messageReference` (sender, message id, a 500-character
+  preview), anything else → `unknown` (type and name).
 
 ## Contract
 
@@ -270,6 +288,7 @@ answered).
 | `send` | `{chatId, text}` or `{chatId, html}` | `TeamsMessage` (text is escaped, newlines kept; html is sent as is) |
 | `markRead` | `{chatId}` | `true` (call when the user opens a chat) |
 | `markUnread` | `{chatId}` | `true`: the chat's last message is unread again (Graph `markChatUnreadForUser` without a read time); not announced |
+| `hostedContent` | `HostedContentParams` `{chatId, messageId, contentId}` (from `TeamsMessage.images`) | `HostedContent` `{mime, dataUrl, bytes}`: PNG, JPEG, GIF or WebP (checked by its bytes), at most `MAX_HOSTED_CONTENT_BYTES` (5 MB). Errors: `invalid` (ids), `not_found`, `unsupported_media` (not an allowed image, or too large), `rateLimited` (retry after `retryAt`), `unsupported` (Aura too old to fetch images), `signed_out`. Also from paired computers |
 | `viewing` | `{viewerId, chatId \| null, focused}` | `true`. One viewer's report (a window or view; `viewerId` random, stable while it lives). New messages in a chat get no desktop notification while ANY live viewer shows it focused (events, unread state and inbox as usual); every viewed chat (at most `MAX_WATCHED_CHATS` = 5) is watched for edits. Send it when the chat or the focus changes and again at least every `pollSeconds`; a viewer's report older than two poll intervals is ignored; `chatId: null` when it shows none or closes. Without `viewerId`: one shared viewer (older UIs) |
 | `refresh` | | `ChatsSnapshot`, read now |
 | `agentSends` | `{chatId}` | `AgentSend[]` `{messageId, chatId, sessionId, text, at, approval?, approvedBy?}` (`approval`: `"user"` approved in Aura here, `"remote"` approved in Aura on a paired computer (`approvedBy: {deviceId, deviceName}`), `"setting"` sent under "allow"; missing on older records) |
@@ -323,9 +342,22 @@ Setting `agentSending` (`AgentSending`): `"ask"` (default), `"allow"`, `"off"`. 
 boolean `agentsMaySend` of 0.1; a stored `agentsMaySend: false` becomes `"off"` at start-up.
 
 `TeamsMessage`: `{id, chatId, kind: message|system, from{id, name, kind} | null, mine, at, editedAt,
-deleted, body{contentType: html|text, content}, text, attachments[{id, name, contentType, url}],
-mentions[{id, text, userId}], importance, agentSend}`. `body.content` is Teams' HTML as Graph gives
-it: sanitise before rendering. `text` is plain text.
+deleted, body{contentType: html|text, content}, text, attachments, images, mentions[{id, text,
+userId}], importance, agentSend}`. `body.content` is Teams' HTML as Graph gives it: sanitise before
+rendering. `text` is plain text (`[image]` for an image, `:name:` for a custom emoji).
+
+`attachments`: `MessageAttachment[]`, by `kind`; every one has `{id, name, contentType, url}`:
+- `file`: a shared file; `url` opens it.
+- `card`: `{cardType: adaptive|hero|thumbnail, content, text}`: `content` is the card's JSON (null
+  when not JSON or over `MAX_CARD_BYTES`, 64 KB), `text` its plain-text form.
+- `messageReference`: `{forwarded, reference: {messageId, from, preview}}`: a reply's quote, or a
+  forwarded message.
+- `unknown`: only the base fields.
+
+`images`: `MessageImage[]` `{index, element: img|customemoji, chatId, messageId, contentId, alt}`:
+the Teams-hosted images of `body.content`. `index` is the element's place among the body's `<img>`
+and `<customemoji>` elements in document order (from 0; elements that are not hosted images have
+no entry). Get the bytes with `hostedContent`; never load the HTML's URL.
 
 ## Agent tools
 
@@ -337,7 +369,9 @@ plain text.
   message. Uses the cached list when it is fresh (two poll intervals), else reads it.
 - `teams_read_chat {chatId, limit?}` (read-only): the newest `limit` messages (default 30, at most
   200), oldest first, `[YYYY-MM-DD HH:MM UTC] Sender (you, sent by an agent from session …): text`.
-  Does not mark the chat read.
+  The text has `[image]` (or `[image: alt]`) where a picture is, then each attachment: `[file:
+  name]`, `[card: title | text | Fact: value | Action (url)]`, `(replying to Ann: "…")` or
+  `(forwarded from Ann: "…")`. Does not mark the chat read.
 - `teams_send_message {chatId, text}` (destructive): sends as the user, depending on the setting
   `agentSending`:
   - `"ask"` (default): the message waits for the user (`sendRequest` event, desktop notification,
