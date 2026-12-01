@@ -2,9 +2,13 @@
 // with DOMParser (an inert document: nothing in it runs or loads) and rebuilt from an allowlist
 // of tags, with no attributes at all except a link's href, and only http(s) and mailto links.
 // Everything else is dropped (scripts, styles, frames, forms, SVG …) or unwrapped to its text.
-// No HTML string from a message ever reaches the page.
+// Images: one the daemon half lists as Teams-hosted (TeamsMessage.images, by its place among the
+// body's <img>/<customemoji>) is shown from its bytes (media.tsx); any other is a placeholder with
+// an "Open" link. No HTML string from a message ever reaches the page, and no URL of it an <img>.
 import { createElement, type ReactNode } from "react";
 import { openExternal } from "@aura/host";
+import type { MessageImage } from "../shared/types";
+import { ExternalImage, HostedImage } from "./media";
 
 /** Kept as themselves, without attributes. */
 const KEEP = new Set(["p", "br", "b", "strong", "i", "em", "u", "s", "ul", "ol", "li", "code", "pre", "blockquote", "span", "div"]);
@@ -35,24 +39,37 @@ export function safeHref(raw: string | null): string | null {
   return url.protocol === "http:" || url.protocol === "https:" || url.protocol === "mailto:" ? url.href : null;
 }
 
-function children(node: Node, depth: number): ReactNode[] {
+/** Per body: the Teams-hosted images, by their element. */
+interface Env {
+  hosted: Map<Element, MessageImage>;
+}
+
+function children(node: Node, depth: number, env: Env): ReactNode[] {
   const out: ReactNode[] = [];
   node.childNodes.forEach((child, i) => {
-    const r = build(child, depth, i);
+    const r = build(child, depth, i, env);
     if (r !== null && r !== "") out.push(r);
   });
   return out;
 }
 
-function build(node: Node, depth: number, key: number): ReactNode {
+function build(node: Node, depth: number, key: number, env: Env): ReactNode {
   if (node.nodeType === 3) return node.textContent ?? "";
   if (node.nodeType !== 1) return null;
   const el = node as Element;
   const tag = el.localName.toLowerCase();
   if (DROP.has(tag)) return null;
   if (depth >= MAX_DEPTH) return el.textContent ?? "";
-  const kids = () => children(el, depth + 1);
-  if (tag === "img") return createElement("span", { key, className: "teams-placeholder" }, "[image]");
+  const kids = () => children(el, depth + 1, env);
+  if (tag === "img" || tag === "customemoji") {
+    // Only an image the daemon half named as Teams-hosted is shown, from its bytes; the URL in
+    // the HTML is never loaded.
+    const hosted = env.hosted.get(el);
+    const alt = el.getAttribute("alt") || el.getAttribute("title");
+    if (hosted) return createElement(HostedImage, { key, image: hosted, alt: hosted.alt ?? alt, emoji: hosted.element === "customemoji" });
+    if (tag === "customemoji") return alt ?? "";
+    return createElement(ExternalImage, { key, src: el.getAttribute("src"), alt });
+  }
   if (tag === "emoji") return el.getAttribute("alt") || el.textContent || "";
   if (tag === "at") return createElement("span", { key, className: "teams-mention" }, el.textContent ?? "");
   if (tag === "a") {
@@ -82,8 +99,15 @@ function build(node: Node, depth: number, key: number): ReactNode {
 }
 
 /** A Teams message body as React nodes; `html` false: plain text with its line breaks. */
-export function renderBody(content: string, html: boolean): ReactNode {
+export function renderBody(content: string, html: boolean, images: readonly MessageImage[] = []): ReactNode {
   if (!html) return content;
   const doc = new DOMParser().parseFromString(`<!doctype html><body>${content}`, "text/html");
-  return children(doc.body, 0);
+  // The daemon half numbers the body's <img> and <customemoji> in document order.
+  const all = doc.body.querySelectorAll("img, customemoji");
+  const hosted = new Map<Element, MessageImage>();
+  for (const image of Array.isArray(images) ? images : []) {
+    const el = Number.isInteger(image?.index) ? all[image.index] : undefined;
+    if (el && el.localName.toLowerCase() === image.element) hosted.set(el, image);
+  }
+  return children(doc.body, 0, { hosted });
 }

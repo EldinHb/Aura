@@ -41,10 +41,14 @@ describe("renderBody", () => {
     expect(root.textContent).toBe("poverlaydb");
   });
 
-  it("shows images as a placeholder and never loads them", () => {
-    const root = html(`<img src="https://evil.example/track.gif" onerror="alert(1)"><img src="data:image/png;base64,AAAA">`);
+  it("shows images not hosted by Teams as a placeholder, never loaded; http(s) ones get an Open link", () => {
+    const root = html(`<img src="https://evil.example/track.gif" onerror="alert(1)" alt="chart"><img src="data:image/png;base64,AAAA"><img src="javascript:alert(1)"><img src="//evil.example/x.png">`);
     expect(root.querySelectorAll("img")).toHaveLength(0);
-    expect(root.textContent).toBe("[image][image]");
+    expect(root.textContent).toBe("[chart]Open[image][image][image]");
+    const links = [...root.querySelectorAll("a")];
+    expect(links.map((a) => a.getAttribute("href"))).toEqual(["https://evil.example/track.gif"]);
+    fireEvent.click(links[0]);
+    expect(opened).toEqual(["https://evil.example/track.gif"]);
   });
 
   it("allows http, https and mailto links only, opened outside Aura", () => {

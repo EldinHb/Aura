@@ -5,7 +5,8 @@ import { Fragment, useEffect, useLayoutEffect, useRef, useState, type ReactNode 
 import clsx from "clsx";
 import type { ViewProps } from "@aura/mod-sdk/ui";
 import { ExternalLink, exactTime, useStore } from "@aura/host";
-import type { AgentSend, MessageAttachment, TeamsMessage } from "../shared/types";
+import type { AgentSend, TeamsMessage } from "../shared/types";
+import { Attachments, Quotes } from "./Attachments";
 import { PersonAvatar } from "./Avatar";
 import { Composer } from "./Composer";
 import { ApprovalCards, useSessionName } from "./SendApproval";
@@ -250,10 +251,10 @@ function Message({ m, first }: { m: TeamsMessage; first: boolean }) {
         <div className="teams-bubble-row">
           {!first && <span className="teams-hover-time">{time}</span>}
           <div className={clsx("teams-bubble", m.deleted && "teams-deleted")}>
-            {m.deleted ? "This message was deleted" : <Body m={m} />}
+            {m.deleted ? "This message was deleted" : <><Quotes items={m.attachments} /><Body m={m} /></>}
           </div>
         </div>
-        {!m.deleted && m.attachments.length > 0 && <Attachments items={m.attachments} />}
+        {!m.deleted && m.attachments.length > 0 && <Attachments chatId={m.chatId} items={m.attachments} />}
         {m.agentSend && <AgentLabel send={m.agentSend} />}
       </div>
     </div>
@@ -262,28 +263,10 @@ function Message({ m, first }: { m: TeamsMessage; first: boolean }) {
 
 function Body({ m }: { m: TeamsMessage }) {
   const html = m.body.contentType === "html";
-  const nodes = renderBody(m.body.content, html);
+  const nodes = renderBody(m.body.content, html, m.images);
   const empty = Array.isArray(nodes) ? nodes.length === 0 : !nodes;
   if (empty) return <div className="teams-body teams-text">{m.text}</div>;
   return <div className={clsx("teams-body", !html && "teams-text")}>{nodes}</div>;
-}
-
-function Attachments({ items }: { items: MessageAttachment[] }) {
-  const shown = items.filter((a) => a.contentType !== "messageReference" && (a.name || a.url));
-  if (shown.length === 0) return null;
-  return (
-    <div className="teams-files">
-      {shown.map((a) => {
-        const href = safeHref(a.url);
-        const label = <><span aria-hidden>📎</span> {a.name ?? "Attachment"}</>;
-        return href ? (
-          <ExternalLink key={a.id} href={href} className="chip teams-file" title={`Open ${a.name ?? "the attachment"}`}>{label}</ExternalLink>
-        ) : (
-          <span key={a.id} className="chip teams-file">{label}</span>
-        );
-      })}
-    </div>
-  );
 }
 
 /**

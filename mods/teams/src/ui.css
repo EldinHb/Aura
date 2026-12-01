@@ -131,9 +131,84 @@
 .teams-msg-own .teams-body a { color: inherit; text-decoration: underline; }
 .teams-mention { font-weight: 500; color: var(--md-primary); }
 .teams-msg-own .teams-mention { color: inherit; text-decoration: underline; }
-.teams-files { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 4px; max-width: 100%; }
-.teams-file { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; text-decoration: none; }
-a.teams-file:hover { border-color: var(--md-outline); color: var(--fg); }
+/* Images: Teams-hosted ones from their bytes (data: URLs built in media.tsx), others a placeholder. */
+.teams-image { display: block; margin: 4px 0; padding: 0; border: none; border-radius: var(--shape-sm); background: none; cursor: zoom-in; max-width: 100%; }
+.teams-image img { display: block; max-width: min(100%, 360px); max-height: 320px; border-radius: var(--shape-sm); object-fit: contain; }
+.teams-image-box { display: block; width: 240px; max-width: 100%; height: 140px; margin: 4px 0; border-radius: var(--shape-sm); background: var(--md-surface-container-high); animation: teams-shimmer 1.4s ease-in-out infinite; }
+.teams-image-failed { display: inline-flex; flex-wrap: wrap; align-items: baseline; gap: 6px; font-size: var(--fs-label-s); color: var(--fg-dim); }
+.teams-image-external { display: inline-flex; align-items: baseline; gap: 6px; }
+.teams-image-external a { font-size: var(--fs-label-s); }
+.teams-emoji { width: 20px; height: 20px; vertical-align: -4px; object-fit: contain; }
+.teams-emoji-box { display: inline-block; width: 20px; height: 20px; vertical-align: -4px; border-radius: var(--shape-xs); background: var(--md-surface-container-high); }
+.teams-viewer { display: flex; justify-content: center; max-height: 78vh; overflow: auto; }
+.teams-viewer img { max-width: 100%; height: auto; object-fit: contain; }
+
+/* Quoted messages, inside the bubble above the text. */
+.teams-quote { display: flex; flex-direction: column; gap: 1px; margin: 0 0 6px; padding: 4px 10px; border-left: 3px solid var(--md-outline); border-radius: 0 var(--shape-xs) var(--shape-xs) 0; background: color-mix(in srgb, var(--fg) 6%, transparent); font-size: var(--fs-label-m); min-width: 0; }
+.teams-quote-from { font-weight: 600; }
+.teams-quote-text { color: var(--fg-muted); overflow: hidden; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; line-clamp: 3; overflow-wrap: anywhere; }
+.teams-msg-own .teams-quote-text { color: inherit; opacity: 0.8; }
+
+/* Cards and files under the bubble. */
+.teams-attachments { display: flex; flex-direction: column; gap: 6px; margin-top: 4px; max-width: min(560px, 100%); min-width: 0; }
+.teams-msg-own .teams-attachments { align-items: flex-end; }
+.teams-files { display: flex; flex-wrap: wrap; gap: 6px; max-width: 100%; }
+.teams-file { display: inline-flex; align-items: center; gap: 8px; max-width: 100%; min-width: 0; padding: 6px 10px; border: 1px solid var(--md-outline-variant); border-radius: var(--shape-sm); background: var(--md-surface-container); color: var(--fg); font-size: var(--fs-label-m); text-decoration: none; }
+a.teams-file:hover { border-color: var(--md-outline); background: color-mix(in srgb, var(--md-on-surface) 6%, var(--md-surface-container)); }
+.teams-file-icon { position: relative; flex: none; display: inline-flex; color: var(--fg-muted); }
+.teams-file-ext { position: absolute; left: -3px; bottom: 1px; padding: 0 2px; border-radius: 2px; font-size: 7px; font-weight: 700; line-height: 9px; color: var(--md-surface-container); background: var(--fg-muted); }
+.teams-file-red .teams-file-ext { background: var(--md-error); }
+.teams-file-red { color: var(--md-error); }
+.teams-file-blue .teams-file-ext { background: var(--md-primary); }
+.teams-file-blue { color: var(--md-primary); }
+.teams-file-green .teams-file-ext { background: var(--md-success); }
+.teams-file-green { color: var(--md-success); }
+.teams-file-orange .teams-file-ext { background: var(--md-tertiary); }
+.teams-file-orange { color: var(--md-tertiary); }
+.teams-file-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+.teams-card { display: flex; flex-direction: column; gap: 8px; width: 100%; box-sizing: border-box; padding: 12px 14px; border: 1px solid var(--md-outline-variant); border-radius: var(--shape-md); background: var(--md-surface-container-low); color: var(--fg); font-size: 13px; line-height: 1.45; min-width: 0; overflow: hidden; }
+.teams-card-thumb { flex-direction: row; align-items: flex-start; }
+.teams-card-text { min-width: 0; overflow-wrap: anywhere; }
+.teams-card-text a, .teams-card a { color: var(--accent-2); text-decoration: none; }
+.teams-card-text a:hover, .teams-card a:hover { text-decoration: underline; }
+.teams-card-nowrap { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.teams-card-size-small { font-size: var(--fs-label-m); }
+.teams-card-size-medium { font-size: 15px; }
+.teams-card-size-large { font-size: 18px; line-height: 1.3; }
+.teams-card-size-extralarge { font-size: 22px; line-height: 1.25; }
+.teams-card-weight-lighter { font-weight: 300; }
+.teams-card-weight-bolder { font-weight: 600; }
+.teams-card-subtle { color: var(--fg-muted); }
+.teams-card-color-accent { color: var(--md-primary); }
+.teams-card-color-good { color: var(--md-success); }
+.teams-card-color-warning { color: var(--md-tertiary); }
+.teams-card-color-attention { color: var(--md-error); }
+.teams-card-color-light { color: var(--fg-muted); }
+.teams-card-align-center { text-align: center; }
+.teams-card-align-right { text-align: right; }
+.teams-card-italic { font-style: italic; }
+.teams-card-strike { text-decoration: line-through; }
+.teams-card-underline { text-decoration: underline; }
+.teams-card-highlight { background: color-mix(in srgb, var(--md-tertiary) 25%, transparent); }
+.teams-card-container { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
+.teams-card-style-emphasis { padding: 8px 10px; border-radius: var(--shape-sm); background: var(--md-surface-container-high); }
+.teams-card-style-good, .teams-card-style-attention, .teams-card-style-warning, .teams-card-style-accent { padding: 8px 10px; border-radius: var(--shape-sm); border-left: 3px solid var(--md-outline); background: var(--md-surface-container-high); }
+.teams-card-style-good { border-left-color: var(--md-success); }
+.teams-card-style-attention { border-left-color: var(--md-error); }
+.teams-card-style-warning { border-left-color: var(--md-tertiary); }
+.teams-card-style-accent { border-left-color: var(--md-primary); }
+.teams-card-columns { display: flex; gap: 12px; min-width: 0; }
+.teams-card-column { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
+.teams-card-facts { display: grid; grid-template-columns: auto 1fr; gap: 2px 12px; margin: 0; min-width: 0; }
+.teams-card-facts dt { font-weight: 600; overflow-wrap: anywhere; }
+.teams-card-facts dd { margin: 0; color: var(--fg-muted); overflow-wrap: anywhere; }
+.teams-card-image, .teams-card-imageset, .teams-card-hero-images { display: flex; flex-wrap: wrap; gap: 6px; min-width: 0; }
+.teams-card-hero-text { display: flex; flex-direction: column; gap: 6px; min-width: 0; flex: 1; }
+.teams-card-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.teams-card-actions > a { font-size: var(--fs-label-m); }
+.teams-card-action { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.teams-card-unsupported { margin: 0; font-size: var(--fs-label-s); font-style: italic; color: var(--fg-dim); }
 
 .teams-agent { display: flex; align-items: center; gap: 4px; max-width: 100%; margin-top: 2px; font-size: var(--fs-label-s); color: var(--fg-muted); min-width: 0; }
 .teams-agent-glyph { flex: none; }
@@ -205,10 +280,10 @@ a.teams-file:hover { border-color: var(--md-outline); color: var(--fg); }
 .teams-pick-text { display: flex; flex-direction: column; min-width: 0; }
 
 /* Keyboard focus inside the mod, as Aura's own controls draw it. */
-.teams-row:focus-visible, .teams-waiting:focus-visible, .teams-status:focus-visible, .teams-link-btn:focus-visible, .teams-agent-session:focus-visible { outline: 2px solid var(--md-primary); outline-offset: 1px; }
+.teams-row:focus-visible, .teams-waiting:focus-visible, .teams-status:focus-visible, .teams-link-btn:focus-visible, .teams-image:focus-visible, .teams-file:focus-visible, .teams-agent-session:focus-visible { outline: 2px solid var(--md-primary); outline-offset: 1px; }
 
 @media (prefers-reduced-motion: reduce) {
   .teams-row, .teams-composer textarea { transition: none; }
   .teams-flash { display: none; }
-  .teams-skel-avatar, .teams-skel-bar, .teams-skel-bubble, .teams-spinner { animation: none; }
+  .teams-skel-avatar, .teams-skel-bar, .teams-skel-bubble, .teams-spinner, .teams-image-box { animation: none; }
 }

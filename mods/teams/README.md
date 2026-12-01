@@ -119,8 +119,22 @@ names the variable that is missing or wrong, and agents get no Teams tools.
 - `src/ui/html.tsx`: message bodies. Teams HTML is parsed with DOMParser (inert) and rebuilt as
   React elements from an allowlist (p, br, b/strong, i/em, u, s, ul/ol/li, code, pre,
   blockquote, span, div); no attributes survive except an http(s)/mailto `href`, opened with
-  `openExternal`; scripts, styles, frames, forms, SVG and MathML are dropped with their content;
-  images show as "[image]". No message HTML is ever set as HTML.
+  `openExternal`; scripts, styles, frames, forms, SVG and MathML are dropped with their content.
+  No message HTML is ever set as HTML.
+- `src/ui/media.tsx`: images. One listed in `TeamsMessage.images` (by its place among the body's
+  `<img>`/`<customemoji>`) is fetched with `hostedContent` when it scrolls into view and shown
+  only as a `data:image/(png|jpeg|gif|webp);base64,` URL rebuilt from the answer (a click opens
+  it full size); loading and failed (Retry) states, a plain placeholder on an Aura too old to
+  serve images. Any other image is never loaded: "[alt]" with an "Open" link for http(s).
+- `src/ui/cards.tsx`: Adaptive Cards (TextBlock with size/weight/color/subtle/wrap and
+  markdown-lite, RichTextBlock/TextRun, Container, ColumnSet/Column, FactSet, Image, ImageSet,
+  ActionSet; the card's `fallback`) and hero/thumbnail cards. Own-property reads only, text never
+  HTML, Action.OpenUrl for http(s)/mailto via `openExternal`, other actions disabled with "Open in
+  Teams", depth 12 / 400 elements / 256 KB caps; anything else says "Unsupported card content".
+  Card images are placeholders with a link.
+- `src/ui/Attachments.tsx`: quoted and forwarded messages as a quote block in the bubble, cards
+  (a card the daemon passes without `content` shows its `text` and "Open in Teams"), and files as
+  chips with a type icon that open their link outside Aura.
 - `src/ui.css`: every class `teams-` prefixed (`src/test/css-prefix.test.ts` checks it).
 
 ## Data
