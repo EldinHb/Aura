@@ -8,6 +8,7 @@ import clsx from "clsx";
 import { Modal, openExternal } from "@aura/host";
 import { MAX_HOSTED_CONTENT_BYTES, RPC, type HostedContent, type HostedContentParams } from "../shared/types";
 import { getCtx } from "./ctx";
+import { useTeams } from "./store";
 
 const MIMES = new Set(["image/png", "image/jpeg", "image/gif", "image/webp"]);
 const DATA_URL = /^data:(image\/(?:png|jpeg|gif|webp));base64,([A-Za-z0-9+/]+={0,2})$/;
@@ -28,36 +29,118 @@ export function imageSrc(answer: unknown): string | null {
 }
 
 const keyOf = (p: HostedContentParams) => `${p.chatId}\n${p.messageId}\n${p.contentId}`;
-/** Images read this session (the daemon half caches too); the oldest go after 150. */
-const cache = new Map<string, Promise<string>>();
-const MAX_CACHED = 150;
+
+/** The images of this account, newest use last; their `src` lengths together stay under the budget. */
+export const MAX_CACHE_CHARS = 64 * 1024 * 1024;
+/** Images asked of the daemon half at the same time; the rest wait their turn. */
+export const MAX_LOADING = 4;
+
+let cacheAccount = -1;
+const cached = new Map<string, string>();
+let cachedChars = 0;
+/** Loads asked for (queued or running), shared by everyone showing the same image. */
+const pending = new Map<string, Promise<string>>();
+const queue: Array<() => void> = [];
+let running = 0;
+
+class Dropped extends Error {
+  constructor() {
+    super("signed out");
+  }
+}
+
+/** Forgets every image, and every load still waiting or running: after sign-out nothing of it shows. */
+export function clearImageCache() {
+  cached.clear();
+  cachedChars = 0;
+  pending.clear();
+  queue.length = 0;
+  running = 0;
+  cacheAccount = useTeams.getState().account;
+}
+
+/** The cache belongs to the account it was filled for; another account (or none) starts it over. */
+function sameAccount(): number {
+  const account = useTeams.getState().account;
+  if (account !== cacheAccount) clearImageCache();
+  return account;
+}
+
+/** Clears the images on sign-out and on a sign-in as another account; returns the disposer. */
+export function watchImageAccount(): () => void {
+  return useTeams.subscribe((s, prev) => {
+    if (s.account !== prev.account) clearImageCache();
+  });
+}
+
+function remember(key: string, src: string) {
+  if (src.length > MAX_CACHE_CHARS) return;
+  const old = cached.get(key);
+  if (old !== undefined) {
+    cached.delete(key);
+    cachedChars -= old.length;
+  }
+  cached.set(key, src);
+  cachedChars += src.length;
+  for (const [k, v] of cached) {
+    if (cachedChars <= MAX_CACHE_CHARS) break;
+    cached.delete(k);
+    cachedChars -= v.length;
+  }
+}
+
+function next() {
+  while (running < MAX_LOADING && queue.length > 0) queue.shift()!();
+}
 
 /**
  * Rejects with the daemon half's reason and `code`: "unsupported" (an Aura without image support),
  * "not_found", "unsupported_media" (not PNG/JPEG/GIF/WebP, or over 5 MB) are final; others
- * ("rateLimited", "signed_out", network trouble) can be retried.
+ * ("rateLimited", "signed_out", network trouble) can be retried. An answer that arrives after a
+ * sign-out or account change is dropped.
  */
 export function loadHosted(p: HostedContentParams): Promise<string> {
+  const account = sameAccount();
   const key = keyOf(p);
-  const known = cache.get(key);
+  const hit = cached.get(key);
+  if (hit !== undefined) {
+    // Used again: newest.
+    cached.delete(key);
+    cached.set(key, hit);
+    return Promise.resolve(hit);
+  }
+  const known = pending.get(key);
   if (known) return known;
   const ctx = getCtx();
   if (!ctx) return Promise.reject(new Error("not connected"));
   const params: HostedContentParams = { chatId: p.chatId, messageId: p.messageId, contentId: p.contentId };
-  const loading = ctx.rpc<HostedContent>(RPC.hostedContent, params).then((answer) => {
-    const src = imageSrc(answer);
-    if (!src) throw new Error("not an image Aura shows");
-    return src;
+  const loading = new Promise<string>((resolve, reject) => {
+    queue.push(() => {
+      if (useTeams.getState().account !== account) return reject(new Dropped());
+      running++;
+      ctx.rpc<HostedContent>(RPC.hostedContent, params).then((answer) => {
+        if (useTeams.getState().account !== account || cacheAccount !== account) throw new Dropped();
+        const src = imageSrc(answer);
+        if (!src) throw new Error("not an image Aura shows");
+        remember(key, src);
+        return src;
+      }).then(resolve, reject).finally(() => {
+        // A cleared cache reset the count; only loads of this account give their turn back.
+        if (cacheAccount === account) running = Math.max(0, running - 1);
+        if (pending.get(key) === loading) pending.delete(key);
+        next();
+      });
+    });
+    next();
   });
   // A failure is not kept: Retry asks again.
-  loading.catch(() => cache.delete(key));
-  cache.set(key, loading);
-  if (cache.size > MAX_CACHED) cache.delete(cache.keys().next().value!);
+  loading.catch(() => {});
+  pending.set(key, loading);
   return loading;
 }
 
-/** For tests. */
-export const clearImageCache = () => cache.clear();
+/** For tests: what the cache holds. */
+export const imageCacheSize = () => ({ images: cached.size, chars: cachedChars, loading: running, queued: queue.length });
 
 /** True once `el` is (near) the visible part of the page; at once where nothing can tell. */
 function useVisible<T extends Element>(): [React.RefObject<T | null>, boolean] {
@@ -94,14 +177,17 @@ export function HostedImage({ image, alt, emoji = false, size = "auto" }: {
   const [state, setState] = useState<State>({ kind: "waiting" });
   const [attempt, setAttempt] = useState(0);
   const label = alt?.trim() || (emoji ? "emoji" : "image");
+  // Another account (or none): what this showed goes, and it is asked for again under the new one.
+  const account = useTeams((s) => s.account);
   useEffect(() => {
+    setState({ kind: "waiting" });
     if (!visible) return;
     let live = true;
     setState({ kind: "loading" });
     loadHosted(image).then(
       (src) => live && setState({ kind: "ready", src }),
       (e: unknown) => {
-        if (!live) return;
+        if (!live || e instanceof Dropped) return;
         const code = (e as { code?: unknown })?.code ?? (e as { data?: { code?: unknown } })?.data?.code;
         setState({ kind: "failed", reason: e instanceof Error ? e.message : String(e), final: typeof code === "string" ? (FINAL.get(code) ?? null) : null });
       },
@@ -109,13 +195,13 @@ export function HostedImage({ image, alt, emoji = false, size = "auto" }: {
     return () => {
       live = false;
     };
-  }, [visible, image.chatId, image.messageId, image.contentId, attempt]);
+  }, [visible, image.chatId, image.messageId, image.contentId, attempt, account]);
 
   if (state.kind === "ready") {
     if (emoji) return <img className="teams-emoji" src={state.src} alt={label} title={label} />;
     return (
       <button type="button" className={clsx("teams-image", size !== "auto" && `teams-image-${size}`)} title={`${label} — open full size`} aria-label={`${label}, open full size`}
-        onClick={() => getCtx()?.openDialog(IMAGE_DIALOG, { src: state.src, alt: label })}>
+        onClick={() => getCtx()?.openDialog(IMAGE_DIALOG, { src: state.src, alt: label, account })}>
         <img src={state.src} alt={label} />
       </button>
     );
@@ -134,10 +220,19 @@ export function HostedImage({ image, alt, emoji = false, size = "auto" }: {
 
 export const IMAGE_DIALOG = "image";
 
-/** The full-size viewer (Aura's dialog slot): it shows only a src that is still a data:image URL. */
-export function ImageDialog({ props, close }: DialogProps<{ src?: unknown; alt?: unknown }>) {
-  const src = typeof props?.src === "string" && DATA_URL.test(props.src) ? props.src : null;
+/**
+ * The full-size viewer (Aura's dialog slot): it shows only a src that is still a data:image URL,
+ * and only while the account it was opened under is the one shown.
+ */
+export function ImageDialog({ props, close }: DialogProps<{ src?: unknown; alt?: unknown; account?: unknown }>) {
+  // Opened under one account: signing out or switching account closes it with what it shows.
+  const gone = useTeams((s) => s.account !== props?.account);
+  useEffect(() => {
+    if (gone) close();
+  }, [gone, close]);
+  const src = !gone && typeof props?.src === "string" && DATA_URL.test(props.src) ? props.src : null;
   const alt = typeof props?.alt === "string" ? props.alt : "image";
+  if (gone) return null;
   return (
     <Modal title={alt} width={960} onClose={close}>
       <div className="teams-viewer">{src ? <img src={src} alt={alt} /> : <span className="teams-placeholder">[{alt}]</span>}</div>

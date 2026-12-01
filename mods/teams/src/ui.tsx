@@ -7,7 +7,7 @@ import { openExternal } from "@aura/host";
 import "./ui.css";
 import { setCtx } from "./ui/ctx";
 import { ChatView } from "./ui/ChatView";
-import { IMAGE_DIALOG, ImageDialog } from "./ui/media";
+import { clearImageCache, IMAGE_DIALOG, ImageDialog, watchImageAccount } from "./ui/media";
 import { ChatPicker, PICKER_DIALOG } from "./ui/ChatPicker";
 import { openInboxItem, TeamsInboxItem } from "./ui/InboxItem";
 import { openLatestUnread, showTab, StatusItem, TAB_ID } from "./ui/StatusItem";
@@ -45,6 +45,7 @@ export function activate(ctx: UiApi) {
     ctx.ui.sidebarTab({ id: TAB_ID, title: "Teams", order: 50, component: TeamsTab }),
     ctx.ui.view({ id: CHAT_VIEW, title: "Teams", component: ChatView }),
     ctx.ui.dialog({ id: IMAGE_DIALOG, component: ImageDialog }),
+    watchImageAccount(),
     ctx.ui.statusBarItem({ id: "unread", order: 50, component: StatusItem }),
     ctx.ui.dialog({ id: PICKER_DIALOG, component: ChatPicker }),
     ctx.ui.inboxRenderer({ component: TeamsInboxItem, open: openInboxItem }),
@@ -140,6 +141,7 @@ export function activate(ctx: UiApi) {
   return () => {
     off.forEach((dispose) => dispose());
     useTeams.setState(initialState);
+    clearImageCache();
     setCtx(null);
   };
 }

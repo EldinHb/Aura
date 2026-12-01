@@ -7,7 +7,8 @@ import { RPC, type MessageImage } from "../shared/types";
 import { fakeCtx } from "../test/ctx";
 import { setCtx } from "./ctx";
 import { renderBody } from "./html";
-import { clearImageCache, HostedImage, IMAGE_DIALOG, ImageDialog, imageSrc } from "./media";
+import { clearImageCache, HostedImage, IMAGE_DIALOG, ImageDialog, imageCacheSize, imageSrc, loadHosted, MAX_CACHE_CHARS, MAX_LOADING, watchImageAccount } from "./media";
+import { useTeams } from "./store";
 
 const PNG = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
 const ok = { mime: "image/png", dataUrl: `data:image/png;base64,${PNG}`, bytes: 70 };
@@ -51,7 +52,7 @@ describe("HostedImage", () => {
     await act(async () => answer(ok));
     expect(srcs()).toEqual([`data:image/png;base64,${PNG}`]);
     fireEvent.click(screen.getByRole("button", { name: "screenshot, open full size" }));
-    expect(dialogs).toEqual([{ id: IMAGE_DIALOG, props: { src: `data:image/png;base64,${PNG}`, alt: "screenshot" } }]);
+    expect(dialogs).toEqual([{ id: IMAGE_DIALOG, props: { src: `data:image/png;base64,${PNG}`, alt: "screenshot", account: useTeams.getState().account } }]);
     render(<ImageDialog props={dialogs[0].props} close={() => {}} />);
     expect(screen.getByRole("dialog", { name: "screenshot" }).querySelector("img")?.getAttribute("src")).toBe(`data:image/png;base64,${PNG}`);
   });
@@ -136,5 +137,87 @@ describe("HostedImage", () => {
     expect(srcs()).toHaveLength(3);
     expect(document.querySelector("img.teams-emoji")?.getAttribute("alt")).toBe("party");
     expect(screen.getByText("[ext]")).toBeTruthy();
+  });
+});
+
+describe("image cache", () => {
+  beforeEach(() => clearImageCache());
+  afterEach(() => {
+    cleanup();
+    setCtx(null);
+  });
+
+  const p = (contentId: string) => ({ chatId: "c1", messageId: "m1", contentId });
+  /** A valid answer whose src is about `chars` long. */
+  const big = (chars: number) => ({ mime: "image/png", dataUrl: `data:image/png;base64,${"A".repeat(chars - 22 - ((chars - 22) % 4))}`, bytes: 1 });
+
+  it("sign-out (an account change) clears it, drops answers still on the way, and closes the viewer", async () => {
+    const off = watchImageAccount();
+    let late!: (v: unknown) => void;
+    const { rpc } = fakeCtx({ [RPC.hostedContent]: (q: { contentId: string }) => (q.contentId === "late" ? new Promise((r) => (late = r)) : ok) });
+    await loadHosted(p("a"));
+    expect(imageCacheSize().images).toBe(1);
+    const stale = loadHosted(p("late"));
+    const close = vi.fn();
+    render(<ImageDialog props={{ src: `data:image/png;base64,${PNG}`, alt: "x", account: useTeams.getState().account }} close={close} />);
+    expect(srcs()).toHaveLength(1);
+    act(() => useTeams.setState({ account: useTeams.getState().account + 1 }));
+    expect(imageCacheSize()).toEqual({ images: 0, chars: 0, loading: 0, queued: 0 });
+    expect(close).toHaveBeenCalled();
+    expect(srcs()).toEqual([]);
+    late(ok);
+    await expect(stale).rejects.toThrow("signed out");
+    expect(imageCacheSize().images).toBe(0);
+    // Asked again under the new account: the daemon half is asked again.
+    await loadHosted(p("a"));
+    expect(rpc.mock.calls.filter(([, q]) => (q as { contentId: string }).contentId === "a")).toHaveLength(2);
+    off();
+  });
+
+  it("a shown image loads again under the new account", async () => {
+    const { rpc } = fakeCtx({ [RPC.hostedContent]: ok });
+    render(<HostedImage image={hosted()} alt="pic" />);
+    await act(async () => {});
+    expect(srcs()).toHaveLength(1);
+    await act(async () => useTeams.setState({ account: useTeams.getState().account + 1 }));
+    expect(rpc.mock.calls.filter(([n]) => n === RPC.hostedContent)).toHaveLength(2);
+  });
+
+  it("is weighted by size: it stays under its budget, the least recently used go first", async () => {
+    const each = 6_500_000; // about a 5 MB image
+    const fits = Math.floor(MAX_CACHE_CHARS / each);
+    fakeCtx({ [RPC.hostedContent]: () => big(each) });
+    await loadHosted(p("first"));
+    for (let i = 1; i < fits; i++) await loadHosted(p(`i${i}`));
+    await loadHosted(p("first")); // used again: newest
+    await loadHosted(p("one-more"));
+    expect(imageCacheSize().images).toBe(fits);
+    expect(imageCacheSize().chars).toBeLessThanOrEqual(MAX_CACHE_CHARS);
+    const { rpc } = fakeCtx({ [RPC.hostedContent]: () => big(each) });
+    await loadHosted(p("first"));
+    expect(rpc).not.toHaveBeenCalled();
+    await loadHosted(p("i1")); // the least recently used went
+    expect(rpc).toHaveBeenCalledTimes(1);
+  });
+
+  it("asks at most four images at a time; the rest wait their turn", async () => {
+    const answers: Array<() => void> = [];
+    const { rpc } = fakeCtx({ [RPC.hostedContent]: () => new Promise((r) => answers.push(() => r(ok))) });
+    const all = Array.from({ length: 10 }, (_, i) => loadHosted(p(`i${i}`)));
+    await act(async () => {});
+    expect(rpc).toHaveBeenCalledTimes(MAX_LOADING);
+    expect(imageCacheSize()).toMatchObject({ loading: 4, queued: 6 });
+    await act(async () => answers.shift()!());
+    expect(rpc).toHaveBeenCalledTimes(5);
+    while (answers.length) await act(async () => answers.shift()!());
+    await Promise.all(all);
+    expect(rpc).toHaveBeenCalledTimes(10);
+    expect(imageCacheSize()).toMatchObject({ loading: 0, queued: 0, images: 10 });
+  });
+
+  it("the same image asked twice is one request", async () => {
+    const { rpc } = fakeCtx({ [RPC.hostedContent]: ok });
+    await Promise.all([loadHosted(p("x")), loadHosted(p("x"))]);
+    expect(rpc).toHaveBeenCalledTimes(1);
   });
 });
