@@ -198,6 +198,10 @@ export function createTestHost(opts: { id: string; settings?: Record<string, Jso
           // A Uint8Array body is binary: whole in `base64`, as Latin-1 in `text` (as lossy as Aura's).
           const bytes = r.body instanceof Uint8Array ? r.body : null;
           const text = bytes ? latin1(bytes) : typeof r.body === "string" ? r.body : r.body === undefined ? "" : JSON.stringify(r.body);
+          const size = bytes ? bytes.length : new TextEncoder().encode(text).length;
+          if (init.maxBytes !== undefined && size > init.maxBytes) {
+            throw new HostError("too_large", `${url}: the answer is larger than ${init.maxBytes} bytes`);
+          }
           const res: HttpResponse = {
             status,
             ok: status >= 200 && status < 300,

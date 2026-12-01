@@ -241,7 +241,7 @@ Rules:
   `structuredClone`, `crypto.randomUUID()`.
 - Every `aura.*` call that touches the outside world returns a Promise.
   Errors are `Error`s with a string `code`: `permission_denied`, `not_found`,
-  `invalid`, `timeout`, `failed` or `unavailable`.
+  `invalid`, `timeout`, `failed`, `unavailable` or (`http.fetch` over `maxBytes`) `too_large`.
 - Synchronous code that runs longer than 5 seconds is interrupted; memory is
   capped at 256 MB. Keep loops async.
 - Values passed to and from RPC handlers must be JSON.
@@ -267,7 +267,7 @@ Rules:
 | `aura.git.repoRoot/mainRepoRoot/currentBranch/remotes/branchStatus(cwd)` | `git` | |
 | `aura.git.run(cwd, args, { okCodes, timeoutMs, env, stdin })` | `git` | Run git; resolves with stdout |
 | `aura.process.run(bin, args, { cwd, env, stdin, timeoutMs })` | `process: [bin]` | Resolves `{ code, stdout, stderr }`; default timeout 60 s |
-| `aura.http.fetch(url, { method, headers, body, timeoutMs, cache: "etag", responseType })` | `net` | Resolves `{ status, ok, headers, text, json(), cached }`; bodies are text. With `responseType: "base64"` the answer's raw bytes come base64-encoded in `base64` instead (images and other binary data; never from the ETag cache) |
+| `aura.http.fetch(url, { method, headers, body, timeoutMs, cache: "etag", responseType, maxBytes })` | `net` | Resolves `{ status, ok, headers, text, json(), cached }`; bodies are text. With `responseType: "base64"` the answer's raw bytes come base64-encoded in `base64` instead (images and other binary data; never from the ETag cache). `maxBytes` caps the body (default and limit 64 MB): a larger Content-Length is refused unread, a body growing past it is cut off, and the call rejects with code `too_large` |
 | `aura.agents.providers()` / `models(p)` / `runOnce(opts)` / `cancel(id)` | `agents` | One headless, read-only agent run: `{ provider, prompt, cwd, model?, jsonSchema?, timeoutMs? }` resolves `{ output, text, modelId }` |
 | `aura.orchestrator.tool(def, fn)` | `orchestratorTools` | An MCP tool `<id>_<name>` (`-` in the id becomes `_`) for orchestrator sessions, or every session's agent (plain sessions and workers too) with `def.audience: "all"`; `fn(args, { sessionId })`, where `sessionId` is the calling session's, from its token, never from the arguments |
 | `aura.mods.call(modId, name, params)` / `on(modId, name, fn)` | `mods: [modId]` | Use another mod's daemon methods and broadcasts |

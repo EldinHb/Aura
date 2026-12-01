@@ -31,6 +31,11 @@ pub struct FetchArgs {
     /// base64-encoded, in `base64` (and `text` empty); never served from the ETag cache.
     #[serde(default)]
     pub response_type: Option<String>,
+    /// The most bytes the answer's body may have (at most, and by default, 64 MB). A larger
+    /// `Content-Length` is refused before the body is read, and a body that grows past it is cut
+    /// off while it streams in; either way the call fails with code `too_large`.
+    #[serde(default)]
+    pub max_bytes: Option<u64>,
 }
 
 #[derive(Clone)]
@@ -100,6 +105,7 @@ impl Http {
         };
         let cacheable =
             !binary && a.cache.as_deref() == Some("etag") && method == reqwest::Method::GET;
+        let cap = a.max_bytes.map_or(MAX_BODY, |m| (m as usize).min(MAX_BODY));
         let key = cacheable.then(|| Self::cache_key(mod_id, &a));
         let cached = key
             .as_ref()
@@ -152,13 +158,7 @@ impl Http {
                 );
             }
         }
-        let bytes = resp
-            .bytes()
-            .await
-            .map_err(|e| ModError::failed(format!("{}: reading the answer: {e}", a.url)))?;
-        if bytes.len() > MAX_BODY {
-            return Err(ModError::failed(format!("{}: answer too large", a.url)));
-        }
+        let bytes = read_capped(resp, cap, &a.url).await?;
         if binary {
             use base64::Engine as _;
             return Ok(json!({
@@ -202,6 +202,36 @@ impl Http {
             "cached": false,
         }))
     }
+}
+
+/// The body, refused when its `Content-Length` says it is over `cap`, and cut off as soon as it
+/// grows past `cap` while streaming in: never more than `cap` bytes are held.
+async fn read_capped(
+    mut resp: reqwest::Response,
+    cap: usize,
+    url: &str,
+) -> Result<Vec<u8>, ModError> {
+    let too_large = || {
+        ModError::new(
+            "too_large",
+            format!("{url}: the answer is larger than {cap} bytes"),
+        )
+    };
+    if resp.content_length().is_some_and(|n| n > cap as u64) {
+        return Err(too_large());
+    }
+    let mut body = Vec::with_capacity(resp.content_length().map_or(0, |n| n as usize));
+    while let Some(chunk) = resp
+        .chunk()
+        .await
+        .map_err(|e| ModError::failed(format!("{url}: reading the answer: {e}")))?
+    {
+        if body.len() + chunk.len() > cap {
+            return Err(too_large());
+        }
+        body.extend_from_slice(&chunk);
+    }
+    Ok(body)
 }
 
 /// The host of `url`, for the permission check. Only http(s) is allowed.
@@ -322,7 +352,83 @@ mod tests {
             timeout_ms: Some(5_000),
             cache: Some("etag".into()),
             response_type: response_type.map(String::from),
+            max_bytes: None,
         }
+    }
+
+    /// Answers every request with `len` bytes; `declared` says whether a Content-Length is sent
+    /// (without one the body ends when the connection closes). Counts the bytes it got to write.
+    async fn serve_big(
+        len: usize,
+        declared: bool,
+    ) -> (String, Arc<std::sync::atomic::AtomicUsize>) {
+        let server = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = server.local_addr().unwrap();
+        let written = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let w = written.clone();
+        tokio::spawn(async move {
+            while let Ok((mut s, _)) = server.accept().await {
+                let w = w.clone();
+                tokio::spawn(async move {
+                    let mut buf = [0u8; 4096];
+                    let mut req = vec![];
+                    while !req.windows(4).any(|x| x == b"\r\n\r\n") {
+                        match s.read(&mut buf).await {
+                            Ok(0) | Err(_) => return,
+                            Ok(n) => req.extend_from_slice(&buf[..n]),
+                        }
+                    }
+                    let head = if declared {
+                        format!(
+                            "HTTP/1.1 200 OK\r\nContent-Length: {len}\r\nConnection: close\r\n\r\n"
+                        )
+                    } else {
+                        "HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n".to_string()
+                    };
+                    if s.write_all(head.as_bytes()).await.is_err() {
+                        return;
+                    }
+                    let chunk = vec![0x89u8; 64 * 1024];
+                    let mut left = len;
+                    while left > 0 {
+                        let n = left.min(chunk.len());
+                        if s.write_all(&chunk[..n]).await.is_err() {
+                            return;
+                        }
+                        w.fetch_add(n, std::sync::atomic::Ordering::SeqCst);
+                        left -= n;
+                    }
+                });
+            }
+        });
+        (format!("http://{addr}/big"), written)
+    }
+
+    /// maxBytes: within it the body comes whole; a larger Content-Length is refused unread; a
+    /// body without one is cut off once it passes the cap.
+    #[tokio::test]
+    async fn max_bytes_caps_the_answer_while_it_streams() {
+        let http = Http::default();
+        let with = |url: &str, max: u64| FetchArgs {
+            max_bytes: Some(max),
+            ..args(url, Some("base64"))
+        };
+        let (url, _) = serve_big(1000, true).await;
+        assert!(http.fetch("m", with(&url, 1000)).await.is_ok());
+
+        let (url, _) = serve_big(4 * 1024 * 1024, true).await;
+        let err = http.fetch("m", with(&url, 1000)).await.unwrap_err();
+        assert_eq!(err.code, "too_large", "{err}");
+
+        let (url, written) = serve_big(32 * 1024 * 1024, false).await;
+        let err = http.fetch("m", with(&url, 256 * 1024)).await.unwrap_err();
+        assert_eq!(err.code, "too_large", "{err}");
+        // Cut off early: the server could not write all 32 MB.
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        assert!(
+            written.load(std::sync::atomic::Ordering::SeqCst) < 32 * 1024 * 1024,
+            "the whole body was read"
+        );
     }
 
     /// Bytes that are not UTF-8 (a PNG header) come back intact as base64, never from the cache.

@@ -39,7 +39,9 @@ export interface HostError extends Error {
     | "invalid"
     | "timeout"
     | "failed"
-    | "unavailable";
+    | "unavailable"
+    /** An answer larger than `maxBytes` (http.fetch). */
+    | "too_large";
 }
 
 export interface ModInfo {
@@ -201,6 +203,12 @@ export interface Http {
        * other binary answers (text decoding would corrupt them); never from the ETag cache.
        */
       responseType?: "text" | "base64";
+      /**
+       * The most bytes the answer's body may have (default and upper limit 64 MB). A larger
+       * Content-Length is refused before reading, a body growing past it is cut off; the call
+       * rejects with code "too_large".
+       */
+      maxBytes?: number;
     },
   ): Promise<HttpResponse>;
 }
