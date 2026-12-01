@@ -3,6 +3,7 @@
 // files, quoted messages) with a plain-text form for agents, and a bounded cache of fetched images.
 import type {
   CardAttachment,
+  CardImage,
   HostedContent,
   HostedContentParams,
   MessageAttachment,
@@ -290,6 +291,37 @@ function heroLines(card: any): string[] {
   return lines;
 }
 
+/**
+ * The Teams-hosted images of a card: an Adaptive Card's `Image` elements (ImageSet's too), a
+ * hero or thumbnail card's `images`, each URL checked like a body's and listed once. The walk is
+ * depth- and count-bounded.
+ */
+export function cardImages(cardType: CardAttachment["cardType"], content: unknown): CardImage[] {
+  const out = new Map<string, CardImage>();
+  const add = (url: unknown) => {
+    if (typeof url !== "string" || out.has(url) || out.size >= 50) return;
+    const ids = hostedIdsOf(url);
+    if (ids) out.set(url, { url, ...ids });
+  };
+  if (!content || typeof content !== "object") return [];
+  if (cardType !== "adaptive") {
+    const images = (content as any).images;
+    for (const i of Array.isArray(images) ? images : []) add(i?.url);
+    return [...out.values()];
+  }
+  let seen = 0;
+  const walk = (v: unknown, depth: number) => {
+    if (!v || typeof v !== "object" || depth > MAX_DEPTH || ++seen > 2000) return;
+    if (Array.isArray(v)) return v.forEach((x) => walk(x, depth + 1));
+    const o = v as Record<string, unknown>;
+    if (o.type === "Image") add(o.url);
+    if (o.type === "ImageSet" && Array.isArray(o.images)) for (const i of o.images) add((i as any)?.url);
+    for (const k of Object.keys(o)) if (typeof o[k] === "object") walk(o[k], depth + 1);
+  };
+  walk(content, 0);
+  return [...out.values()];
+}
+
 /** A card's plain text: one line per part, markdown left as is, at most 4000 characters. */
 export function cardText(cardType: CardAttachment["cardType"], content: unknown): string {
   if (!content) return "";
@@ -316,7 +348,7 @@ export function toAttachment(a: GraphAttachment): MessageAttachment {
   const cardType = CARD_TYPES[type];
   if (cardType) {
     const content = parseContent(a.content);
-    return { ...base, kind: "card", cardType, content, text: cardText(cardType, content) };
+    return { ...base, kind: "card", cardType, content, text: cardText(cardType, content), images: cardImages(cardType, content) };
   }
   if (type === "messageReference" || type === "forwardedMessageReference") {
     const forwarded = type === "forwardedMessageReference";

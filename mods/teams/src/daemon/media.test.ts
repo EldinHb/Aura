@@ -189,6 +189,29 @@ describe("attachments", () => {
     expect((card("thumbnail", { title: "T" }) as CardAttachment).cardType).toBe("thumbnail");
   });
 
+  it("list the card's Teams-hosted images by their exact URL, once each, nothing else", () => {
+    const hosted = (n: string) => url(DOC_CHAT, "1706638496169", `aW1n${n}`);
+    const content = {
+      type: "AdaptiveCard",
+      body: [
+        { type: "Image", url: hosted("1") },
+        { type: "Image", url: "https://cdn.example/logo.png" },
+        { type: "ImageSet", images: [{ type: "Image", url: hosted("2") }, { url: hosted("3") }, { type: "Image", url: hosted("1") }] },
+        { type: "Container", items: [{ type: "ColumnSet", columns: [{ type: "Column", items: [{ type: "Image", url: hosted("4") }] }] }] },
+        { type: "Image", url: "https://graph.microsoft.com/v1.0/chats/..%2Fme/messages/1/hostedContents/a/$value" },
+        { type: "TextBlock", text: hosted("5") },
+      ],
+      actions: [{ type: "Action.ShowCard", title: "More", card: { type: "AdaptiveCard", body: [{ type: "Image", url: hosted("6") }] } }],
+    };
+    const a = card("adaptive", content) as CardAttachment;
+    expect(a.images?.map((i) => i.url)).toEqual(["1", "2", "3", "4", "6"].map(hosted));
+    expect(a.images?.[0]).toEqual({ url: hosted("1"), chatId: DOC_CHAT, messageId: "1706638496169", contentId: "aW1n1" });
+    const hero = card("hero", { title: "x", images: [{ url: hosted("7") }, { url: "https://cdn.example/a.png" }] }) as CardAttachment;
+    expect(hero.images?.map((i) => i.contentId)).toEqual(["aW1n7"]);
+    expect((card("thumbnail", { images: [{ url: hosted("8") }] }) as CardAttachment).images).toHaveLength(1);
+    expect((card("adaptive", "{not json") as CardAttachment).images).toEqual([]);
+  });
+
   it("cards too large or not JSON keep no content", () => {
     const big = card("adaptive", JSON.stringify({ type: "AdaptiveCard", body: [{ type: "TextBlock", text: "x".repeat(MAX_CARD_BYTES) }] })) as CardAttachment;
     expect([big.content, big.text]).toEqual([null, ""]);

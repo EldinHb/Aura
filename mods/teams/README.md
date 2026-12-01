@@ -265,7 +265,8 @@ names the variable that is missing or wrong, and agents get no Teams tools.
 - **Attachments.** Graph's `attachments` become typed ones: `reference` → `file` (name, link),
   Adaptive / hero / thumbnail cards → `card` (the card's JSON when it is JSON and at most 64 KB,
   and a plain-text form: texts, facts, `[image]`, action titles with their URLs; nested parts read
-  20 levels deep at most, 4000 characters at most), `messageReference` (a reply's quote) and
+  20 levels deep at most, 4000 characters at most; and its Teams-hosted images: an Adaptive Card's
+  Image and ImageSet, a hero or thumbnail card's images, checked like a body's, at most 50), `messageReference` (a reply's quote) and
   `forwardedMessageReference` → `messageReference` (sender, message id, a 500-character
   preview), anything else → `unknown` (type and name).
 
@@ -348,8 +349,11 @@ rendering. `text` is plain text (`[image]` for an image, `:name:` for a custom e
 
 `attachments`: `MessageAttachment[]`, by `kind`; every one has `{id, name, contentType, url}`:
 - `file`: a shared file; `url` opens it.
-- `card`: `{cardType: adaptive|hero|thumbnail, content, text}`: `content` is the card's JSON (null
-  when not JSON or over `MAX_CARD_BYTES`, 64 KB), `text` its plain-text form.
+- `card`: `{cardType: adaptive|hero|thumbnail, content, text, images}`: `content` is the card's JSON
+  (null when not JSON or over `MAX_CARD_BYTES`, 64 KB), `text` its plain-text form, `images` its
+  Teams-hosted images as `CardImage` `{url, chatId, messageId, contentId}`, one per distinct URL:
+  when rendering `content`, an image whose `url` is exactly one of these is fetched with
+  `hostedContent`, never loaded from the URL (optional in the type only for older fixtures).
 - `messageReference`: `{forwarded, reference: {messageId, from, preview}}`: a reply's quote, or a
   forwarded message.
 - `unknown`: only the base fields.

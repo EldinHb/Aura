@@ -133,6 +133,21 @@ export interface CardAttachment extends AttachmentBase {
   content: unknown;
   /** The card as plain text: titles, text, facts ("title: value"), images ("[image]"), actions ("title (url)"). */
   text: string;
+  /**
+   * The card's images that Teams hosts (an Adaptive Card's Image / ImageSet, a hero or thumbnail
+   * card's images), one per distinct URL: when rendering `content`, an image whose `url` is one of
+   * these is fetched with `hostedContent`, never loaded from the URL. Always set by the daemon
+   * (optional only so older fixtures compile).
+   */
+  images?: CardImage[];
+}
+
+/** A Teams-hosted image in a card, keyed by the exact URL string the card's JSON has. */
+export interface CardImage {
+  url: string;
+  chatId: string;
+  messageId: string;
+  contentId: string;
 }
 
 /** A quoted message (a reply's quote, or a forwarded message). */

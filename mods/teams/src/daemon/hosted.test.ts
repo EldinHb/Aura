@@ -137,6 +137,7 @@ describe("messages with images, cards and files", () => {
     const m = page.messages[0];
     expect(m.images).toEqual([{ index: 0, element: "img", ...IDS, alt: "shot" }]);
     expect(m.attachments.map((a) => a.kind)).toEqual(["card", "file", "messageReference"]);
+    expect(m.attachments[0]).toMatchObject({ kind: "card", images: [] });
   });
 
   it("read as text for agents: [image], the card's text, the file and the quote", async () => {
