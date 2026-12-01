@@ -134,6 +134,9 @@
 /* Images: Teams-hosted ones from their bytes (data: URLs built in media.tsx), others a placeholder. */
 .teams-image { display: block; margin: 4px 0; padding: 0; border: none; border-radius: var(--shape-sm); background: none; cursor: zoom-in; max-width: 100%; }
 .teams-image img { display: block; max-width: min(100%, 360px); max-height: 320px; border-radius: var(--shape-sm); object-fit: contain; }
+.teams-image-small img { max-width: 40px; max-height: 40px; }
+.teams-image-medium img { max-width: 80px; max-height: 80px; }
+.teams-image-large img { max-width: 160px; max-height: 160px; }
 .teams-image-box { display: block; width: 240px; max-width: 100%; height: 140px; margin: 4px 0; border-radius: var(--shape-sm); background: var(--md-surface-container-high); animation: teams-shimmer 1.4s ease-in-out infinite; }
 .teams-image-failed { display: inline-flex; flex-wrap: wrap; align-items: baseline; gap: 6px; font-size: var(--fs-label-s); color: var(--fg-dim); }
 .teams-image-external { display: inline-flex; align-items: baseline; gap: 6px; }
@@ -286,5 +289,8 @@ a.teams-file:hover { border-color: var(--md-outline); background: color-mix(in s
 @media (prefers-reduced-motion: reduce) {
   .teams-row, .teams-composer textarea { transition: none; }
   .teams-flash { display: none; }
-  .teams-skel-avatar, .teams-skel-bar, .teams-skel-bubble, .teams-spinner, .teams-image-box { animation: none; }
+  .teams-skel-avatar, .teams-skel-bar, .teams-skel-bubble, .teams-spinner, .teams-image-small img { max-width: 40px; max-height: 40px; }
+.teams-image-medium img { max-width: 80px; max-height: 80px; }
+.teams-image-large img { max-width: 160px; max-height: 160px; }
+.teams-image-box { animation: none; }
 }

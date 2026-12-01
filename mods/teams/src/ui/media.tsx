@@ -85,7 +85,11 @@ const FINAL: ReadonlyMap<string, string> = new Map([
 type State = { kind: "waiting" } | { kind: "loading" } | { kind: "ready"; src: string } | { kind: "failed"; reason: string; final: string | null };
 
 /** A Teams-hosted image: a box while it loads, the image (click: full size), or why not. */
-export function HostedImage({ image, alt, emoji = false }: { image: HostedContentParams; alt: string | null; emoji?: boolean }) {
+export function HostedImage({ image, alt, emoji = false, size = "auto" }: {
+  image: HostedContentParams; alt: string | null; emoji?: boolean;
+  /** A card's size hint (Adaptive Cards' small / medium / large); "auto": the message's own limits. */
+  size?: "small" | "medium" | "large" | "auto";
+}) {
   const [ref, visible] = useVisible<HTMLSpanElement>();
   const [state, setState] = useState<State>({ kind: "waiting" });
   const [attempt, setAttempt] = useState(0);
@@ -110,7 +114,7 @@ export function HostedImage({ image, alt, emoji = false }: { image: HostedConten
   if (state.kind === "ready") {
     if (emoji) return <img className="teams-emoji" src={state.src} alt={label} title={label} />;
     return (
-      <button type="button" className="teams-image" title={`${label} — open full size`} aria-label={`${label}, open full size`}
+      <button type="button" className={clsx("teams-image", size !== "auto" && `teams-image-${size}`)} title={`${label} — open full size`} aria-label={`${label}, open full size`}
         onClick={() => getCtx()?.openDialog(IMAGE_DIALOG, { src: state.src, alt: label })}>
         <img src={state.src} alt={label} />
       </button>

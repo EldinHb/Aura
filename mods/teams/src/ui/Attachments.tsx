@@ -2,10 +2,10 @@
 // above the text, cards drawn by cards.tsx, and files as chips that open where they live.
 import clsx from "clsx";
 import { ExternalLink } from "@aura/host";
-import type { CardAttachment, MessageAttachment, MessageReferenceAttachment } from "../shared/types";
+import type { CardAttachment, CardImage, MessageAttachment, MessageReferenceAttachment } from "../shared/types";
 import { Card, type CardContext } from "./cards";
 import { safeHref } from "./html";
-import { ExternalImage } from "./media";
+import { ExternalImage, HostedImage } from "./media";
 import { useTeams } from "./store";
 
 const isQuote = (a: MessageAttachment): a is MessageReferenceAttachment => a.kind === "messageReference";
@@ -37,10 +37,9 @@ export function Attachments({ chatId, items }: { chatId: string; items: MessageA
   const cards = items.filter((a): a is CardAttachment => a.kind === "card");
   const files = items.filter((a) => a.kind === "file" || (a.kind === "unknown" && (a.name || a.url)));
   if (cards.length === 0 && files.length === 0) return null;
-  const ctx: CardContext = { image: (url, alt) => <ExternalImage src={url} alt={alt} />, teamsUrl };
   return (
     <div className="teams-attachments">
-      {cards.map((c) => <CardAttachmentView key={c.id} card={c} ctx={ctx} />)}
+      {cards.map((c) => <CardAttachmentView key={c.id} card={c} ctx={cardContext(c, teamsUrl)} />)}
       {files.length > 0 && (
         <div className="teams-files">
           {files.map((f) => <FileChip key={f.id} name={f.name} url={f.url} unknown={f.kind === "unknown"} />)}
@@ -48,6 +47,24 @@ export function Attachments({ chatId, items }: { chatId: string; items: MessageA
       )}
     </div>
   );
+}
+
+/**
+ * How a card shows its images: one the daemon half lists as Teams-hosted (by the exact URL in the
+ * card's JSON) through `hostedContent`, data:-only like any message image; any other is never
+ * loaded (a placeholder and an "Open" link).
+ */
+export function cardContext(card: CardAttachment, teamsUrl: string | null): CardContext {
+  const hosted = new Map<string, CardImage>();
+  for (const i of Array.isArray(card.images) ? card.images : []) if (i && typeof i.url === "string") hosted.set(i.url, i);
+  return {
+    teamsUrl,
+    image: (url, alt, size) => {
+      const h = url === null ? undefined : hosted.get(url);
+      if (!h) return <ExternalImage src={url} alt={alt} />;
+      return <HostedImage image={{ chatId: h.chatId, messageId: h.messageId, contentId: h.contentId }} alt={alt || null} size={size} />;
+    },
+  };
 }
 
 const CARD_TYPES: Record<CardAttachment["cardType"], string> = {
