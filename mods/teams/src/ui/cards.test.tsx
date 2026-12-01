@@ -4,7 +4,7 @@
 import { afterEach, describe, expect, it } from "vitest";
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { opened } from "../test/host";
-import { Card, MAX_CARD_DEPTH, markdownLite, type CardContext } from "./cards";
+import { Card, MAX_CARD_DEPTH, MAX_CARD_ELEMENTS, MAX_TEXT_NODES, markdownLite, type CardContext } from "./cards";
 
 const ADAPTIVE = "application/vnd.microsoft.card.adaptive";
 const ctx: CardContext = {
@@ -118,6 +118,43 @@ describe("Card", () => {
     cleanup();
     render(<Card contentType={ADAPTIVE} content={`{"type":"AdaptiveCard","body":[{"type":"TextBlock","text":"${"x".repeat(300_000)}"}]}`} ctx={ctx} />);
     expect(screen.getByText(/unreadable card/)).toBeTruthy();
+  });
+
+  it("one budget for every entry visited, primitives included: nothing past it is visited", () => {
+    let images = 0;
+    const counting: CardContext = { ...ctx, image: () => { images++; return <span className="test-image" />; } };
+    const primitives = Array.from({ length: 32_000 }, (_, i) => [null, 1, "x", true, [], 0][i % 6]);
+    const { container } = render(<Card contentType={ADAPTIVE} ctx={counting}
+      content={{ type: "AdaptiveCard", body: [...primitives, { type: "Image", url: "https://example.com/after.png" }, { type: "TextBlock", text: "after" }] }} />);
+    expect(images).toBe(0);
+    expect(container.textContent).not.toContain("after");
+    expect(screen.getByText("The rest of this card is too large to show here")).toBeTruthy();
+    expect(screen.getAllByRole("link", { name: "Open in Teams" })).toHaveLength(1);
+    cleanup();
+
+    images = 0;
+    render(<Card contentType={ADAPTIVE} ctx={counting}
+      content={{ type: "AdaptiveCard", body: Array.from({ length: 32_000 }, () => ({ type: "Image", url: "https://example.com/i.png" })) }} />);
+    expect(images).toBe(MAX_CARD_ELEMENTS);
+    cleanup();
+
+    const runs = render(<Card contentType={ADAPTIVE} ctx={ctx}
+      content={{ type: "AdaptiveCard", body: [{ type: "RichTextBlock", inlines: Array.from({ length: 32_000 }, () => "y") },
+        { type: "FactSet", facts: Array.from({ length: 32_000 }, () => ({ title: "t", value: "v" })) },
+        { type: "ColumnSet", columns: Array.from({ length: 32_000 }, () => 7) }] }} />);
+    expect((runs.container.textContent?.match(/y/g) ?? []).length).toBeLessThan(MAX_CARD_ELEMENTS);
+    expect(runs.container.querySelectorAll("dt").length).toBe(0);
+    cleanup();
+
+    const hero = render(<Card contentType="application/vnd.microsoft.card.hero" ctx={counting}
+      content={{ title: "h", images: Array.from({ length: 32_000 }, () => ({ url: "https://example.com/h.png" })), buttons: Array.from({ length: 32_000 }, () => null) }} />);
+    expect(hero.container.querySelectorAll("button").length).toBe(0);
+  });
+
+  it("one text makes a bounded number of nodes", () => {
+    const { container } = render(<p>{markdownLite(Array.from({ length: 3000 }, (_, i) => `**b${i}**`).join("\n"))}</p>);
+    expect(container.querySelectorAll("strong, br").length).toBeLessThanOrEqual(MAX_TEXT_NODES);
+    expect(container.textContent).toContain("**b2999**");
   });
 
   it("unknown elements: the spec's fallback, drop, or a line with Open in Teams", () => {
