@@ -197,11 +197,16 @@ export function imageSize(mime: HostedContent["mime"], b: Uint8Array): ImageSize
 function pngSize(b: Uint8Array): ImageSize | null {
   if (b.length < 24 || tag(b, 12) !== "IHDR") return null;
   const size = { width: u32be(b, 16), height: u32be(b, 20), frames: 1 };
-  // An animated PNG says its frame count in acTL, before the image data.
-  for (let off = 8, n = 0; off + 12 <= b.length && n < 1000; n++) {
+  // An animated PNG says its frame count in acTL, before the image data. A
+  // scan that gives up after 1,000 chunks could have missed acTL: refuse the
+  // image rather than guess one frame. (A file that ends first has nothing
+  // more to hide.)
+  let off = 8;
+  for (let n = 0; off + 12 <= b.length; n++) {
+    if (n >= 1000) return null;
     const len = u32be(b, off);
     const type = tag(b, off + 4);
-    if (type === "acTL" && off + 12 <= b.length) size.frames = u32be(b, off + 8);
+    if (type === "acTL") size.frames = u32be(b, off + 8);
     if (type === "IDAT" || type === "IEND") break;
     off += 12 + len;
   }

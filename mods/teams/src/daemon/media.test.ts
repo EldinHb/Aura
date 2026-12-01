@@ -124,6 +124,10 @@ describe("image checks", () => {
     const at = (n: number) => {
       const u = new Uint8Array(n);
       u.set(PNG);
+      // One IDAT chunk holds the rest, as in a real PNG.
+      const idat = 8 + 12 + 13; // after IHDR (13 bytes of data and its CRC)
+      new DataView(u.buffer).setUint32(idat, n - idat - 12);
+      u.set([0x49, 0x44, 0x41, 0x54], idat + 4);
       let s = "";
       for (let i = 0; i < u.length; i += 0x8000) s += String.fromCharCode(...u.subarray(i, i + 0x8000));
       return btoa(s);
@@ -320,6 +324,18 @@ describe("image sizes", () => {
     expect(size(webp("VP8L", 300, 200))).toEqual({ width: 300, height: 200, frames: 1 });
     expect(size(webp("VP8X", 300, 200))).toEqual({ width: 300, height: 200, frames: 1 });
     expect(size(webp("VP8X", 300, 200, 3))).toEqual({ width: 300, height: 200, frames: 3 });
+  });
+
+  it("refuse a PNG with more chunks than are scanned, so a hidden acTL cannot slip past", () => {
+    const size = (bytes: number[]) => imageSize("image/png", Uint8Array.from(bytes));
+    const chunk = (type: string, data: number[]) => [...be32(data.length), ...chars(type), ...data, 0, 0, 0, 0];
+    const head = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, ...chunk("IHDR", [...be32(10), ...be32(10), 8, 6, 0, 0, 0])];
+    // 1,000 filler chunks, then an acTL declaring a million frames, then IDAT.
+    const filler = Array.from({ length: 1000 }, () => chunk("tEXt", [])).flat();
+    expect(size([...head, ...filler, ...chunk("acTL", [...be32(1_000_000), ...be32(0)]), ...chunk("IDAT", [0])])).toBeNull();
+    // Fewer chunks: the acTL is found and its frame count counts.
+    const few = Array.from({ length: 10 }, () => chunk("tEXt", [])).flat();
+    expect(size([...head, ...few, ...chunk("acTL", [...be32(7), ...be32(0)]), ...chunk("IDAT", [0])])?.frames).toBe(7);
   });
 
   it("bound what an image may decode to: a small file of 16384 × 16384 is refused", () => {
