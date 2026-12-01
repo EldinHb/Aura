@@ -125,13 +125,14 @@ export class Graph {
    * A GET whose answer is binary (an image): its bytes base64-encoded, and Graph's content type.
    * `base64` is undefined on an Aura whose http.fetch cannot return bytes yet.
    */
-  async bytes(path: string, guard?: () => void): Promise<{ base64: string | undefined; contentType: string | null }> {
-    const res = await this.attempt("GET", path, undefined, guard, true);
+  async bytes(path: string, guard?: () => void, maxBytes?: number): Promise<{ base64: string | undefined; contentType: string | null }> {
+    const res = await this.attempt("GET", path, undefined, guard, maxBytes ?? true);
     return { base64: res.base64, contentType: res.headers["content-type"] ?? null };
   }
 
   /** One request with the token, the guard and the 401 retry; throws GraphError unless 2xx. */
-  private async attempt(method: string, path: string, body: unknown, guard?: () => void, binary = false): Promise<HttpResponse> {
+  /** `binary`: true for a base64 answer, or the most bytes that answer may have. */
+  private async attempt(method: string, path: string, body: unknown, guard?: () => void, binary: boolean | number = false): Promise<HttpResponse> {
     const url = path.startsWith("https://") ? path : `${GRAPH}${path}`;
     if (!url.startsWith(`${GRAPH}/`)) throw new GraphError(400, "invalid", "Not a Microsoft Graph URL.");
     const token = async (force?: boolean) => {
@@ -156,7 +157,7 @@ export class Graph {
     throw new GraphError(res.status, code, message, wait);
   }
 
-  private async send(method: string, url: string, body: unknown, token: string, binary = false): Promise<HttpResponse> {
+  private async send(method: string, url: string, body: unknown, token: string, binary: boolean | number = false): Promise<HttpResponse> {
     try {
       return await this.aura.http.fetch(url, {
         method,
@@ -167,6 +168,8 @@ export class Graph {
         },
         body: body === undefined ? undefined : JSON.stringify(body),
         ...(binary ? { responseType: "base64" as const } : {}),
+        // Enforced by aurad while the answer streams in (an older Aura ignores it).
+        ...(typeof binary === "number" ? { maxBytes: binary } : {}),
       });
     } catch (e: any) {
       throw new GraphError(0, e?.code ?? "network", `Could not reach Microsoft Graph (${e?.message ?? e}).`);

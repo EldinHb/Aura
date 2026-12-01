@@ -10,7 +10,8 @@ import { NOT_SIGNED_IN } from "./teams";
 const CHAT = "19:abc@thread.v2";
 const IDS = { chatId: CHAT, messageId: "1700000000001", contentId: "aW1nLTE=" };
 const PATH = "https://graph.microsoft.com/v1.0/chats/19%3Aabc%40thread.v2/messages/1700000000001/hostedContents/aW1nLTE%3D/$value";
-const PNG = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 13, 0x49, 0x48, 0x44, 0x52]);
+/** A PNG's signature and IHDR (1 × 1). */
+const PNG = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 13, 0x49, 0x48, 0x44, 0x52, 0, 0, 0, 1, 0, 0, 0, 1]);
 const b64 = (u: Uint8Array) => btoa(String.fromCharCode(...u));
 
 async function signedIn(answer: () => { status: number; body?: unknown; headers?: Record<string, string> } | undefined = () => ({ status: 200, body: PNG, headers: { "Content-Type": "image/png" } })) {
@@ -42,6 +43,45 @@ describe("hostedContent", () => {
     big.set(PNG);
     const { t } = await signedIn(() => ({ status: 200, body: big }));
     await expect(t.host.call("hostedContent", IDS)).rejects.toThrow(/larger than 5 MB/);
+  });
+
+  it("asks aurad to stop reading past 5 MB, and says so as a refused image", async () => {
+    const big = new Uint8Array(5 * 1024 * 1024 + 1);
+    big.set(PNG);
+    const { t } = await signedIn(() => ({ status: 200, body: big }));
+    const inits: Array<Record<string, unknown> | undefined> = [];
+    const fetch = t.host.api.http.fetch.bind(t.host.api.http);
+    t.host.api.http.fetch = (u, init) => {
+      if (u.includes("/hostedContents/")) inits.push(init as Record<string, unknown>);
+      return fetch(u, init);
+    };
+    await expect(t.host.call("hostedContent", IDS)).rejects.toMatchObject({ code: "unsupported_media", message: "The image is larger than 5 MB." });
+    expect(inits[0]).toMatchObject({ responseType: "base64", maxBytes: 5 * 1024 * 1024 });
+  });
+
+  it("fetches at most 4 images at a time; the same image asked twice is fetched once", async () => {
+    const release = gate();
+    let inFlight = 0;
+    let most = 0;
+    const { t, reads } = await signedIn();
+    t.ms.graphOverride = async (req) => {
+      if (!req.url.includes("/hostedContents/")) return undefined;
+      inFlight++;
+      most = Math.max(most, inFlight);
+      await release.p;
+      inFlight--;
+      return { status: 200, body: PNG };
+    };
+    const ids = Array.from({ length: 10 }, (_, i) => ({ ...IDS, contentId: `aW1n${i}` }));
+    const all = Promise.all([...ids, ids[0], ids[1]].map((p) => t.host.call<HostedContent>("hostedContent", p)));
+    await until(() => reads().length === 4);
+    await new Promise((r) => setTimeout(r, 20));
+    expect(reads()).toHaveLength(4);
+    release.open();
+    const got = await all;
+    expect(got.every((g) => g.mime === "image/png")).toBe(true);
+    expect(most).toBe(4);
+    expect(reads()).toHaveLength(10);
   });
 
   it("checks the ids before anything goes out", async () => {

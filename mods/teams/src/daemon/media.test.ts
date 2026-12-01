@@ -3,12 +3,18 @@ import type { CardAttachment, HostedContent, MessageReferenceAttachment } from "
 import { MAX_CARD_BYTES, MAX_HOSTED_CONTENT_BYTES } from "../shared/types";
 import {
   attachmentText,
+  base64Head,
   base64Size,
+  checkImageSize,
   hostedContentPath,
   hostedIdsOf,
   hostedImages,
   ImageCache,
   ImageRefused,
+  imageSize,
+  MAX_IMAGE_FRAMES,
+  MAX_IMAGE_PIXELS,
+  MAX_IMAGE_SIDE,
   sniffImage,
   toAttachment,
   toHostedContent,
@@ -23,7 +29,8 @@ const url = (chat: string, msg: string, content: string, version = "v1.0") => `h
 const bytes = (...b: number[]) => new Uint8Array(b);
 const ascii = (s: string) => Uint8Array.from(s, (c) => c.charCodeAt(0));
 const b64 = (u: Uint8Array) => btoa(String.fromCharCode(...u));
-const PNG = bytes(0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 13);
+/** A PNG's signature and IHDR (1 × 1). */
+const PNG = bytes(0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 13, 0x49, 0x48, 0x44, 0x52, 0, 0, 0, 1, 0, 0, 0, 1);
 
 describe("hosted content ids", () => {
   it("accepts Teams' ids", () => {
@@ -107,7 +114,7 @@ describe("image checks", () => {
 
   it("make the answer, whatever the header said, and refuse what is not an allowed image", () => {
     const png = b64(PNG);
-    expect(toHostedContent(png)).toEqual({ mime: "image/png", dataUrl: `data:image/png;base64,${png}`, bytes: 12 } satisfies HostedContent);
+    expect(toHostedContent(png)).toEqual({ mime: "image/png", dataUrl: `data:image/png;base64,${png}`, bytes: PNG.length } satisfies HostedContent);
     expect(toHostedContent(`${png.slice(0, 8)}\n${png.slice(8)}`).dataUrl).toBe(`data:image/png;base64,${png}`);
     expect(() => toHostedContent(btoa("<svg onload=alert(1)>"))).toThrow(ImageRefused);
     expect(() => toHostedContent(btoa("<html><script>"))).toThrow(/not a PNG, JPEG, GIF or WebP/);
@@ -243,5 +250,110 @@ describe("attachments", () => {
     const u = toAttachment({ id: "s", name: "snippet", contentType: "application/vnd.microsoft.card.codesnippet", content: "{}" });
     expect(u).toEqual({ kind: "unknown", id: "s", name: "snippet", contentType: "application/vnd.microsoft.card.codesnippet", url: null });
     expect(attachmentText(u)).toBe("[attachment: snippet]");
+  });
+});
+
+// ---- what an image decodes to ----
+
+const be32 = (n: number) => [(n >>> 24) & 255, (n >>> 16) & 255, (n >>> 8) & 255, n & 255];
+const le16 = (n: number) => [n & 255, (n >>> 8) & 255];
+const le24 = (n: number) => [n & 255, (n >>> 8) & 255, (n >>> 16) & 255];
+const le32 = (n: number) => [n & 255, (n >>> 8) & 255, (n >>> 16) & 255, (n >>> 24) & 255];
+const chars = (s: string) => [...s].map((c) => c.charCodeAt(0));
+const b64of = (a: number[]) => btoa(String.fromCharCode(...a));
+
+/** A PNG header (IHDR) with these sizes, an acTL chunk when `frames` is given, then IDAT. */
+function png(w: number, h: number, frames?: number): string {
+  const chunk = (type: string, data: number[]) => [...be32(data.length), ...chars(type), ...data, 0, 0, 0, 0];
+  return b64of([
+    0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a,
+    ...chunk("IHDR", [...be32(w), ...be32(h), 8, 6, 0, 0, 0]),
+    ...(frames === undefined ? [] : chunk("acTL", [...be32(frames), ...be32(0)])),
+    ...chunk("IDAT", [0]),
+  ]);
+}
+
+/** A GIF with this logical screen and frames of these sizes. */
+function gif(w: number, h: number, frames: Array<[number, number]>): string {
+  const out = [...chars("GIF89a"), ...le16(w), ...le16(h), 0, 0, 0];
+  for (const [fw, fh] of frames) {
+    out.push(0x21, 0xf9, 4, 0, 0, 0, 0, 0); // graphic control extension
+    out.push(0x2c, ...le16(0), ...le16(0), ...le16(fw), ...le16(fh), 0, 2, 1, 0, 0);
+  }
+  out.push(0x3b);
+  return b64of(out);
+}
+
+/** A JPEG with APP0 and APP1 segments, then a SOF0 of this size (or none). */
+function jpeg(w: number, h: number, sof = true): string {
+  const seg = (m: number, data: number[]) => [0xff, m, ...[((data.length + 2) >> 8) & 255, (data.length + 2) & 255], ...data];
+  return b64of([
+    0xff, 0xd8,
+    ...seg(0xe0, chars("JFIF\0").concat([1, 1, 0, 0, 1, 0, 1, 0, 0])),
+    ...seg(0xe1, new Array(300).fill(7)),
+    ...seg(0xc4, [0, 1, 2]),
+    ...(sof ? seg(0xc0, [8, (h >> 8) & 255, h & 255, (w >> 8) & 255, w & 255, 3]) : []),
+    ...seg(0xda, [1, 2, 3]),
+    0xff, 0xd9,
+  ]);
+}
+
+function webp(kind: "VP8 " | "VP8L" | "VP8X", w: number, h: number, frames = 0): string {
+  let body: number[];
+  if (kind === "VP8 ") body = [...chars("VP8 "), ...le32(10), 0, 0, 0, 0x9d, 0x01, 0x2a, ...le16(w), ...le16(h)];
+  else if (kind === "VP8L") body = [...chars("VP8L"), ...le32(5), 0x2f, ...le32(((w - 1) & 0x3fff) | (((h - 1) & 0x3fff) << 14))];
+  else {
+    body = [...chars("VP8X"), ...le32(10), frames ? 0x02 : 0, 0, 0, 0, ...le24(w - 1), ...le24(h - 1)];
+    for (let i = 0; i < frames; i++) body.push(...chars("ANMF"), ...le32(2), 0, 0);
+  }
+  return b64of([...chars("RIFF"), ...le32(4 + body.length), ...chars("WEBP"), ...body]);
+}
+
+describe("image sizes", () => {
+  it("are read from every format's header", () => {
+    const size = (b: string) => imageSize(sniffImage(base64Head(b))!, Uint8Array.from(atob(b), (c) => c.charCodeAt(0)));
+    expect(size(png(640, 480))).toEqual({ width: 640, height: 480, frames: 1 });
+    expect(size(png(10, 10, 12))).toEqual({ width: 10, height: 10, frames: 12 });
+    expect(size(gif(100, 50, [[100, 50], [100, 50]]))).toEqual({ width: 100, height: 50, frames: 2 });
+    expect(size(jpeg(1920, 1080))).toEqual({ width: 1920, height: 1080, frames: 1 });
+    expect(size(webp("VP8 ", 300, 200))).toEqual({ width: 300, height: 200, frames: 1 });
+    expect(size(webp("VP8L", 300, 200))).toEqual({ width: 300, height: 200, frames: 1 });
+    expect(size(webp("VP8X", 300, 200))).toEqual({ width: 300, height: 200, frames: 1 });
+    expect(size(webp("VP8X", 300, 200, 3))).toEqual({ width: 300, height: 200, frames: 3 });
+  });
+
+  it("bound what an image may decode to: a small file of 16384 × 16384 is refused", () => {
+    const small = png(16384, 16384);
+    expect(base64Size(small)).toBeLessThan(100);
+    expect(() => toHostedContent(small)).toThrow(/too large to show \(16384 × 16384 pixels\)/);
+    expect(MAX_IMAGE_SIDE).toBe(12_000);
+    expect(MAX_IMAGE_PIXELS).toBe(40_000_000);
+    expect(toHostedContent(png(6000, 6000)).mime).toBe("image/png"); // 36 MP
+    for (const big of [png(12_001, 1), png(1, 12_001), png(7000, 7000), gif(13_000, 10, [[10, 10]]), gif(10, 10, [[10, 10], [13_000, 10]]), jpeg(20_000, 20_000), webp("VP8X", 16_384, 16_384), webp("VP8L", 16_384, 16_384)]) {
+      expect(() => toHostedContent(big)).toThrow(/too large to show/);
+    }
+  });
+
+  it("bound frames of GIFs, animated PNGs and animated WebPs", () => {
+    expect(MAX_IMAGE_FRAMES).toBe(300);
+    expect(toHostedContent(gif(10, 10, Array.from({ length: 300 }, () => [10, 10] as [number, number]))).mime).toBe("image/gif");
+    expect(() => toHostedContent(gif(10, 10, Array.from({ length: 301 }, () => [10, 10] as [number, number])))).toThrow(/too many frames/);
+    expect(() => toHostedContent(png(10, 10, 100_000))).toThrow(/too many frames/);
+    expect(() => toHostedContent(webp("VP8X", 10, 10, 301))).toThrow(/too many frames/);
+  });
+
+  it("refuse an image whose size cannot be read", () => {
+    expect(() => toHostedContent(b64(PNG.slice(0, 12)))).toThrow(/size could not be read/);
+    expect(() => toHostedContent(jpeg(10, 10, false))).toThrow(/size could not be read/);
+    expect(() => toHostedContent(b64of([...chars("RIFF"), ...le32(30), ...chars("WEBPVP8 "), ...le32(10), 0, 0, 0, 0, 0, 0, 1, 0, 1, 0]))).toThrow(/size could not be read/);
+    expect(() => checkImageSize({ width: 0, height: 10, frames: 1 })).toThrow(/size could not be read/);
+  });
+});
+
+describe("card types", () => {
+  it("are looked up without inherited keys: 'constructor' and the like are unknown", () => {
+    for (const type of ["constructor", "__proto__", "toString", "hasOwnProperty", "valueOf"]) {
+      expect(toAttachment({ id: "x", contentType: type, content: "{}" }).kind, type).toBe("unknown");
+    }
   });
 });

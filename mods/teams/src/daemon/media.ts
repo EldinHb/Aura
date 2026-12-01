@@ -130,7 +130,168 @@ export function toHostedContent(b64: string): HostedContent {
   if (bytes > MAX_HOSTED_CONTENT_BYTES) throw new ImageRefused(`The image is larger than ${MAX_HOSTED_CONTENT_BYTES / (1024 * 1024)} MB.`);
   const mime = sniffImage(base64Head(clean));
   if (!mime) throw new ImageRefused("That hosted content is not a PNG, JPEG, GIF or WebP image.");
+  // A small file can still decode to a huge bitmap: its size, from its header, must fit too.
+  let data: Uint8Array;
+  try {
+    data = Uint8Array.from(atob(clean), (c) => c.charCodeAt(0));
+  } catch {
+    throw new ImageRefused("That image's data is damaged.");
+  }
+  checkImageSize(imageSize(mime, data));
   return { mime, dataUrl: `data:${mime};base64,${clean}`, bytes };
+}
+
+// ---- what an image decodes to ----
+
+/** Neither side may be longer than this, in pixels. */
+export const MAX_IMAGE_SIDE = 12_000;
+/** At most this many pixels (per frame). */
+export const MAX_IMAGE_PIXELS = 40_000_000;
+/** At most this many frames (GIF, animated PNG, animated WebP). */
+export const MAX_IMAGE_FRAMES = 300;
+
+export interface ImageSize {
+  width: number;
+  height: number;
+  frames: number;
+}
+
+/** Refuses an image whose size or frame count is over the budget, or that could not be read. */
+export function checkImageSize(size: ImageSize | null): void {
+  if (!size || size.width < 1 || size.height < 1) throw new ImageRefused("That image's size could not be read.");
+  if (size.width > MAX_IMAGE_SIDE || size.height > MAX_IMAGE_SIDE || size.width * size.height > MAX_IMAGE_PIXELS) {
+    throw new ImageRefused(`The image is too large to show (${size.width} × ${size.height} pixels).`);
+  }
+  if (size.frames > MAX_IMAGE_FRAMES) throw new ImageRefused(`The image has too many frames (${size.frames}).`);
+}
+
+const u16be = (b: Uint8Array, i: number) => (b[i] << 8) | b[i + 1];
+const u16le = (b: Uint8Array, i: number) => b[i] | (b[i + 1] << 8);
+const u24le = (b: Uint8Array, i: number) => b[i] | (b[i + 1] << 8) | (b[i + 2] << 16);
+const u32be = (b: Uint8Array, i: number) => ((b[i] << 24) | (b[i + 1] << 16) | (b[i + 2] << 8) | b[i + 3]) >>> 0;
+const u32le = (b: Uint8Array, i: number) => (b[i] | (b[i + 1] << 8) | (b[i + 2] << 16) | (b[i + 3] << 24)) >>> 0;
+const tag = (b: Uint8Array, i: number) => String.fromCharCode(b[i], b[i + 1], b[i + 2], b[i + 3]);
+
+/**
+ * Width, height and frame count from an image's header, without decoding it; null when the
+ * header cannot be read. Frames past the budget are not counted further.
+ */
+export function imageSize(mime: HostedContent["mime"], b: Uint8Array): ImageSize | null {
+  try {
+    switch (mime) {
+      case "image/png":
+        return pngSize(b);
+      case "image/gif":
+        return gifSize(b);
+      case "image/webp":
+        return webpSize(b);
+      case "image/jpeg":
+        return jpegSize(b);
+    }
+  } catch {
+    return null;
+  }
+  return null;
+}
+
+function pngSize(b: Uint8Array): ImageSize | null {
+  if (b.length < 24 || tag(b, 12) !== "IHDR") return null;
+  const size = { width: u32be(b, 16), height: u32be(b, 20), frames: 1 };
+  // An animated PNG says its frame count in acTL, before the image data.
+  for (let off = 8, n = 0; off + 12 <= b.length && n < 1000; n++) {
+    const len = u32be(b, off);
+    const type = tag(b, off + 4);
+    if (type === "acTL" && off + 12 <= b.length) size.frames = u32be(b, off + 8);
+    if (type === "IDAT" || type === "IEND") break;
+    off += 12 + len;
+  }
+  return size;
+}
+
+function gifSize(b: Uint8Array): ImageSize | null {
+  if (b.length < 13) return null;
+  const size = { width: u16le(b, 6), height: u16le(b, 8), frames: 0 };
+  let off = 13;
+  if (b[10] & 0x80) off += 3 * 2 ** ((b[10] & 7) + 1);
+  const skipBlocks = () => {
+    while (off < b.length) {
+      const n = b[off++];
+      if (n === 0) return;
+      off += n;
+    }
+  };
+  while (off < b.length && size.frames <= MAX_IMAGE_FRAMES) {
+    const block = b[off];
+    if (block === 0x2c) {
+      size.frames++;
+      // A frame may be larger than the logical screen: it counts too.
+      size.width = Math.max(size.width, u16le(b, off + 5));
+      size.height = Math.max(size.height, u16le(b, off + 7));
+      const flags = b[off + 9];
+      off += 10;
+      if (flags & 0x80) off += 3 * 2 ** ((flags & 7) + 1);
+      off += 1; // LZW minimum code size
+      skipBlocks();
+    } else if (block === 0x21) {
+      off += 2;
+      skipBlocks();
+    } else break; // 0x3b (trailer) or damage
+  }
+  size.frames = Math.max(size.frames, 1);
+  return size;
+}
+
+function webpSize(b: Uint8Array): ImageSize | null {
+  if (b.length < 16) return null;
+  switch (tag(b, 12)) {
+    case "VP8 ":
+      if (b.length < 30 || b[23] !== 0x9d || b[24] !== 0x01 || b[25] !== 0x2a) return null;
+      return { width: u16le(b, 26) & 0x3fff, height: u16le(b, 28) & 0x3fff, frames: 1 };
+    case "VP8L": {
+      if (b.length < 25 || b[20] !== 0x2f) return null;
+      const bits = u32le(b, 21);
+      return { width: (bits & 0x3fff) + 1, height: ((bits >>> 14) & 0x3fff) + 1, frames: 1 };
+    }
+    case "VP8X": {
+      if (b.length < 30) return null;
+      const size = { width: u24le(b, 24) + 1, height: u24le(b, 27) + 1, frames: 1 };
+      if (b[20] & 0x02) {
+        // Animated: count the ANMF chunks.
+        let frames = 0;
+        for (let off = 12, n = 0; off + 8 <= b.length && n < 100_000 && frames <= MAX_IMAGE_FRAMES; n++) {
+          if (tag(b, off) === "ANMF") frames++;
+          const len = u32le(b, off + 4);
+          off += 8 + len + (len & 1);
+        }
+        size.frames = Math.max(frames, 1);
+      }
+      return size;
+    }
+  }
+  return null;
+}
+
+function jpegSize(b: Uint8Array): ImageSize | null {
+  let off = 2;
+  while (off + 9 < b.length) {
+    if (b[off] !== 0xff) return null;
+    const marker = b[off + 1];
+    if (marker === 0xff) {
+      off++; // fill byte
+      continue;
+    }
+    if (marker === 0xd8 || marker === 0x01 || (marker >= 0xd0 && marker <= 0xd7)) {
+      off += 2;
+      continue;
+    }
+    // Start of frame (any SOFn; C4, C8 and CC are other markers): precision, height, width.
+    if (marker >= 0xc0 && marker <= 0xcf && marker !== 0xc4 && marker !== 0xc8 && marker !== 0xcc) {
+      return { width: u16be(b, off + 7), height: u16be(b, off + 5), frames: 1 };
+    }
+    if (marker === 0xda || marker === 0xd9) return null; // the image data, or its end, before a frame header
+    off += 2 + u16be(b, off + 2);
+  }
+  return null;
 }
 
 // ---- a bounded cache of fetched images ----
@@ -198,11 +359,12 @@ export interface GraphAttachment {
   content?: unknown;
 }
 
-const CARD_TYPES: Record<string, CardAttachment["cardType"]> = {
-  "application/vnd.microsoft.card.adaptive": "adaptive",
-  "application/vnd.microsoft.card.hero": "hero",
-  "application/vnd.microsoft.card.thumbnail": "thumbnail",
-};
+/** A Map: a contentType like "constructor" or "__proto__" finds nothing (no inherited keys). */
+const CARD_TYPES = new Map<string, CardAttachment["cardType"]>([
+  ["application/vnd.microsoft.card.adaptive", "adaptive"],
+  ["application/vnd.microsoft.card.hero", "hero"],
+  ["application/vnd.microsoft.card.thumbnail", "thumbnail"],
+]);
 
 /** Graph gives `content` as a JSON string (sometimes already parsed); null if neither or too large. */
 function parseContent(content: unknown): unknown {
@@ -345,7 +507,7 @@ export function toAttachment(a: GraphAttachment): MessageAttachment {
   const base = { id: a.id ?? "", name: a.name ?? null, contentType: a.contentType ?? "unknown", url: null as string | null };
   const type = a.contentType ?? "";
   if (type === "reference") return { ...base, kind: "file", url: a.contentUrl ?? null };
-  const cardType = CARD_TYPES[type];
+  const cardType = CARD_TYPES.get(type);
   if (cardType) {
     const content = parseContent(a.content);
     return { ...base, kind: "card", cardType, content, text: cardText(cardType, content), images: cardImages(cardType, content) };

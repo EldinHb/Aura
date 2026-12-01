@@ -258,10 +258,15 @@ names the variable that is missing or wrong, and agents get no Teams tools.
   of exactly that shape on graph.microsoft.com count, each id checked against a strict pattern.
   The `hostedContent` RPC fetches the bytes with the user's token through `http.fetch`'s
   `responseType: "base64"` (an Aura without it gets the error code `unsupported`), under the auth
-  generation and the shared retry deadline (a 429 sets it). The bytes must be PNG, JPEG, GIF or
-  WebP by their first bytes (Graph's content type is not trusted) and at most 5 MB. Fetched
-  images are kept in memory, least recently used out first, at most 100 or 32 MB, and forgotten
-  on sign-out. Paired computers may call it (the answer is image bytes, never a token).
+  generation and the shared retry deadline (a 429 sets it), with `maxBytes` 5 MB: aurad refuses a
+  larger Content-Length and stops reading a body that grows past it. At most 4 images are fetched
+  at a time (the others wait), and an image asked for twice meanwhile is fetched once. The bytes
+  must be PNG, JPEG, GIF or WebP by their first bytes (Graph's content type is not trusted), at
+  most 5 MB, and decode to at most 12000 pixels a side and 40 megapixels (a frame), with at most
+  300 frames (GIF, animated PNG, animated WebP): sizes and frame counts are read from the header
+  (PNG IHDR and acTL, GIF screen and frames, WebP VP8 / VP8L / VP8X and ANMF, JPEG SOF); an image
+  whose size cannot be read is refused. Fetched images are kept in memory, least recently used
+  out first, at most 100 or 32 MB, and forgotten on sign-out. Paired computers may call it (the answer is image bytes, never a token).
 - **Attachments.** Graph's `attachments` become typed ones: `reference` → `file` (name, link),
   Adaptive / hero / thumbnail cards → `card` (the card's JSON when it is JSON and at most 64 KB,
   and a plain-text form: texts, facts, `[image]`, action titles with their URLs; nested parts read
@@ -289,7 +294,7 @@ answered).
 | `send` | `{chatId, text}` or `{chatId, html}` | `TeamsMessage` (text is escaped, newlines kept; html is sent as is) |
 | `markRead` | `{chatId}` | `true` (call when the user opens a chat) |
 | `markUnread` | `{chatId}` | `true`: the chat's last message is unread again (Graph `markChatUnreadForUser` without a read time); not announced |
-| `hostedContent` | `HostedContentParams` `{chatId, messageId, contentId}` (from `TeamsMessage.images`) | `HostedContent` `{mime, dataUrl, bytes}`: PNG, JPEG, GIF or WebP (checked by its bytes), at most `MAX_HOSTED_CONTENT_BYTES` (5 MB). Errors: `invalid` (ids), `not_found`, `unsupported_media` (not an allowed image, or too large), `rateLimited` (retry after `retryAt`), `unsupported` (Aura too old to fetch images), `signed_out`. Also from paired computers |
+| `hostedContent` | `HostedContentParams` `{chatId, messageId, contentId}` (from `TeamsMessage.images`) | `HostedContent` `{mime, dataUrl, bytes}`: PNG, JPEG, GIF or WebP (checked by its bytes), at most `MAX_HOSTED_CONTENT_BYTES` (5 MB). Errors: `invalid` (ids), `not_found`, `unsupported_media` (not an allowed image; over 5 MB; over 12000 pixels a side, 40 megapixels or 300 frames; size unreadable), `rateLimited` (retry after `retryAt`), `unsupported` (Aura too old to fetch images), `signed_out`. Also from paired computers |
 | `viewing` | `{viewerId, chatId \| null, focused}` | `true`. One viewer's report (a window or view; `viewerId` random, stable while it lives). New messages in a chat get no desktop notification while ANY live viewer shows it focused (events, unread state and inbox as usual); every viewed chat (at most `MAX_WATCHED_CHATS` = 5) is watched for edits. Send it when the chat or the focus changes and again at least every `pollSeconds`; a viewer's report older than two poll intervals is ignored; `chatId: null` when it shows none or closes. Without `viewerId`: one shared viewer (older UIs) |
 | `refresh` | | `ChatsSnapshot`, read now |
 | `agentSends` | `{chatId}` | `AgentSend[]` `{messageId, chatId, sessionId, text, at, approval?, approvedBy?}` (`approval`: `"user"` approved in Aura here, `"remote"` approved in Aura on a paired computer (`approvedBy: {deviceId, deviceName}`), `"setting"` sent under "allow"; missing on older records) |

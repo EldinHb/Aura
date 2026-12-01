@@ -28,7 +28,7 @@ import type {
   TeamsStatus,
   TeamsUser,
 } from "../shared/types";
-import { EVENTS, MAX_WATCHED_CHATS } from "../shared/types";
+import { EVENTS, MAX_HOSTED_CONTENT_BYTES, MAX_WATCHED_CHATS } from "../shared/types";
 import { byActivity, toMessage, toSummary, unreadMessages, type GraphChat, type GraphMessage } from "./chats";
 import type { AppConfig, ConfigResult } from "./env";
 import { AuthError, Graph, GRAPH, GraphError, TokenClient, type Tokens } from "./graph";
@@ -54,6 +54,8 @@ export const FLOW_TTL_MS = 15 * 60_000;
 export const MAX_AGENT_SENDS = 1000;
 /** Teams' limit is about 28 KB of HTML; leave room for escaping. */
 export const MAX_TEXT = 20_000;
+/** Hosted images fetched at the same time, at most (the others wait). */
+export const MAX_IMAGE_FETCHES = 4;
 /** A `viewing` report counts for this many poll intervals (the UI repeats it while it stays). */
 export const VIEWING_TTL_POLLS = 2;
 /** At most this many viewers are tracked (the oldest report goes first). */
@@ -258,6 +260,11 @@ export class Teams {
   private baselines = new Map<string, Map<string, string>>();
   /** Hosted images fetched for this account (cleared with it). */
   private images = new ImageCache();
+  /** Image fetches under way, by cache key: the same image asked twice is fetched once. */
+  private imageFetches = new Map<string, Promise<HostedContent>>();
+  /** At most MAX_IMAGE_FETCHES at once; the others wait their turn here. */
+  private imageSlots = 0;
+  private imageQueue: Array<() => void> = [];
   /** The last edit check `viewing` started (tests wait for it). */
   editCheck: Promise<void> = Promise.resolve();
   private ready: Promise<void>;
@@ -1014,16 +1021,49 @@ export class Teams {
     const key = ImageCache.key(ids);
     const hit = this.images.get(key);
     if (hit) return hit;
+    // Shared only within this account's session: a fetch of the one before never answers this one.
+    const fetchKey = `${this.gen}\n${key}`;
+    const running = this.imageFetches.get(fetchKey);
+    if (running) return running;
+    const fetch = this.withImageSlot(() => this.fetchHostedContent(ids, key)).finally(() => this.imageFetches.delete(fetchKey));
+    this.imageFetches.set(fetchKey, fetch);
+    return fetch;
+  }
+
+  /** Runs `fn` once fewer than MAX_IMAGE_FETCHES image fetches are under way. */
+  private async withImageSlot<T>(fn: () => Promise<T>): Promise<T> {
+    if (this.imageSlots >= MAX_IMAGE_FETCHES) await new Promise<void>((resolve) => this.imageQueue.push(resolve));
+    else this.imageSlots++;
+    try {
+      return await fn();
+    } finally {
+      // Hand the slot straight to the next one waiting, or give it back.
+      const next = this.imageQueue.shift();
+      if (next) next();
+      else this.imageSlots--;
+    }
+  }
+
+  private async fetchHostedContent(ids: HostedContentParams, key: string): Promise<HostedContent> {
     const g = this.gen;
+    this.check(g);
     let got: { base64: string | undefined };
     try {
-      got = await this.graph.bytes(hostedContentPath(ids), () => {
-        this.check(g);
-        this.checkBackoff();
-      });
+      got = await this.graph.bytes(
+        hostedContentPath(ids),
+        () => {
+          this.check(g);
+          this.checkBackoff();
+        },
+        MAX_HOSTED_CONTENT_BYTES,
+      );
     } catch (e) {
       if (e instanceof BackingOff) throw new TeamsError("rateLimited", e.message);
       this.check(g);
+      // aurad stopped reading at 5 MB.
+      if (e instanceof GraphError && e.code === "too_large") {
+        throw new TeamsError("unsupported_media", `The image is larger than ${MAX_HOSTED_CONTENT_BYTES / (1024 * 1024)} MB.`);
+      }
       if (e instanceof GraphError && e.status === 429) {
         this.backOff(e);
         throw new TeamsError("rateLimited", `Microsoft Graph asked Teams to slow down; the image can be loaded in ${Math.ceil(this.backoffLeft() / 1000)} s.`);
