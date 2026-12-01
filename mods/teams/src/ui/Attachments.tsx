@@ -89,7 +89,7 @@ function FileChip({ name, url, unknown }: { name: string | null; url: string | n
     <>
       <span className={clsx("teams-file-icon", `teams-file-${tone}`)} aria-hidden>
         <svg width="14" height="16" viewBox="0 0 14 16" fill="currentColor"><path d="M2 0h6.5L13 4.5V15a1 1 0 0 1-1 1H2a1 1 0 0 1-1-1V1a1 1 0 0 1 1-1zm6 1v4h4z" /></svg>
-        {kind && <span className="teams-file-ext">{kind.slice(0, 4)}</span>}
+        {kind && <span className="teams-file-ext">{kind.slice(0, 3)}</span>}
       </span>
       <span className="teams-file-name">{name ?? (unknown ? "Attachment" : "File")}</span>
     </>

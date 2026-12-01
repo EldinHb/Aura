@@ -30,7 +30,7 @@ describe("teams UI half", () => {
     expect(f.slots.sidebarTab.map((d) => [d.id, d.title])).toEqual([["chats", "Teams"]]);
     expect(f.slots.view.map((d) => d.id)).toEqual(["chat"]);
     expect(f.slots.statusBarItem.map((d) => d.id)).toEqual(["unread"]);
-    expect(f.slots.dialog.map((d) => d.id)).toEqual(["pick"]);
+    expect(f.slots.dialog.map((d) => d.id).sort()).toEqual(["image", "pick"]);
     expect(f.slots.inboxRenderer).toHaveLength(1);
     expect([...f.commands.keys()].sort()).toEqual(["latestUnread", "markAllRead", "markUnread", "open", "openInTeams", "refresh", "signIn", "signOut"]);
     expect(f.context.get("signedIn")).toBe(true);

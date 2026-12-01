@@ -7,7 +7,7 @@ import { RPC, type MessageImage } from "../shared/types";
 import { fakeCtx } from "../test/ctx";
 import { setCtx } from "./ctx";
 import { renderBody } from "./html";
-import { clearImageCache, HostedImage, imageSrc } from "./media";
+import { clearImageCache, HostedImage, IMAGE_DIALOG, ImageDialog, imageSrc } from "./media";
 
 const PNG = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
 const ok = { mime: "image/png", dataUrl: `data:image/png;base64,${PNG}`, bytes: 70 };
@@ -43,7 +43,7 @@ describe("HostedImage", () => {
 
   it("loads through hostedContent, shows a box meanwhile, then the image; a click opens it full size", async () => {
     let answer!: (v: unknown) => void;
-    const { rpc } = fakeCtx({ [RPC.hostedContent]: () => new Promise((r) => (answer = r)) });
+    const { rpc, dialogs } = fakeCtx({ [RPC.hostedContent]: () => new Promise((r) => (answer = r)) });
     render(<HostedImage image={hosted()} alt="screenshot" />);
     await act(async () => {});
     expect(rpc).toHaveBeenCalledWith(RPC.hostedContent, { chatId: "c1", messageId: "m1", contentId: "h1" });
@@ -51,7 +51,17 @@ describe("HostedImage", () => {
     await act(async () => answer(ok));
     expect(srcs()).toEqual([`data:image/png;base64,${PNG}`]);
     fireEvent.click(screen.getByRole("button", { name: "screenshot, open full size" }));
+    expect(dialogs).toEqual([{ id: IMAGE_DIALOG, props: { src: `data:image/png;base64,${PNG}`, alt: "screenshot" } }]);
+    render(<ImageDialog props={dialogs[0].props} close={() => {}} />);
     expect(screen.getByRole("dialog", { name: "screenshot" }).querySelector("img")?.getAttribute("src")).toBe(`data:image/png;base64,${PNG}`);
+  });
+
+  it("the viewer shows nothing but a data:image URL", () => {
+    for (const src of ["https://evil.example/x.png", "javascript:alert(1)", "data:image/svg+xml;base64,PHN2Zz4=", 42]) {
+      render(<ImageDialog props={{ src, alt: "x" }} close={() => {}} />);
+      expect(srcs()).toEqual([]);
+      cleanup();
+    }
   });
 
   it("an answer that is no data:image URL is a failure, never an <img>", async () => {

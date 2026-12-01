@@ -248,17 +248,26 @@ function Message({ m, first }: { m: TeamsMessage; first: boolean }) {
             {m.importance !== "normal" && <span className="teams-importance">{m.importance === "urgent" ? "Urgent" : "Important"}</span>}
           </div>
         )}
-        <div className="teams-bubble-row">
-          {!first && <span className="teams-hover-time">{time}</span>}
-          <div className={clsx("teams-bubble", m.deleted && "teams-deleted")}>
-            {m.deleted ? "This message was deleted" : <><Quotes items={m.attachments} /><Body m={m} /></>}
+        {/* A bot's card alone: no empty bubble above it. */}
+        {(m.deleted || !cardOnly(m)) && (
+          <div className="teams-bubble-row">
+            {!first && <span className="teams-hover-time">{time}</span>}
+            <div className={clsx("teams-bubble", m.deleted && "teams-deleted")}>
+              {m.deleted ? "This message was deleted" : <><Quotes items={m.attachments} /><Body m={m} /></>}
+            </div>
           </div>
-        </div>
+        )}
         {!m.deleted && m.attachments.length > 0 && <Attachments chatId={m.chatId} items={m.attachments} />}
         {m.agentSend && <AgentLabel send={m.agentSend} />}
       </div>
     </div>
   );
+}
+
+/** No text, no quote, only cards or files: the attachments stand for the message. */
+function cardOnly(m: TeamsMessage): boolean {
+  if (m.attachments.length === 0 || m.attachments.some((a) => a.kind === "messageReference") || m.images.length > 0) return false;
+  return m.text.trim() === "" && !/<img|<customemoji/i.test(m.body.content);
 }
 
 function Body({ m }: { m: TeamsMessage }) {

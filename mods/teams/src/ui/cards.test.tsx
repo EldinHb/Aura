@@ -131,6 +131,14 @@ describe("Card", () => {
     expect(root.textContent).not.toContain("Table");
   });
 
+  it("says Open in Teams once per card, and not at all when everything works here", () => {
+    card([{ type: "Input.Text" }, { type: "Input.Date" }], [{ type: "Action.Submit", title: "Send" }]);
+    expect(screen.getAllByRole("link", { name: "Open in Teams" })).toHaveLength(1);
+    cleanup();
+    card([{ type: "TextBlock", text: "fine" }], [{ type: "Action.OpenUrl", title: "Go", url: "https://example.com" }]);
+    expect(screen.queryByRole("link", { name: "Open in Teams" })).toBeNull();
+  });
+
   it("hero and thumbnail cards", () => {
     render(<Card contentType="application/vnd.microsoft.card.hero" ctx={ctx}
       content={{ title: "Release 2.3", subtitle: "acc", text: "All **green**", images: [{ url: "https://example.com/h.png", alt: "hero" }],

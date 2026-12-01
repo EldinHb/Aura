@@ -3,6 +3,7 @@
 // rebuilt here from its answer: no remote URL ever reaches an <img>. A click opens it full size.
 // Images from anywhere else stay a placeholder with an "Open" link (http/https only).
 import { useEffect, useRef, useState } from "react";
+import type { DialogProps } from "@aura/mod-sdk/ui";
 import clsx from "clsx";
 import { Modal, openExternal } from "@aura/host";
 import { MAX_HOSTED_CONTENT_BYTES, RPC, type HostedContent, type HostedContentParams } from "../shared/types";
@@ -77,7 +78,6 @@ export function HostedImage({ image, alt, emoji = false }: { image: HostedConten
   const [ref, visible] = useVisible<HTMLSpanElement>();
   const [state, setState] = useState<State>({ kind: "waiting" });
   const [attempt, setAttempt] = useState(0);
-  const [viewing, setViewing] = useState(false);
   const label = alt?.trim() || (emoji ? "emoji" : "image");
   useEffect(() => {
     if (!visible) return;
@@ -99,16 +99,10 @@ export function HostedImage({ image, alt, emoji = false }: { image: HostedConten
   if (state.kind === "ready") {
     if (emoji) return <img className="teams-emoji" src={state.src} alt={label} title={label} />;
     return (
-      <>
-        <button type="button" className="teams-image" title={`${label} — open full size`} aria-label={`${label}, open full size`} onClick={() => setViewing(true)}>
-          <img src={state.src} alt={label} />
-        </button>
-        {viewing && (
-          <Modal title={label} width={960} onClose={() => setViewing(false)}>
-            <div className="teams-viewer"><img src={state.src} alt={label} /></div>
-          </Modal>
-        )}
-      </>
+      <button type="button" className="teams-image" title={`${label} — open full size`} aria-label={`${label}, open full size`}
+        onClick={() => getCtx()?.openDialog(IMAGE_DIALOG, { src: state.src, alt: label })}>
+        <img src={state.src} alt={label} />
+      </button>
     );
   }
   if (state.kind === "failed") {
@@ -121,6 +115,19 @@ export function HostedImage({ image, alt, emoji = false }: { image: HostedConten
     );
   }
   return <span ref={ref} className={clsx(emoji ? "teams-emoji-box" : "teams-image-box")} role="img" aria-label={`${label}, loading`} aria-busy={state.kind === "loading"} />;
+}
+
+export const IMAGE_DIALOG = "image";
+
+/** The full-size viewer (Aura's dialog slot): it shows only a src that is still a data:image URL. */
+export function ImageDialog({ props, close }: DialogProps<{ src?: unknown; alt?: unknown }>) {
+  const src = typeof props?.src === "string" && DATA_URL.test(props.src) ? props.src : null;
+  const alt = typeof props?.alt === "string" ? props.alt : "image";
+  return (
+    <Modal title={alt} width={960} onClose={close}>
+      <div className="teams-viewer">{src ? <img src={src} alt={alt} /> : <span className="teams-placeholder">[{alt}]</span>}</div>
+    </Modal>
+  );
 }
 
 /** An image not hosted by Teams: never loaded; a placeholder and, for http(s), an "Open" link. */

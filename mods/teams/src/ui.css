@@ -155,8 +155,8 @@
 .teams-files { display: flex; flex-wrap: wrap; gap: 6px; max-width: 100%; }
 .teams-file { display: inline-flex; align-items: center; gap: 8px; max-width: 100%; min-width: 0; padding: 6px 10px; border: 1px solid var(--md-outline-variant); border-radius: var(--shape-sm); background: var(--md-surface-container); color: var(--fg); font-size: var(--fs-label-m); text-decoration: none; }
 a.teams-file:hover { border-color: var(--md-outline); background: color-mix(in srgb, var(--md-on-surface) 6%, var(--md-surface-container)); }
-.teams-file-icon { position: relative; flex: none; display: inline-flex; color: var(--fg-muted); }
-.teams-file-ext { position: absolute; left: -3px; bottom: 1px; padding: 0 2px; border-radius: 2px; font-size: 7px; font-weight: 700; line-height: 9px; color: var(--md-surface-container); background: var(--fg-muted); }
+.teams-file-icon { position: relative; flex: none; display: inline-flex; justify-content: center; width: 20px; color: var(--fg-muted); }
+.teams-file-ext { position: absolute; left: 50%; transform: translateX(-50%); bottom: 1px; padding: 0 2px; border-radius: 2px; font-size: 7px; font-weight: 700; line-height: 9px; color: var(--md-surface-container); background: var(--fg-muted); }
 .teams-file-red .teams-file-ext { background: var(--md-error); }
 .teams-file-red { color: var(--md-error); }
 .teams-file-blue .teams-file-ext { background: var(--md-primary); }
@@ -208,6 +208,7 @@ a.teams-file:hover { border-color: var(--md-outline); background: color-mix(in s
 .teams-card-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
 .teams-card-actions > a { font-size: var(--fs-label-m); }
 .teams-card-action { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.teams-card-footer { margin: 0; font-size: var(--fs-label-m); }
 .teams-card-unsupported { margin: 0; font-size: var(--fs-label-s); font-style: italic; color: var(--fg-dim); }
 
 .teams-agent { display: flex; align-items: center; gap: 4px; max-width: 100%; margin-top: 2px; font-size: var(--fs-label-s); color: var(--fg-muted); min-width: 0; }

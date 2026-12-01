@@ -95,15 +95,19 @@ export function markdownLite(text: string): ReactNode[] {
 interface Walk {
   ctx: CardContext;
   count: number;
+  /** Something in the card only Teams can show or do: the card ends with one "Open in Teams". */
+  needsTeams: boolean;
 }
 
-function Unsupported({ ctx, what }: { ctx: CardContext; what?: string }) {
-  return (
-    <p className="teams-card-unsupported">
-      Unsupported card content{what ? ` (${what})` : ""}
-      {ctx.teamsUrl && safeHref(ctx.teamsUrl) && <> — {link(safeHref(ctx.teamsUrl), "Open in Teams", "open")}</>}
-    </p>
-  );
+function unsupported(w: Walk, what?: string): ReactNode {
+  w.needsTeams = true;
+  return <p className="teams-card-unsupported">Unsupported card content{what ? ` (${what})` : ""}</p>;
+}
+
+/** The card's last line when part of it only works in Teams. */
+function teamsFooter(w: Walk): ReactNode {
+  const href = safeHref(w.ctx.teamsUrl);
+  return w.needsTeams && href ? <p className="teams-card-footer">{link(href, "Open in Teams", "teams")}</p> : null;
 }
 
 const SIZES = ["small", "default", "medium", "large", "extralarge"] as const;
@@ -128,7 +132,7 @@ function elements(items: unknown[], w: Walk, depth: number): ReactNode[] {
 
 function element(item: unknown, w: Walk, depth: number): ReactNode {
   if (!isObj(item)) return null;
-  if (depth > MAX_CARD_DEPTH || ++w.count > MAX_CARD_ELEMENTS) return depth > MAX_CARD_DEPTH ? <Unsupported ctx={w.ctx} what="nested too deep" /> : null;
+  if (depth > MAX_CARD_DEPTH || ++w.count > MAX_CARD_ELEMENTS) return depth > MAX_CARD_DEPTH ? unsupported(w, "nested too deep") : null;
   if (own(item, "isVisible") === false) return null;
   const type = str(item, "type");
   const render = type ? ELEMENTS.get(type) : undefined;
@@ -137,7 +141,7 @@ function element(item: unknown, w: Walk, depth: number): ReactNode {
   const fallback = own(item, "fallback");
   if (fallback === "drop") return null;
   if (isObj(fallback)) return element(fallback, w, depth + 1);
-  return <Unsupported ctx={w.ctx} what={type ?? undefined} />;
+  return unsupported(w, type ?? undefined);
 }
 
 function imageSize(o: Obj): CardImageSize {
@@ -201,13 +205,12 @@ const ELEMENTS = new Map<string, (o: Obj, w: Walk, depth: number) => ReactNode>(
         : null))}
     </div>
   )],
-  ["ActionSet", (o, w) => <Actions actions={list(o, "actions")} w={w} />],
+  ["ActionSet", (o, w) => actions(list(o, "actions"), w)],
 ]);
 
-function Actions({ actions, w }: { actions: unknown[]; w: Walk }) {
-  const shown = actions.filter(isObj).slice(0, 10);
+function actions(items: unknown[], w: Walk): ReactNode {
+  const shown = items.filter(isObj).slice(0, 10);
   if (shown.length === 0) return null;
-  let teamsOnly = false;
   const buttons = shown.map((a, i) => {
     const title = str(a, "title") ?? "Open";
     const type = str(a, "type");
@@ -215,24 +218,22 @@ function Actions({ actions, w }: { actions: unknown[]; w: Walk }) {
     if (href) {
       return <button key={i} type="button" className="btn small teams-card-action" title={href} onClick={() => void openExternal(href)}>{title}</button>;
     }
-    teamsOnly = true;
+    w.needsTeams = true;
     return <button key={i} type="button" className="btn small teams-card-action" disabled title="Only in Teams">{title}</button>;
   });
-  const teamsUrl = safeHref(w.ctx.teamsUrl);
-  return (
-    <div className="teams-card-actions">
-      {buttons}
-      {teamsOnly && teamsUrl && link(teamsUrl, "Open in Teams", "teams")}
-    </div>
-  );
+  return <div className="teams-card-actions">{buttons}</div>;
 }
 
 function AdaptiveCard({ card, ctx }: { card: Obj; ctx: CardContext }) {
-  const w: Walk = { ctx, count: 0 };
+  const w: Walk = { ctx, count: 0, needsTeams: false };
+  // Plain calls, not components: the footer knows what the rest needed.
+  const body = elements(list(card, "body"), w, 1);
+  const buttons = actions(list(card, "actions"), w);
   return (
     <div className="teams-card">
-      {elements(list(card, "body"), w, 1)}
-      <Actions actions={list(card, "actions")} w={w} />
+      {body}
+      {buttons}
+      {teamsFooter(w)}
     </div>
   );
 }
@@ -244,12 +245,13 @@ function HeroCard({ card, ctx, thumbnail }: { card: Obj; ctx: CardContext; thumb
   const subtitle = str(card, "subtitle");
   const text = str(card, "text");
   const images = list(card, "images").filter(isObj).slice(0, thumbnail ? 1 : 4);
-  const actions = list(card, "buttons").filter(isObj).slice(0, 10).map((b) => ({
+  const actionList = list(card, "buttons").filter(isObj).slice(0, 10).map((b) => ({
     type: str(b, "type")?.toLowerCase() === "openurl" ? "Action.OpenUrl" : "Action.Submit",
     title: str(b, "title") ?? str(b, "value") ?? "Open",
     url: str(b, "value"),
   }));
-  const w: Walk = { ctx, count: 0 };
+  const w: Walk = { ctx, count: 0, needsTeams: false };
+  const buttons = actions(actionList, w);
   return (
     <div className={clsx("teams-card", thumbnail && "teams-card-thumb")}>
       {images.length > 0 && (
@@ -261,7 +263,8 @@ function HeroCard({ card, ctx, thumbnail }: { card: Obj; ctx: CardContext; thumb
         {title && <div className="teams-card-text teams-card-size-medium teams-card-weight-bolder">{markdownLite(title)}</div>}
         {subtitle && <div className="teams-card-text teams-card-subtle">{markdownLite(subtitle)}</div>}
         {text && <div className="teams-card-text">{markdownLite(text)}</div>}
-        <Actions actions={actions} w={w} />
+        {buttons}
+        {teamsFooter(w)}
       </div>
     </div>
   );
@@ -277,8 +280,9 @@ export const isCardType = (contentType: string) => contentType.startsWith("appli
 /** A card attachment: its content type and its content (JSON string or object). */
 export function Card({ contentType, content, ctx }: { contentType: string; content: unknown; ctx: CardContext }) {
   const card = parseCard(content);
-  if (!card) return <div className="teams-card"><Unsupported ctx={ctx} what="unreadable card" /></div>;
+  const w: Walk = { ctx, count: 0, needsTeams: false };
+  if (!card) return <div className="teams-card">{unsupported(w, "unreadable card")}{teamsFooter(w)}</div>;
   if (contentType === ADAPTIVE) return <AdaptiveCard card={card} ctx={ctx} />;
   if (contentType === HERO || contentType === THUMBNAIL) return <HeroCard card={card} ctx={ctx} thumbnail={contentType === THUMBNAIL} />;
-  return <div className="teams-card"><Unsupported ctx={ctx} /></div>;
+  return <div className="teams-card">{unsupported(w)}{teamsFooter(w)}</div>;
 }

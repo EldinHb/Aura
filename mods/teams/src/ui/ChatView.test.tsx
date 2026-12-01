@@ -237,6 +237,17 @@ describe("ChatView", () => {
     expect(shown).toEqual(["m0", ...burst.map((m) => m.id)]);
   });
 
+  it("a message that is only a card has no empty bubble; one with text keeps it", async () => {
+    const cardAttachment = { id: "a", kind: "card" as const, cardType: "adaptive" as const, name: null, contentType: "application/vnd.microsoft.card.adaptive", url: null, text: "t",
+      content: { type: "AdaptiveCard", body: [{ type: "TextBlock", text: "card text" }] } };
+    await open([
+      msg({ id: "1", body: { contentType: "html", content: "" }, text: "", attachments: [cardAttachment] }),
+      msg({ id: "2", at: "2026-11-30T09:30:00Z", body: { contentType: "html", content: "<p>with words</p>" }, text: "with words", attachments: [{ ...cardAttachment, id: "b" }] }),
+    ]);
+    expect(screen.getAllByText("card text")[0].closest(".teams-msg")?.querySelector(".teams-bubble")).toBeNull();
+    expect(screen.getByText("with words").closest(".teams-bubble")).not.toBeNull();
+  });
+
   it("loads older messages with `before`", async () => {
     const { rpc, answers } = await open([msg({ id: "5", at: "2026-11-30T09:00:00Z", body: { contentType: "text", content: "newer" } })], { before: "cursor-1" });
     answers[RPC.messages] = page([msg({ id: "4", at: "2026-11-29T09:00:00Z", body: { contentType: "text", content: "older" } })], null);
