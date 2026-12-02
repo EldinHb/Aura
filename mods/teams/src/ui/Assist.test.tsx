@@ -148,7 +148,7 @@ describe("writing assistant", () => {
 
   it.each([
     ["timeout", /took too long/],
-    ["unavailable", /Claude is not installed or not signed in/],
+    ["unavailable", /Claude can't be used here: the CLI crashed/],
     ["busy", /Another suggestion is still running/],
     ["failed", /the CLI crashed/],
   ])("%s: said inline, with Try again; the draft stays", async (code, said) => {
@@ -258,13 +258,14 @@ describe("writing assistant", () => {
     expect(screen.getAllByRole("option").length).toBe(5);
   });
 
-  it("no assistant installed, or the list failing: said in the menu, nothing can run", async () => {
-    setup({ [RPC.assistModels]: { providers: [], defaults: { provider: null, model: null } } });
+  it("nothing installed: the menu says so instead of the actions; the list failing: Retry", async () => {
+    setup({ [RPC.assistModels]: { providers: [], unavailable: [], defaults: { provider: null, model: null } } });
     await act(async () => {});
     typeDraft("x");
     await openMenu();
-    expect(screen.getByText(/No assistant available/)).toBeTruthy();
-    expect((screen.getByRole("button", { name: "Shorter" }) as HTMLButtonElement).disabled).toBe(true);
+    expect(screen.getByRole("status").textContent).toContain("No assistant available. Install Claude Code, the Codex CLI or OpenCode");
+    expect(screen.queryByRole("button", { name: "Shorter" })).toBeNull();
+    expect(screen.queryByLabelText("Write for me")).toBeNull();
     cleanup();
 
     resetAssistModels();
@@ -275,6 +276,39 @@ describe("writing assistant", () => {
     fake.answers[RPC.assistModels] = MODELS;
     await act(async () => fireEvent.click(screen.getByRole("button", { name: "Retry" })));
     expect(modelButton().textContent).toContain("Claude · Haiku 4.5");
+  });
+
+  it("installed but none usable: the menu shows the first reason, and Check again reads again", async () => {
+    const fake = setup({ [RPC.assistModels]: { providers: [], defaults: { provider: null, model: null },
+      unavailable: [{ provider: "codex", version: "0.40.0", reason: "update Codex to 0.45 or newer" }, { provider: "claude", version: null, reason: "needs a newer Aura" }] } });
+    await act(async () => {});
+    typeDraft("x");
+    await openMenu();
+    expect(screen.getByRole("status").textContent).toContain("Codex 0.40.0 can't be used here: update Codex to 0.45 or newer");
+    expect(screen.queryByRole("button", { name: "Shorter" })).toBeNull();
+    fake.answers[RPC.assistModels] = MODELS;
+    await act(async () => fireEvent.click(screen.getByRole("button", { name: "Check again" })));
+    expect(screen.getByRole("button", { name: "Shorter" })).toBeTruthy();
+  });
+
+  it("unusable providers are listed disabled with their reason, never chosen", async () => {
+    const { storage } = setup({ [RPC.assistModels]: { ...MODELS, unavailable: [{ provider: "opencode", version: "0.3.0", reason: "needs a newer Aura" }] } });
+    await act(async () => {});
+    typeDraft("x");
+    await openMenu();
+    await act(async () => fireEvent.click(modelButton()));
+    const group = screen.getByRole("group", { name: "Not available" });
+    const off = group.querySelector('[role="option"]')!;
+    expect(off.getAttribute("aria-disabled")).toBe("true");
+    expect(off.textContent).toBe("OpenCode 0.3.0needs a newer Aura");
+    fireEvent.click(off);
+    expect(storage.get(CHOICE_KEY)).toBeUndefined();
+    expect(screen.getByRole("listbox", { name: "Models" })).toBeTruthy();
+    // ↑/↓ only walk the usable ones.
+    const list = screen.getByRole("listbox", { name: "Models" });
+    for (let i = 0; i < 10; i++) fireEvent.keyDown(list, { key: "ArrowDown" });
+    await act(async () => fireEvent.keyDown(list, { key: "Enter" }));
+    expect(storage.get(CHOICE_KEY)).toEqual({ provider: "codex", model: "gpt-5" });
   });
 
   it("the models are read again under another account, also when a read was still on the way", async () => {

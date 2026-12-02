@@ -128,7 +128,8 @@ export function assistError(e: unknown, provider: AssistProvider): string | null
     case "busy":
       return "Another suggestion is still running. Wait for it, or cancel it.";
     case "unavailable":
-      return `${providerName(provider)} is not installed or not signed in on this computer: ${message(e)}`;
+      // The daemon half's reason, the same the picker shows ("needs a newer Aura", "update Codex" …).
+      return `${providerName(provider)} can't be used here: ${message(e)}`;
     case "signed_out":
       return "Sign in to Teams to use the writing assistant.";
     default:

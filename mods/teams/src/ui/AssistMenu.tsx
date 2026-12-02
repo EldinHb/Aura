@@ -45,6 +45,13 @@ export function AssistMenu({ hasDraft, models, choice, onChoose, onRun, onClose 
     const text = instruction.trim();
     if (text && ready) onRun({ mode: "compose", instruction: text });
   };
+  if (models.kind === "ready" && models.models.providers.length === 0) {
+    return (
+      <div className="teams-assist-menu" role="dialog" aria-label="Writing assistant" data-keynav data-own-escape onKeyDown={onKeyDown}>
+        <NoAssistant models={models.models} />
+      </div>
+    );
+  }
   return (
     <div className="teams-assist-menu" role="dialog" aria-label="Writing assistant" data-keynav data-own-escape onKeyDown={onKeyDown}>
       <label className="teams-assist-label" htmlFor={inputId}>Write for me</label>
@@ -75,6 +82,21 @@ export function AssistMenu({ hasDraft, models, choice, onChoose, onRun, onClose 
         <ModelPicker id={selectId} models={models} choice={choice} onChoose={onChoose} />
       </div>
     </div>
+  );
+}
+
+/** Why there is no assistant: the first installed provider's reason, else what to install. */
+function NoAssistant({ models }: { models: AssistModels }) {
+  const first = (models.unavailable ?? [])[0];
+  const ref = useRef<HTMLButtonElement>(null);
+  useEffect(() => ref.current?.focus(), []);
+  return (
+    <p className="teams-assist-none" role="status">
+      {first
+        ? <>{providerName(first.provider)}{first.version ? ` ${first.version}` : ""} can't be used here: {first.reason}</>
+        : "No assistant available. Install Claude Code, the Codex CLI or OpenCode on this computer."}{" "}
+      <button ref={ref} type="button" className="teams-link-btn" onClick={() => void reloadModels()}>Check again</button>
+    </p>
   );
 }
 
@@ -123,6 +145,9 @@ function ModelPicker({ id, models, choice, onChoose }: { id: string; models: Mod
   const all = useMemo(() => (models.kind === "ready" ? optionsOf(models.models) : []), [models]);
   const words = query.toLowerCase().split(/\s+/).filter(Boolean);
   const shown = words.length ? all.filter((o) => words.every((w) => o.haystack.includes(w))) : all;
+  // Installed but not usable here: listed (with why), never chosen.
+  const unusable = models.kind === "ready" ? (models.models.unavailable ?? []).filter((u) =>
+    !words.length || words.every((w) => `${providerName(u.provider)} ${u.reason}`.toLowerCase().includes(w))) : [];
   const pick = (i: number) => {
     const o = shown[i];
     if (!o) return;
@@ -152,14 +177,8 @@ function ModelPicker({ id, models, choice, onChoose }: { id: string; models: Mod
       </span>
     );
   }
-  if (models.models.providers.length === 0 || !choice) {
-    return (
-      <span className="teams-assist-muted" role="status">
-        No assistant available. Install Claude Code, the Codex CLI or OpenCode on this computer.{" "}
-        <button type="button" className="teams-link-btn" onClick={() => void reloadModels()}>Check again</button>
-      </span>
-    );
-  }
+  // No usable provider: the menu says why (NoAssistant) instead of showing the picker.
+  if (!choice) return null;
   const keys = (e: KeyboardEvent<HTMLElement>) => {
     if (e.key === "Escape") {
       e.preventDefault();
@@ -181,7 +200,7 @@ function ModelPicker({ id, models, choice, onChoose }: { id: string; models: Mod
       </button>
       {open && (
         <div className="teams-assist-models" onKeyDown={keys}>
-          {all.length > SEARCH_FROM && (
+          {all.length + (models.models.unavailable?.length ?? 0) > SEARCH_FROM && (
             <input ref={searchRef} className="teams-input teams-assist-search" type="search" value={query} placeholder="Search models…" aria-label="Search models"
               aria-controls={listId} aria-activedescendant={shown.length ? `${listId}-${nav.index}` : undefined} autoComplete="off"
               onChange={(e) => {
@@ -191,7 +210,7 @@ function ModelPicker({ id, models, choice, onChoose }: { id: string; models: Mod
           )}
           <div ref={listRef} id={listId} className="teams-assist-model-list" role="listbox" aria-label="Models" tabIndex={-1}
             aria-activedescendant={shown.length ? `${listId}-${nav.index}` : undefined}>
-            {shown.length === 0 && <p className="teams-assist-muted">No model matches “{query}”</p>}
+            {shown.length === 0 && unusable.length === 0 && <p className="teams-assist-muted">No model matches “{query}”</p>}
             {shown.map((o, i) => {
               const heading = words.length ? (i === 0 || shown[i - 1].choice.provider !== o.choice.provider ? providerName(o.choice.provider) : null) : o.group;
               return (
@@ -206,6 +225,17 @@ function ModelPicker({ id, models, choice, onChoose }: { id: string; models: Mod
                 </div>
               );
             })}
+            {unusable.length > 0 && (
+              <div role="group" aria-label="Not available">
+                <div className="teams-assist-group-title">Not available</div>
+                {unusable.map((u) => (
+                  <div key={u.provider} role="option" aria-disabled="true" aria-selected={false} className="teams-assist-option teams-assist-option-off">
+                    <span className="teams-assist-option-label">{providerName(u.provider)}{u.version ? ` ${u.version}` : ""}</span>
+                    <span className="teams-assist-option-why">{u.reason}</span>
+                  </div>
+                ))}
+              </div>
+            )}
           </div>
         </div>
       )}
