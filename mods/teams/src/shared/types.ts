@@ -417,6 +417,81 @@ export interface SendParams {
   html?: string;
 }
 
+// ---- Writing assistant (the composer) ----
+
+/** Agent CLIs the assistant can run (Aura's headless agent run supports these two). */
+export type AssistProvider = "claude" | "codex";
+
+/**
+ * - "compose": write a message from `instruction` (what the user wants to say), starting from
+ *   `text` (the current draft) when there is one.
+ * - "rewrite": rewrite `text` in `style` (an `instruction` may add to it).
+ * - "proofread": fix spelling and grammar of `text` only; meaning, tone and language stay.
+ */
+export type AssistMode = "compose" | "rewrite" | "proofread";
+
+export type AssistStyle = "rephrase" | "shorter" | "longer" | "formal" | "casual" | "emojify";
+
+export interface AssistModel {
+  /** Pass as `model`. */
+  id: string;
+  displayName: string;
+  description: string | null;
+  /** Efforts the model takes (pass one as `effort`); empty when it takes none. */
+  efforts: string[];
+  defaultEffort: string | null;
+  /** The CLI's own default model. */
+  isDefault: boolean;
+}
+
+/** `assistModels` answer: the installed, available providers and their models. */
+export interface AssistModels {
+  providers: Array<{ provider: AssistProvider; version: string | null; models: AssistModel[] }>;
+  /**
+   * The settings' choice, resolved against what is installed: `assistProvider`, and
+   * `assistModel` (empty: a Haiku model when listed, else the provider's default). Null when no
+   * provider is available. The UI starts from its own last choice and falls back to these.
+   */
+  defaults: { provider: AssistProvider | null; model: string | null };
+}
+
+/** `assist` RPC. */
+export interface AssistParams {
+  /** Made by the UI (letters, digits, `-`, `_`; at most 64): `assistCancel` stops the run by it. */
+  requestId: string;
+  chatId: string;
+  mode: AssistMode;
+  /** The draft: optional for "compose", required for "rewrite" and "proofread". At most MAX_ASSIST_TEXT. */
+  text?: string;
+  /** What the user wants: required for "compose", optional for "rewrite". At most MAX_ASSIST_INSTRUCTION. */
+  instruction?: string;
+  /** Required for "rewrite". */
+  style?: AssistStyle;
+  provider: AssistProvider;
+  /** One of `assistModels`' ids for the provider; null or absent: the provider's default. */
+  model?: string | null;
+  /** One of the model's `efforts`; absent: its default. */
+  effort?: string;
+}
+
+/** `assist` answer. Show `text` as a suggestion; the user decides whether it replaces the draft. */
+export interface AssistResult {
+  /** The message, plain text for Teams (line breaks kept, no markdown headings). */
+  text: string;
+  /** A short remark for the user (what was assumed, what was unclear); not part of the message. */
+  notes?: string;
+  /** The exact model that ran, when the CLI says. */
+  modelId: string | null;
+}
+
+/** `assistCancel` RPC: stops the run of that `assist` call (which then rejects with code "cancelled"). */
+export interface AssistCancelParams {
+  requestId: string;
+}
+
+export const MAX_ASSIST_TEXT = 8000;
+export const MAX_ASSIST_INSTRUCTION = 2000;
+
 /** RPC names (`ctx.rpc`). */
 export const RPC = {
   status: "status",
@@ -440,6 +515,15 @@ export const RPC = {
   rejectSend: "rejectSend",
   /** HostedContentParams → HostedContent: a hosted image's bytes (PNG, JPEG, GIF or WebP, ≤ 5 MB). */
   hostedContent: "hostedContent",
+  /** → AssistModels. */
+  assistModels: "assistModels",
+  /**
+   * AssistParams → AssistResult. Errors (code): invalid, unavailable (provider not installed),
+   * cancelled, timeout (about 60 s), busy (too many runs at once), failed, signed_out.
+   */
+  assist: "assist",
+  /** AssistCancelParams → true when a run was stopped, false when none was running. */
+  assistCancel: "assistCancel",
 } as const;
 
 /** Event names (`ctx.on`). */
