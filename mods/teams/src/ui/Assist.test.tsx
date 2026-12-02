@@ -175,15 +175,21 @@ describe("writing assistant", () => {
     expect(screen.queryByRole("status")).toBeNull();
   });
 
+  const modelButton = () => screen.getByRole("button", { name: /^Model: / });
+  const chooseModel = async (name: RegExp) => {
+    await act(async () => fireEvent.click(modelButton()));
+    await act(async () => fireEvent.click(screen.getByRole("option", { name })));
+  };
+
   it("the model: the last choice is remembered and used; one no longer installed falls back to the defaults", async () => {
     const first = setup();
     await act(async () => {});
     typeDraft("x");
     await openMenu();
-    const select = screen.getByLabelText("Model") as HTMLSelectElement;
-    expect(select.value).toBe("claude\u0000haiku");
-    fireEvent.change(select, { target: { value: "codex\u0000gpt-5" } });
+    expect(modelButton().textContent).toContain("Claude · Haiku 4.5");
+    await chooseModel(/GPT-5/);
     expect(first.storage.get(CHOICE_KEY)).toEqual({ provider: "codex", model: "gpt-5" });
+    expect(modelButton().textContent).toContain("Codex · GPT-5");
     await act(async () => fireEvent.click(screen.getByRole("button", { name: "Shorter" })));
     expect(first.runs[0].params).toMatchObject({ provider: "codex", model: "gpt-5" });
     cleanup();
@@ -192,14 +198,64 @@ describe("writing assistant", () => {
     setup({}, { provider: "codex", model: "gpt-5" });
     await act(async () => {});
     await openMenu();
-    expect((screen.getByLabelText("Model") as HTMLSelectElement).value).toBe("codex\u0000gpt-5");
+    expect(modelButton().textContent).toContain("Codex · GPT-5");
     cleanup();
 
     resetAssistModels();
     setup({}, { provider: "codex", model: "gone-model" });
     await act(async () => {});
     await openMenu();
-    expect((screen.getByLabelText("Model") as HTMLSelectElement).value).toBe("claude\u0000haiku");
+    expect(modelButton().textContent).toContain("Claude · Haiku 4.5");
+  });
+
+  it("a provider's default is a choice of its own (model null)", async () => {
+    const { runs, storage } = setup();
+    await act(async () => {});
+    typeDraft("x");
+    await openMenu();
+    await chooseModel(/^Claude default$/);
+    expect(storage.get(CHOICE_KEY)).toEqual({ provider: "claude", model: null });
+    await act(async () => fireEvent.click(screen.getByRole("button", { name: "Shorter" })));
+    expect(runs[0].params).toMatchObject({ provider: "claude", model: null });
+  });
+
+  it("three providers and a long OpenCode list: grouped, searchable, chosen with the keyboard; Esc closes only the list", async () => {
+    const many = Array.from({ length: 40 }, (_, i) => ({ id: i === 7 ? "anthropic/claude-sonnet-4-5" : `vendor${i}/model-${i}`, displayName: i === 7 ? "Claude Sonnet 4.5" : `Model ${i}`,
+      description: null, efforts: [], defaultEffort: null, isDefault: false }));
+    const models: AssistModels = { ...MODELS, providers: [...MODELS.providers, { provider: "opencode", version: "0.9", models: many }] };
+    const { storage, runs } = setup({ [RPC.assistModels]: models });
+    await act(async () => {});
+    typeDraft("x");
+    await openMenu();
+    await act(async () => fireEvent.click(modelButton()));
+    expect(screen.getByText("OpenCode 0.9")).toBeTruthy();
+    expect(screen.getAllByRole("option").length).toBe(2 + 1 + 1 + 1 + 1 + 40);
+    const search = screen.getByRole("searchbox", { name: "Search models" });
+    expect(document.activeElement).toBe(search);
+    fireEvent.change(search, { target: { value: "anthropic sonnet" } });
+    expect(screen.getAllByRole("option").map((o) => o.textContent)).toEqual(["Claude Sonnet 4.5anthropic/claude-sonnet-4-5"]);
+    fireEvent.change(search, { target: { value: "sonnet" } });
+    expect(screen.getAllByRole("option").length).toBe(2);
+    fireEvent.keyDown(search, { key: "ArrowDown" });
+    await act(async () => fireEvent.keyDown(search, { key: "Enter" }));
+    expect(storage.get(CHOICE_KEY)).toEqual({ provider: "opencode", model: "anthropic/claude-sonnet-4-5" });
+    expect(screen.queryByRole("listbox", { name: "Models" })).toBeNull();
+    await act(async () => fireEvent.click(modelButton()));
+    fireEvent.keyDown(screen.getByRole("searchbox", { name: "Search models" }), { key: "Escape" });
+    expect(screen.queryByRole("listbox", { name: "Models" })).toBeNull();
+    expect(screen.getByRole("dialog", { name: "Writing assistant" })).toBeTruthy();
+    await act(async () => fireEvent.click(screen.getByRole("button", { name: "Shorter" })));
+    expect(runs[0].params).toMatchObject({ provider: "opencode", model: "anthropic/claude-sonnet-4-5" });
+    expect(screen.getByRole("status").textContent).toContain("OpenCode · Claude Sonnet 4.5");
+  });
+
+  it("a short list has no search field", async () => {
+    setup();
+    await act(async () => {});
+    await openMenu();
+    await act(async () => fireEvent.click(modelButton()));
+    expect(screen.queryByRole("searchbox")).toBeNull();
+    expect(screen.getAllByRole("option").length).toBe(5);
   });
 
   it("no assistant installed, or the list failing: said in the menu, nothing can run", async () => {
@@ -218,7 +274,7 @@ describe("writing assistant", () => {
     expect(screen.getByRole("alert").textContent).toContain("not reachable");
     fake.answers[RPC.assistModels] = MODELS;
     await act(async () => fireEvent.click(screen.getByRole("button", { name: "Retry" })));
-    expect((screen.getByLabelText("Model") as HTMLSelectElement).value).toBe("claude\u0000haiku");
+    expect(modelButton().textContent).toContain("Claude · Haiku 4.5");
   });
 
   it("Enter in the box still sends the draft, not a suggestion", async () => {

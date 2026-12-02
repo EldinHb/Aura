@@ -7,7 +7,8 @@ import { getCtx } from "./ctx";
 import { message, useTeams } from "./store";
 
 export const PROVIDER_LABEL: Record<AssistProvider, string> = { claude: "Claude", codex: "Codex", opencode: "OpenCode" };
-const providerLabel = (p: string) => (Object.prototype.hasOwnProperty.call(PROVIDER_LABEL, p) ? PROVIDER_LABEL[p as AssistProvider] : p);
+/** "Claude", "Codex", "OpenCode"; an unknown provider by its own name. */
+export const providerName = (p: string) => (Object.prototype.hasOwnProperty.call(PROVIDER_LABEL, p) ? PROVIDER_LABEL[p as AssistProvider] : p);
 
 export type ModelsState =
   | { kind: "loading" }
@@ -103,7 +104,7 @@ export const saveChoice = (c: Choice) => getCtx()?.storage.set(CHOICE_KEY, c);
 /** "Claude · Haiku 4.5", "Codex · default". */
 export function choiceLabel(models: AssistModels | null, c: Choice): string {
   const name = c.model === null ? "default" : (models ? modelsOf(models, c.provider).find((m) => m.id === c.model)?.displayName : null) ?? c.model;
-  return `${providerLabel(c.provider)} · ${name}`;
+  return `${providerName(c.provider)} · ${name}`;
 }
 
 /** A request id the daemon half accepts ([A-Za-z0-9_-]{1,64}). */
@@ -131,7 +132,7 @@ export function assistError(e: unknown, provider: AssistProvider): string | null
     case "busy":
       return "Another suggestion is still running. Wait for it, or cancel it.";
     case "unavailable":
-      return `${providerLabel(provider)} is not installed or not signed in on this computer: ${message(e)}`;
+      return `${providerName(provider)} is not installed or not signed in on this computer: ${message(e)}`;
     case "signed_out":
       return "Sign in to Teams to use the writing assistant.";
     default:

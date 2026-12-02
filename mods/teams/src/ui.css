@@ -266,7 +266,18 @@ a.teams-file:hover { border-color: var(--md-outline); background: color-mix(in s
 .teams-assist-chips { display: flex; flex-wrap: wrap; gap: 6px; }
 .teams-assist-fix { align-self: flex-start; }
 .teams-assist-model-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding-top: 8px; border-top: 1px solid var(--md-outline-variant); }
-.teams-assist-select { min-width: 0; max-width: 100%; height: 28px; padding: 0 8px; border: 1px solid var(--md-outline-variant); border-radius: var(--shape-sm); background: var(--md-surface-container-high); color: var(--fg); font: inherit; font-size: var(--fs-label-m); }
+.teams-assist-picker { position: relative; flex: 1; min-width: 0; }
+.teams-assist-current { max-width: 100%; min-width: 0; }
+.teams-assist-current-text { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.teams-assist-caret { flex: none; font-size: 10px; color: var(--fg-muted); }
+.teams-assist-models { display: flex; flex-direction: column; gap: 6px; margin-top: 6px; padding: 8px; border: 1px solid var(--md-outline-variant); border-radius: var(--shape-sm); background: var(--md-surface-container-high); }
+.teams-assist-model-list { max-height: 220px; overflow-y: auto; outline: none; }
+.teams-assist-group-title { padding: 6px 8px 2px; font-size: var(--fs-label-s); font-weight: 600; color: var(--fg-muted); }
+.teams-assist-option { display: flex; align-items: baseline; gap: 8px; min-width: 0; padding: 4px 8px; border-radius: var(--shape-xs); font-size: var(--fs-label-m); cursor: default; }
+.teams-assist-option.active { background: var(--hover-layer); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--md-primary) 60%, transparent); }
+.teams-assist-option.chosen { background: var(--md-secondary-container); color: var(--md-on-secondary-container); font-weight: 500; }
+.teams-assist-option-label { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.teams-assist-option-id { flex: none; max-width: 50%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-family: var(--mono); font-size: 10.5px; color: var(--fg-dim); }
 .teams-assist-muted { font-size: var(--fs-label-s); color: var(--fg-dim); }
 .teams-assist-running { display: flex; align-items: center; gap: 8px; padding: 6px 12px; border-radius: var(--shape-full); background: var(--md-surface-container-high); font-size: var(--fs-label-m); }
 .teams-assist-error { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; padding: 6px 12px; border-radius: var(--shape-sm); background: color-mix(in srgb, var(--md-error) 10%, transparent); color: var(--md-error); font-size: var(--fs-label-m); overflow-wrap: anywhere; }
@@ -310,7 +321,7 @@ a.teams-file:hover { border-color: var(--md-outline); background: color-mix(in s
 .teams-pick-text { display: flex; flex-direction: column; min-width: 0; }
 
 /* Keyboard focus inside the mod, as Aura's own controls draw it. */
-.teams-row:focus-visible, .teams-waiting:focus-visible, .teams-status:focus-visible, .teams-link-btn:focus-visible, .teams-assist-select:focus-visible, .teams-image:focus-visible, .teams-file:focus-visible, .teams-agent-session:focus-visible { outline: 2px solid var(--md-primary); outline-offset: 1px; }
+.teams-row:focus-visible, .teams-waiting:focus-visible, .teams-status:focus-visible, .teams-link-btn:focus-visible,  .teams-image:focus-visible, .teams-file:focus-visible, .teams-agent-session:focus-visible { outline: 2px solid var(--md-primary); outline-offset: 1px; }
 
 @media (prefers-reduced-motion: reduce) {
   .teams-row, .teams-composer textarea { transition: none; }
