@@ -116,6 +116,15 @@ names the variable that is missing or wrong, and agents get no Teams tools.
   while its tab shows and the window has focus, once per last message shown (so "Mark as
   unread" in its header sticks), and reports `viewing` when the chat or the focus changes and
   every half `pollSeconds` while shown (`{chatId: null}` when hidden or closed).
+- `src/ui/assist.ts`, `AssistMenu.tsx`, `AssistPreview.tsx`, `diff.ts`: the composer's writing
+  assistant. The ✨ button (⌘/Ctrl+J; Esc closes) opens "Write for me…" (an instruction, from
+  the draft when there is one), the rewrite styles and "Fix spelling & grammar" (both need a
+  draft), and the model: `assistModels`, the last choice kept in the mod's storage
+  (`assistChoice`), else the settings' defaults. A run shows its model and Cancel
+  (`assistCancel`); errors (not installed, timeout, busy …) show inline with Try again. The
+  suggestion shows above the box as text (a word diff against the draft for rewrites and fixes)
+  with Use (into the box, not sent), Try again and Discard. It is hidden with the composer while
+  the chat is locked to this computer's Teams under a paired one.
 - `src/ui/html.tsx`: message bodies. Teams HTML is parsed with DOMParser (inert) and rebuilt as
   React elements from an allowlist (p, br, b/strong, i/em, u, s, ul/ol/li, code, pre,
   blockquote, span, div); no attributes survive except an http(s)/mailto `href`, opened with

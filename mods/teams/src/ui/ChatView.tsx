@@ -129,7 +129,7 @@ function Chat({ chatId, fallbackTitle, active }: { chatId: string; fallbackTitle
           <button type="button" className="btn tonal small" onClick={() => setChosen(true)}>Send from {inSentence(computer.name)}</button>
         </div>
       ) : (
-        <Composer title={title} onSend={data.send} />
+        <Composer chatId={chatId} title={title} onSend={data.send} />
       )}
     </div>
   );

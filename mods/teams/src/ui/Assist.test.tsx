@@ -1,0 +1,234 @@
+// @vitest-environment jsdom
+// The composer's writing assistant: menu states, the remembered model, running and cancelling,
+// errors, and a suggestion that only "Use" puts in the box — never sent by itself.
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { RPC, type AssistModels } from "../shared/types";
+import { fakeCtx } from "../test/ctx";
+import { CHOICE_KEY, resetAssistModels } from "./assist";
+import { Composer } from "./Composer";
+import { setCtx } from "./ctx";
+import { initialState, useTeams } from "./store";
+
+const MODELS: AssistModels = {
+  providers: [
+    { provider: "claude", version: "2.1.0", models: [
+      { id: "haiku", displayName: "Haiku 4.5", description: "fast", efforts: [], defaultEffort: null, isDefault: false },
+      { id: "sonnet", displayName: "Sonnet 4.5", description: null, efforts: [], defaultEffort: null, isDefault: true },
+    ] },
+    { provider: "codex", version: null, models: [{ id: "gpt-5", displayName: "GPT-5", description: null, efforts: ["low", "high"], defaultEffort: "low", isDefault: true }] },
+  ],
+  defaults: { provider: "claude", model: "haiku" },
+};
+
+type Pending = { params: Record<string, unknown>; resolve: (v: unknown) => void; reject: (e: unknown) => void };
+
+function setup(extra: Record<string, unknown> = {}, stored?: unknown) {
+  const runs: Pending[] = [];
+  const fake = fakeCtx({
+    [RPC.assistModels]: MODELS,
+    [RPC.assist]: (params: Record<string, unknown>) => new Promise((resolve, reject) => runs.push({ params, resolve, reject })),
+    [RPC.assistCancel]: true,
+    ...extra,
+  });
+  if (stored !== undefined) fake.storage.set(CHOICE_KEY, stored);
+  const onSend = vi.fn();
+  render(<Composer chatId="chat-a" title="Platform team" onSend={onSend} />);
+  return { ...fake, runs, onSend };
+}
+
+const box = () => screen.getByRole("textbox", { name: "Message Platform team" }) as HTMLTextAreaElement;
+const openMenu = async () => {
+  await act(async () => fireEvent.click(screen.getByRole("button", { name: "Writing assistant" })));
+  return screen.getByRole("dialog", { name: "Writing assistant" });
+};
+const typeDraft = (text: string) => fireEvent.change(box(), { target: { value: text } });
+
+describe("writing assistant", () => {
+  beforeEach(() => {
+    resetAssistModels();
+    useTeams.setState(initialState);
+  });
+  afterEach(() => {
+    cleanup();
+    setCtx(null);
+  });
+
+  it("Ctrl+J opens the menu, Esc closes it; rewrite and fix need a draft", async () => {
+    setup();
+    await act(async () => {});
+    await act(async () => fireEvent.keyDown(box(), { key: "j", ctrlKey: true }));
+    const menu = screen.getByRole("dialog", { name: "Writing assistant" });
+    expect(document.activeElement).toBe(screen.getByLabelText("Write for me"));
+    for (const name of ["Rephrase", "Shorter", "Longer", "More formal", "More casual", "Emojify", "Fix spelling & grammar"]) {
+      expect((screen.getByRole("button", { name }) as HTMLButtonElement).disabled).toBe(true);
+    }
+    fireEvent.keyDown(menu, { key: "Escape" });
+    expect(screen.queryByRole("dialog")).toBeNull();
+    typeDraft("hey can u look");
+    await openMenu();
+    expect((screen.getByRole("button", { name: "Shorter" }) as HTMLButtonElement).disabled).toBe(false);
+    expect((screen.getByRole("button", { name: "Fix spelling & grammar" }) as HTMLButtonElement).disabled).toBe(false);
+  });
+
+  it("Write for me: Enter runs with the instruction and the draft; Use fills the box, never sends", async () => {
+    const { runs, onSend } = setup();
+    await act(async () => {});
+    typeDraft("about friday");
+    await openMenu();
+    fireEvent.change(screen.getByLabelText("Write for me"), { target: { value: "ask Bob to move the demo to Friday" } });
+    await act(async () => fireEvent.keyDown(screen.getByLabelText("Write for me"), { key: "Enter" }));
+    expect(runs).toHaveLength(1);
+    expect(runs[0].params).toEqual({ requestId: expect.stringMatching(/^[A-Za-z0-9_-]{1,64}$/), chatId: "chat-a", mode: "compose", instruction: "ask Bob to move the demo to Friday", text: "about friday", provider: "claude", model: "haiku" });
+    expect(screen.getByRole("status").textContent).toContain("Write for me…");
+    await act(async () => runs[0].resolve({ text: "Hi Bob, could we move the demo to <b>Friday</b>?", notes: "Assumed this Friday.", modelId: "claude-haiku-4-5" }));
+    const card = screen.getByRole("region", { name: "Write for me: suggestion" });
+    expect(card.querySelector(".teams-assist-text")?.textContent).toBe("Hi Bob, could we move the demo to <b>Friday</b>?");
+    expect(card.querySelector("b, del, ins")).toBeNull();
+    expect(card.textContent).toContain("Assumed this Friday.");
+    expect(card.textContent).toContain("Claude · Haiku 4.5 (claude-haiku-4-5)");
+    await act(async () => fireEvent.click(screen.getByRole("button", { name: "Use" })));
+    expect(box().value).toBe("Hi Bob, could we move the demo to <b>Friday</b>?");
+    expect(onSend).not.toHaveBeenCalled();
+    expect(screen.queryByRole("region")).toBeNull();
+  });
+
+  it("a rewrite shows a word diff against the draft; Discard keeps the draft", async () => {
+    const { runs } = setup();
+    await act(async () => {});
+    typeDraft("I has went to the store");
+    await openMenu();
+    await act(async () => fireEvent.click(screen.getByRole("button", { name: "Fix spelling & grammar" })));
+    expect(runs[0].params).toMatchObject({ mode: "proofread", text: "I has went to the store" });
+    expect(runs[0].params).not.toHaveProperty("instruction");
+    await act(async () => runs[0].resolve({ text: "I went to the store.", modelId: null }));
+    expect([...document.querySelectorAll(".teams-assist-del")].map((d) => d.textContent)).toEqual(["has "]);
+    expect([...document.querySelectorAll(".teams-assist-ins")].map((d) => d.textContent)).toEqual(["."]);
+    fireEvent.click(screen.getByRole("button", { name: "Discard" }));
+    expect(box().value).toBe("I has went to the store");
+  });
+
+  it("rewrite styles send their style; Try again asks again with a new request id", async () => {
+    const { runs } = setup();
+    await act(async () => {});
+    typeDraft("please send the report");
+    await openMenu();
+    await act(async () => fireEvent.click(screen.getByRole("button", { name: "More formal" })));
+    expect(runs[0].params).toMatchObject({ mode: "rewrite", style: "formal", text: "please send the report" });
+    await act(async () => runs[0].resolve({ text: "Could you please send the report?", modelId: null }));
+    await act(async () => fireEvent.click(screen.getByRole("button", { name: "Try again" })));
+    expect(runs).toHaveLength(2);
+    expect(runs[1].params).toMatchObject({ mode: "rewrite", style: "formal" });
+    expect(runs[1].params.requestId).not.toBe(runs[0].params.requestId);
+  });
+
+  it("Cancel stops the run by its id; its late answer is dropped", async () => {
+    const { runs, rpc } = setup();
+    await act(async () => {});
+    typeDraft("draft");
+    await openMenu();
+    await act(async () => fireEvent.click(screen.getByRole("button", { name: "Shorter" })));
+    expect((screen.getByRole("button", { name: "Writing assistant" }) as HTMLButtonElement).disabled).toBe(true);
+    await act(async () => fireEvent.click(screen.getByRole("button", { name: "Cancel" })));
+    expect(rpc).toHaveBeenCalledWith(RPC.assistCancel, { requestId: runs[0].params.requestId });
+    await act(async () => runs[0].resolve({ text: "late", modelId: null }));
+    expect(screen.queryByText("late")).toBeNull();
+    expect(screen.queryByRole("status")).toBeNull();
+  });
+
+  it("leaving the chat cancels a running suggestion", async () => {
+    const { runs, rpc } = setup();
+    await act(async () => {});
+    typeDraft("draft");
+    await openMenu();
+    await act(async () => fireEvent.click(screen.getByRole("button", { name: "Rephrase" })));
+    cleanup();
+    expect(rpc).toHaveBeenCalledWith(RPC.assistCancel, { requestId: runs[0].params.requestId });
+  });
+
+  it.each([
+    ["timeout", /took too long/],
+    ["unavailable", /Claude is not installed or not signed in/],
+    ["busy", /Another suggestion is still running/],
+    ["failed", /the CLI crashed/],
+  ])("%s: said inline, with Try again; the draft stays", async (code, said) => {
+    const { runs } = setup();
+    await act(async () => {});
+    typeDraft("my draft");
+    await openMenu();
+    await act(async () => fireEvent.click(screen.getByRole("button", { name: "Longer" })));
+    await act(async () => runs[0].reject(Object.assign(new Error("the CLI crashed"), { code })));
+    expect(screen.getByRole("alert").textContent).toMatch(said);
+    expect(box().value).toBe("my draft");
+    await act(async () => fireEvent.click(screen.getByRole("button", { name: "Try again" })));
+    expect(runs).toHaveLength(2);
+  });
+
+  it("a cancelled run says nothing", async () => {
+    const { runs } = setup();
+    await act(async () => {});
+    typeDraft("x");
+    await openMenu();
+    await act(async () => fireEvent.click(screen.getByRole("button", { name: "Emojify" })));
+    await act(async () => runs[0].reject(Object.assign(new Error("cancelled"), { code: "cancelled" })));
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(screen.queryByRole("status")).toBeNull();
+  });
+
+  it("the model: the last choice is remembered and used; one no longer installed falls back to the defaults", async () => {
+    const first = setup();
+    await act(async () => {});
+    typeDraft("x");
+    await openMenu();
+    const select = screen.getByLabelText("Model") as HTMLSelectElement;
+    expect(select.value).toBe("claude\u0000haiku");
+    fireEvent.change(select, { target: { value: "codex\u0000gpt-5" } });
+    expect(first.storage.get(CHOICE_KEY)).toEqual({ provider: "codex", model: "gpt-5" });
+    await act(async () => fireEvent.click(screen.getByRole("button", { name: "Shorter" })));
+    expect(first.runs[0].params).toMatchObject({ provider: "codex", model: "gpt-5" });
+    cleanup();
+
+    resetAssistModels();
+    setup({}, { provider: "codex", model: "gpt-5" });
+    await act(async () => {});
+    await openMenu();
+    expect((screen.getByLabelText("Model") as HTMLSelectElement).value).toBe("codex\u0000gpt-5");
+    cleanup();
+
+    resetAssistModels();
+    setup({}, { provider: "codex", model: "gone-model" });
+    await act(async () => {});
+    await openMenu();
+    expect((screen.getByLabelText("Model") as HTMLSelectElement).value).toBe("claude\u0000haiku");
+  });
+
+  it("no assistant installed, or the list failing: said in the menu, nothing can run", async () => {
+    setup({ [RPC.assistModels]: { providers: [], defaults: { provider: null, model: null } } });
+    await act(async () => {});
+    typeDraft("x");
+    await openMenu();
+    expect(screen.getByText(/No assistant available/)).toBeTruthy();
+    expect((screen.getByRole("button", { name: "Shorter" }) as HTMLButtonElement).disabled).toBe(true);
+    cleanup();
+
+    resetAssistModels();
+    const fake = setup({ [RPC.assistModels]: () => Promise.reject(new Error("not reachable")) });
+    await act(async () => {});
+    await openMenu();
+    expect(screen.getByRole("alert").textContent).toContain("not reachable");
+    fake.answers[RPC.assistModels] = MODELS;
+    await act(async () => fireEvent.click(screen.getByRole("button", { name: "Retry" })));
+    expect((screen.getByLabelText("Model") as HTMLSelectElement).value).toBe("claude\u0000haiku");
+  });
+
+  it("Enter in the box still sends the draft, not a suggestion", async () => {
+    const { runs, onSend } = setup();
+    await act(async () => {});
+    typeDraft("original");
+    await openMenu();
+    await act(async () => fireEvent.click(screen.getByRole("button", { name: "Rephrase" })));
+    await act(async () => runs[0].resolve({ text: "rephrased", modelId: null }));
+    fireEvent.keyDown(box(), { key: "Enter" });
+    expect(onSend).toHaveBeenCalledWith("original");
+  });
+});
