@@ -16,8 +16,8 @@ export type ModelsState =
   | { kind: "error"; message: string };
 
 let state: ModelsState = { kind: "loading" };
+/** The account the models were (or are being) read for: set before the answer comes, so views mounting meanwhile do not ask again. */
 let loadedFor = -1;
-let loading: Promise<void> | null = null;
 const listeners = new Set<() => void>();
 const setState = (s: ModelsState) => {
   state = s;
@@ -34,7 +34,8 @@ export function reloadModels(): Promise<void> {
     return Promise.resolve();
   }
   setState({ kind: "loading" });
-  const run = ctx.rpc<AssistModels>(RPC.assistModels).then(
+  // An answer for an earlier account (a read still on the way when it changed) is dropped.
+  return ctx.rpc<AssistModels>(RPC.assistModels).then(
     (models) => {
       if (loadedFor !== account) return;
       setState(models && Array.isArray(models.providers) ? { kind: "ready", models } : { kind: "error", message: "the assistant answered nothing usable" });
@@ -43,10 +44,6 @@ export function reloadModels(): Promise<void> {
       if (loadedFor === account) setState({ kind: "error", message: message(e) });
     },
   );
-  loading = run.finally(() => {
-    if (loading === run) loading = null;
-  });
-  return run;
 }
 
 /** The models, read when first needed (and again under another account). */
@@ -57,7 +54,7 @@ export function useAssistModels(): ModelsState {
   }, () => state, () => state);
   const account = useTeams((t) => t.account);
   useEffect(() => {
-    if (loadedFor !== account && !loading) void reloadModels();
+    if (loadedFor !== account) void reloadModels();
   }, [account]);
   return s;
 }
@@ -66,7 +63,6 @@ export function useAssistModels(): ModelsState {
 export function resetAssistModels() {
   state = { kind: "loading" };
   loadedFor = -1;
-  loading = null;
 }
 
 export interface Choice {

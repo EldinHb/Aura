@@ -277,6 +277,34 @@ describe("writing assistant", () => {
     expect(modelButton().textContent).toContain("Claude · Haiku 4.5");
   });
 
+  it("the models are read again under another account, also when a read was still on the way", async () => {
+    const reads: Array<(v: unknown) => void> = [];
+    const { rpc } = setup({ [RPC.assistModels]: () => new Promise((r) => reads.push(r)) });
+    await act(async () => {});
+    const asked = () => rpc.mock.calls.filter(([n]) => n === RPC.assistModels).length;
+    expect(asked()).toBe(1);
+    // Another account while the first read is still on the way: read again, the old answer dropped.
+    await act(async () => useTeams.setState({ account: useTeams.getState().account + 1 }));
+    expect(asked()).toBe(2);
+    const other: AssistModels = { providers: [MODELS.providers[1]], defaults: { provider: "codex", model: "gpt-5" } };
+    await act(async () => reads[1](other));
+    await act(async () => reads[0](MODELS));
+    await openMenu();
+    expect(modelButton().textContent).toContain("Codex · GPT-5");
+    // And again after that read finished.
+    await act(async () => useTeams.setState({ account: useTeams.getState().account + 1 }));
+    expect(asked()).toBe(3);
+    await act(async () => reads[2](MODELS));
+    expect(modelButton().textContent).toContain("Claude · Haiku 4.5");
+  });
+
+  it("two composers mounting together ask once", async () => {
+    const { rpc } = setup();
+    render(<Composer chatId="chat-b" title="Other" onSend={() => {}} />);
+    await act(async () => {});
+    expect(rpc.mock.calls.filter(([n]) => n === RPC.assistModels)).toHaveLength(1);
+  });
+
   it("Enter in the box still sends the draft, not a suggestion", async () => {
     const { runs, onSend } = setup();
     await act(async () => {});
