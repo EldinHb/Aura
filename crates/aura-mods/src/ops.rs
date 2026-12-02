@@ -358,6 +358,11 @@ impl ModOps {
                     .collect();
                 // OpenCode runs through ACP: listed on its own for runOnce.
                 out.push(agents::opencode_provider().await);
+                // What runOnce supports per provider (`access` modes; [] = no runOnce).
+                for p in out.iter_mut() {
+                    let kind = p["kind"].as_str().unwrap_or_default().to_string();
+                    p["access"] = json!(agents::run_once_access(&kind).await);
+                }
                 Ok(json!(out))
             }
             "agents.models" => {

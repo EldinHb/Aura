@@ -102,6 +102,46 @@ pub const CODEX_TOOL_FEATURES: &[&str] = &[
     "hooks",
 ];
 
+/// Whether `codex features list` output (one feature per line, its name
+/// first) has every switch a tool-free run turns off.
+pub fn codex_lists_tool_features(features: &str) -> bool {
+    let names: std::collections::HashSet<&str> = features
+        .lines()
+        .filter_map(|l| l.split_whitespace().next())
+        .collect();
+    CODEX_TOOL_FEATURES.iter().all(|f| names.contains(f))
+}
+
+/// The `access` modes `runOnce` supports for a provider `kind` (empty: it
+/// cannot run there). Codex lists "none" only when its CLI has every switch
+/// that needs (asked with `codex features list`); when that cannot be asked,
+/// it is listed and a run that finds a switch missing is `unsupported`.
+pub async fn run_once_access(kind: &str) -> Vec<&'static str> {
+    match kind {
+        "claude" | "opencode" => vec!["read-only", "none"],
+        "codex" => {
+            let Some(bin) = aura_core::which::find_binary("codex", "AURA_CODEX_BIN", &[]) else {
+                return vec!["read-only", "none"];
+            };
+            let mut cmd = Command::new(bin);
+            cmd.args(["features", "list"])
+                .stdin(Stdio::null())
+                .stderr(Stdio::null())
+                .kill_on_drop(true);
+            match tokio::time::timeout(Duration::from_secs(10), cmd.output()).await {
+                Ok(Ok(out))
+                    if out.status.success()
+                        && !codex_lists_tool_features(&String::from_utf8_lossy(&out.stdout)) =>
+                {
+                    vec!["read-only"]
+                }
+                _ => vec!["read-only", "none"],
+            }
+        }
+        _ => vec![],
+    }
+}
+
 /// Items in Codex's `--json` stream that are not tool use.
 const CODEX_NON_TOOL_ITEMS: &[&str] = &["agent_message", "reasoning", "error"];
 
@@ -573,6 +613,30 @@ mod tests {
         assert_eq!(args(json!("read-only")).access().unwrap(), Access::ReadOnly);
         assert_eq!(args(json!("none")).access().unwrap(), Access::None);
         assert_eq!(args(json!("write")).access().unwrap_err().code, "invalid");
+    }
+
+    #[test]
+    fn codex_switches_are_read_from_its_feature_list() {
+        let all: String = CODEX_TOOL_FEATURES
+            .iter()
+            .map(|f| format!("{f:<40} stable             true\n"))
+            .collect();
+        let list =
+            format!("agent_message_board                      under development  false\n{all}");
+        assert!(codex_lists_tool_features(&list));
+        let missing = list.replace("shell_tool ", "shell_tool_v2 ");
+        assert!(!codex_lists_tool_features(&missing));
+        assert!(!codex_lists_tool_features(""));
+    }
+
+    #[tokio::test]
+    async fn runonce_access_per_provider() {
+        assert_eq!(run_once_access("claude").await, vec!["read-only", "none"]);
+        assert_eq!(run_once_access("opencode").await, vec!["read-only", "none"]);
+        assert!(run_once_access("acp").await.is_empty());
+        assert!(run_once_access("terminal").await.is_empty());
+        let codex = run_once_access("codex").await;
+        assert_eq!(codex[0], "read-only");
     }
 
     #[test]

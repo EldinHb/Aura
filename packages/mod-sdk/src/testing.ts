@@ -219,7 +219,7 @@ export function createTestHost(opts: { id: string; settings?: Record<string, Jso
       },
     },
     agents: {
-      providers: async () => [{ kind: "claude", available: true, version: "test" }],
+      providers: async () => [{ kind: "claude", available: true, version: "test", access: ["read-only", "none"] }],
       models: async () => [],
       cancel: async (runId) => {
         cancelled.push(runId);

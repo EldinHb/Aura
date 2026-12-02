@@ -283,7 +283,10 @@ from the prompt alone. Use it whenever the prompt carries other people's text
 local files, and whatever it reads goes to the agent's provider. Claude then
 runs with no tools; Codex with its tool features off (a Codex without one of
 those switches rejects with `unsupported`); OpenCode with every permission
-denied. A run that used a tool anyway rejects with `failed`.
+denied. A run that used a tool anyway rejects with `failed`. Each entry of
+`aura.agents.providers()` says which modes `runOnce` supports there, in
+`access` (`["read-only", "none"]`; `[]` for a provider `runOnce` cannot use):
+Codex lists `"none"` only when its CLI has every switch that needs.
 
 **OpenCode in `runOnce`.** `provider: "opencode"` runs `opencode acp` (found on
 `PATH`, or `AURA_OPENCODE_BIN`) in `cwd` for one prompt. It may only read, glob

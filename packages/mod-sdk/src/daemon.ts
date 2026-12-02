@@ -263,8 +263,14 @@ export interface AgentRunResult {
 }
 
 export interface Agents {
-  /** Core's providers, then `{kind: "opencode", …}` (available when the binary is found). */
-  providers(): Promise<Array<{ kind: string; available: boolean; version: string | null }>>;
+  /**
+   * Core's providers, then `{kind: "opencode", …}` (available when the binary is found).
+   * `access`: the `runOnce` access modes the provider supports; empty when `runOnce` cannot
+   * use it. Codex lists "none" only when its CLI has every switch a tool-free run needs
+   * (when that cannot be told, it is listed and such a run may still reject "unsupported").
+   * Missing from an Aura older than this field: treat as unknown (try, and handle "unsupported").
+   */
+  providers(): Promise<Array<{ kind: string; available: boolean; version: string | null; access?: Array<"read-only" | "none"> }>>;
   /** `{id, display_name, description, efforts, default_effort, is_default}` per model. For "opencode", ids are `provider/model`, read from an OpenCode session (it starts briefly). */
   models(provider: string): Promise<Json[]>;
   /** One headless agent run. Needs `permissions.agents`. */
