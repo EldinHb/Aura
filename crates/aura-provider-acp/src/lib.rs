@@ -15,6 +15,7 @@
 
 pub mod agents;
 mod mapper;
+pub mod oneshot;
 mod rpc;
 
 pub use agents::{AgentSpec, ResolvedAgent, CONFIG_FILE};
