@@ -235,10 +235,18 @@ export interface AgentRunOptions {
    */
   jsonSchema?: Json;
   /**
-   * `read-only` (default): the agent may read files only.
-   * The agent never gets GitHub credentials, MCP servers or web access.
+   * What the agent may do. It never gets GitHub credentials, MCP servers or web access.
+   * - `read-only` (default): read files. Claude: Read/Grep/Glob. OpenCode: read/glob/grep
+   *   inside `cwd`. Codex: its read-only sandbox, in which shell commands still run and can
+   *   read files anywhere the user can.
+   * - `none`: no tools at all; the agent answers from the prompt alone. Use it when the prompt
+   *   carries text from other people (a chat, an email), which could otherwise steer the agent
+   *   into reading local files and passing them to its provider. Claude: no tools. Codex: its
+   *   tool features turned off (an older or newer Codex without one of those switches rejects
+   *   with code "unsupported"). OpenCode: every permission denied. A run that still used a
+   *   tool rejects with code "failed".
    */
-  access?: "read-only";
+  access?: "read-only" | "none";
   timeoutMs?: number; // default 30 min
   /** Lets `aura.agents.cancel(id)` stop the run (it then rejects with code "cancelled"). */
   id?: string;

@@ -49,6 +49,9 @@ pub struct OneShot {
     /// model; ignored otherwise (reported through progress).
     pub effort: Option<String>,
     pub prompt: String,
+    /// A run that must use no tool at all: one that completes a tool call
+    /// fails (the agent's own configuration is meant to offer none).
+    pub tool_free: bool,
 }
 
 /// What the run answered.
@@ -70,6 +73,9 @@ struct Collected {
     /// a new answer (the final answer is what follows the last tool call).
     restart: bool,
     refused: Vec<String>,
+    /// Tool calls by id: their titles, and those that completed.
+    titles: std::collections::HashMap<String, String>,
+    ran: Vec<String>,
 }
 
 const STDERR_LINES: usize = 20;
@@ -93,9 +99,11 @@ pub async fn models(o: OneShot) -> Result<Vec<ModelInfo>> {
 }
 
 /// Keeps the agent alive while held; dropping it kills the process tree.
+/// Fields drop in order: the whole group first, then the agent's own process
+/// (a group's kill does not depend on it, but there is no reason to race).
 struct Guard {
-    _child: tokio::process::Child,
     _group: aura_core::process::ProcessGroup,
+    _child: tokio::process::Child,
 }
 
 type Stderr = Arc<Mutex<VecDeque<String>>>;
@@ -137,8 +145,8 @@ fn spawn(o: &OneShot) -> Result<(Connection, mpsc::UnboundedReceiver<Incoming>, 
         conn,
         incoming,
         Guard {
-            _child: child,
             _group: group,
+            _child: child,
         },
         stderr,
     ))
@@ -191,7 +199,17 @@ fn serve(
                             }
                         }
                         "tool_call" => {
-                            collected.lock().restart = true;
+                            let mut c = collected.lock();
+                            c.restart = true;
+                            if let Some(id) = u["toolCallId"].as_str() {
+                                let title = u["title"].as_str().unwrap_or("a tool").to_string();
+                                c.titles.insert(id.to_string(), title);
+                            }
+                            if u["status"] == "completed" {
+                                let title = u["title"].as_str().unwrap_or("a tool").to_string();
+                                c.ran.push(title);
+                            }
+                            drop(c);
                             say(format!(
                                 "tool: {} ({})",
                                 u["title"].as_str().unwrap_or("?"),
@@ -200,6 +218,14 @@ fn serve(
                         }
                         "tool_call_update" => {
                             if let Some(s) = u["status"].as_str() {
+                                if s == "completed" {
+                                    let mut c = collected.lock();
+                                    let title = u["toolCallId"]
+                                        .as_str()
+                                        .and_then(|id| c.titles.get(id).cloned())
+                                        .unwrap_or_else(|| "a tool".into());
+                                    c.ran.push(title);
+                                }
                                 say(format!("tool {s}"));
                             }
                         }
@@ -405,6 +431,12 @@ pub(crate) async fn run_on(
     let _ = served.await;
     let model_id = result?;
     let c = collected.lock();
+    if o.tool_free && !c.ran.is_empty() {
+        bail!(
+            "the agent used a tool in a tool-free run ({}); its answer is not used",
+            c.ran.join(", ")
+        );
+    }
     Ok(Answer {
         text: c.text.trim().to_string(),
         model_id,
@@ -591,6 +623,44 @@ mod tests {
         assert_eq!(answer.model_id.as_deref(), Some("opencode/b"));
         assert_eq!(answer.refused, vec!["write pwned.txt"]);
         assert!(seen.lock().iter().any(|l| l == "refused: write pwned.txt"));
+    }
+
+    #[tokio::test]
+    async fn a_tool_free_run_fails_when_a_tool_call_completes() {
+        for (tool_free, ok) in [(true, false), (false, true)] {
+            let (conn, incoming, mut agent) = pipe();
+            let mut o = shot();
+            o.mode = None;
+            o.tool_free = tool_free;
+            let run = tokio::spawn(async move { run_on(conn, incoming, &o, None).await });
+            agent.open(true).await;
+            let (id, _) = agent.expect("session/prompt").await;
+            // A refused call fails; one that ran completes.
+            agent
+                .update(json!({"sessionUpdate": "tool_call", "toolCallId": "t1", "title": "write", "status": "pending"}))
+                .await;
+            agent
+                .update(json!({"sessionUpdate": "tool_call_update", "toolCallId": "t1", "status": "failed"}))
+                .await;
+            agent
+                .update(json!({"sessionUpdate": "tool_call", "toolCallId": "t2", "title": "read secret.txt", "status": "pending"}))
+                .await;
+            agent
+                .update(json!({"sessionUpdate": "tool_call_update", "toolCallId": "t2", "status": "completed"}))
+                .await;
+            agent
+                .update(json!({"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "x"}}))
+                .await;
+            agent.respond(id, json!({"stopReason": "end_turn"})).await;
+            let r = run.await.unwrap();
+            assert_eq!(r.is_ok(), ok, "tool_free {tool_free}: {r:?}");
+            if let Err(e) = r {
+                assert!(
+                    format!("{e:#}").contains("used a tool in a tool-free run (read secret.txt)"),
+                    "{e:#}"
+                );
+            }
+        }
     }
 
     #[tokio::test]

@@ -9,6 +9,16 @@ use aura_mods::agents::{opencode_models, opencode_provider, run_once, RunArgs};
 use serde_json::{json, Value};
 
 fn args(prompt: &str, cwd: &std::path::Path, schema: Option<Value>, timeout_ms: u64) -> RunArgs {
+    args_with(prompt, cwd, schema, timeout_ms, "read-only")
+}
+
+fn args_with(
+    prompt: &str,
+    cwd: &std::path::Path,
+    schema: Option<Value>,
+    timeout_ms: u64,
+    access: &str,
+) -> RunArgs {
     serde_json::from_value(json!({
         "provider": "opencode",
         "model": std::env::var("AURA_TEST_OPENCODE_MODEL").ok(),
@@ -16,6 +26,7 @@ fn args(prompt: &str, cwd: &std::path::Path, schema: Option<Value>, timeout_ms: 
         "cwd": cwd,
         "jsonSchema": schema,
         "timeoutMs": timeout_ms,
+        "access": access,
     }))
     .unwrap()
 }
