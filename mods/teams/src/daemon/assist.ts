@@ -48,6 +48,8 @@ interface RunState {
 const STOP_RETRY_MS = 50;
 const STOP_TRIES = 100;
 const SIGNED_OUT = "Teams was signed out while the suggestion was written.";
+export const NEEDS_NEWER_AURA =
+  "The writing assistant needs a newer Aura: this one cannot run an agent without tools, and a chat's messages must not be able to steer an agent into reading local files. Update Aura.";
 
 export class AssistError extends Error {
   constructor(
@@ -257,6 +259,8 @@ export interface AssistHost {
 export class Assistant {
   private models: { at: number; value: AssistModels } | null = null;
   private loading: Promise<AssistModels> | null = null;
+  /** Whether this Aura's runOnce takes `access: "none"` (asked once; see toolFree). */
+  private toolFreeRuns: Promise<boolean> | null = null;
   /** Every accepted request until it ends: whether it was cancelled, and whether its run ended. */
   private running = new Map<string, RunState>();
 
@@ -344,6 +348,10 @@ export class Assistant {
     const provider = list.providers.find((p) => p.provider === req.provider);
     if (!provider) throw new AssistError("unavailable", `${PROVIDER_NAMES[req.provider]} is not installed, not available, or not supported by this Aura.`);
     const { model, effort } = pickModel(provider.models, req.model, req.effort);
+    // Never with tools: on an Aura that cannot run without them, refuse.
+    const toolFree = await this.toolFree();
+    this.live(state);
+    if (!toolFree) throw new AssistError("unavailable", NEEDS_NEWER_AURA);
     const n = req.mode === "proofread" ? 0 : this.contextSize();
     const messages = n > 0 ? await this.teams.recentMessages(req.chatId, n) : [];
     this.live(state);
@@ -370,7 +378,8 @@ export class Assistant {
         prompt,
         cwd,
         jsonSchema: ASSIST_SCHEMA as unknown as Json,
-        access: "read-only",
+        // No tools at all: the prompt carries other people's text.
+        access: "none",
         timeoutMs: ASSIST_TIMEOUT_MS,
         id: req.requestId,
       });
@@ -383,6 +392,9 @@ export class Assistant {
       if (code === "cancelled") throw new AssistError("cancelled", "The suggestion was cancelled.");
       if (code === "timeout") throw new AssistError("timeout", "The assistant took too long; try again, or a faster model.");
       if (code === "unavailable") throw new AssistError("unavailable", String(e?.message ?? "The provider is not available."));
+      // A CLI too old to switch its tools off (Codex), or an Aura that refused "none": never retried with tools.
+      if (code === "unsupported") throw new AssistError("unavailable", `${PROVIDER_NAMES[req.provider]} cannot run without tools here (${String(e?.message ?? "unsupported").slice(0, 200)}); update it, or pick another agent.`);
+      if (code === "invalid" && /access/.test(String(e?.message))) throw new AssistError("unavailable", NEEDS_NEWER_AURA);
       throw new AssistError("failed", `The assistant failed: ${String(e?.message ?? e).slice(0, 300)}`);
     }
     // Signed out, another account, or cancelled while it wrote: this suggestion is not wanted.
@@ -413,6 +425,28 @@ export class Assistant {
    */
   cancelAll(): void {
     for (const state of this.running.values()) this.stop(state);
+  }
+
+  /**
+   * Whether this Aura can run an agent with no tools at all (`access: "none"`). An Aura before it
+   * ignores `access` (an unknown field) and would run read-only, so it is asked, once, without
+   * launching anything: a run with an invalid `access` in a folder that does not exist. This
+   * Aura checks `access` first ("access must be …", invalid); an older one gets as far as the
+   * folder (or the missing CLI) and fails there, before starting anything. Anything else counts
+   * as no: the assistant then refuses rather than run with tools.
+   */
+  toolFree(): Promise<boolean> {
+    if (!this.toolFreeRuns) {
+      const sep = this.aura.mod.platform === "windows" ? "\\" : "/";
+      const missing = `${this.aura.mod.dataDir.replace(/[\\/]+$/, "")}${sep}assist${sep}no-such-folder-${(this.opts.uuid ?? (() => crypto.randomUUID()))()}`;
+      this.toolFreeRuns = this.aura.agents
+        .runOnce({ provider: "claude", prompt: "", cwd: missing, access: "probe" as never, timeoutMs: 10_000 })
+        .then(
+          () => false,
+          (e: any) => e?.code === "invalid" && /access must be/.test(String(e?.message)),
+        );
+    }
+    return this.toolFreeRuns;
   }
 
   /** `assistCancel`: true when that request was under way (preparing or running). */

@@ -5,7 +5,7 @@ marking read, desktop notifications for new messages, and Aura inbox items for u
 get tools to list, read and (if allowed) send chats as you, and the composer has a writing
 assistant. Talks to Microsoft Graph directly (`net: login.microsoftonline.com,
 graph.microsoft.com`); `orchestratorTools` for the agent tools; `agents` for the writing
-assistant (one headless, read-only run of Claude Code, Codex or OpenCode per suggestion).
+assistant (one headless run of Claude Code, Codex or OpenCode per suggestion, without any tool).
 Runs on macOS and Windows (on Linux its status is `unconfigured`):
 
 | | macOS | Windows |
@@ -286,12 +286,19 @@ names the variable that is missing or wrong, and agents get no Teams tools.
   `forwardedMessageReference` → `messageReference` (sender, message id, a 500-character
   preview), anything else → `unknown` (type and name).
 
-- **Writing assistant.** `assist` writes a suggestion for the composer in one headless,
-  read-only agent run (`aura.agents.runOnce`) of the chosen CLI (`claude`, `codex` or `opencode`,
+- **Writing assistant.** `assist` writes a suggestion for the composer in one headless agent run
+  (`aura.agents.runOnce`) with no tools at all (`access: "none"`: the prompt carries other
+  people's text, which must not be able to steer the agent into reading local files) of the
+  chosen CLI (`claude`, `codex` or `opencode`,
   as installed on this computer; `opencode` only on an Aura whose agent run supports it), with a JSON schema for the answer (`{text, notes}`), a 60-second
   timeout and the request id as its cancel id (`assistCancel`). Its working folder is an empty one
-  of the mod's own (`<mod data dir>/assist`); the run gets no MCP servers, web access or GitHub
-  credentials (Aura's agent run). Modes: `compose` (from the user's instruction and, if any,
+  of the mod's own (`<mod data dir>/assist`); the run gets no tools, MCP servers, web access or
+  GitHub credentials (Aura's agent run). An Aura that cannot run without tools would ignore
+  `access` and run read-only, so the assistant asks once, launching nothing (a run with an invalid
+  `access` in a folder that does not exist: this Aura rejects the `access` first, an older one
+  fails on the folder), and on an older Aura refuses with `unavailable` ("needs a newer Aura").
+  A CLI that cannot switch its tools off (Codex answers `unsupported`) is refused the same way;
+  nothing is ever retried with tools. Modes: `compose` (from the user's instruction and, if any,
   their draft), `rewrite` (rephrase, shorter, longer, formal, casual, emojify; an instruction may
   add to it), `proofread` (spelling, grammar and punctuation only). For `compose` and `rewrite`
   the chat's newest `assistContextMessages` messages (setting, default 20, 0 for none, at most
