@@ -83,9 +83,21 @@ pub fn output(cmd: &mut std::process::Command) -> std::io::Result<std::process::
     spawn(cmd)?.wait_with_output()
 }
 
+/// A started job and everything it starts. Dropping it kills them all,
+/// whether or not the job's first process is still there.
+///
+/// Unix: the job runs in its own process group, killed as a group (a group
+/// outlives its leader). Windows: the job's process is put in a Job Object
+/// that kills every process in it when its handle closes; processes it
+/// starts join it. Should the Job Object not be made, `taskkill /T` on the
+/// first process is the fallback, which finds descendants only while that
+/// process still runs.
 pub struct ProcessGroup {
     id: u32,
+    #[cfg(windows)]
+    job: Option<windows_job::Job>,
 }
+
 impl Drop for ProcessGroup {
     fn drop(&mut self) {
         #[cfg(unix)]
@@ -96,12 +108,19 @@ impl Drop for ProcessGroup {
         }
         #[cfg(windows)]
         {
-            let mut cmd = std::process::Command::new("taskkill");
-            cmd.args(["/PID", &self.id.to_string(), "/T", "/F"]);
-            let _ = spawn(&mut cmd);
+            match self.job.take() {
+                // Terminates every process in the job, then closes it.
+                Some(job) => drop(job),
+                None => {
+                    let mut cmd = std::process::Command::new("taskkill");
+                    cmd.args(["/PID", &self.id.to_string(), "/T", "/F"]);
+                    let _ = spawn(&mut cmd);
+                }
+            }
         }
     }
 }
+
 pub fn spawn_job(command: &mut Command) -> Result<(Child, ProcessGroup)> {
     #[cfg(unix)]
     command.process_group(0);
@@ -109,8 +128,61 @@ pub fn spawn_job(command: &mut Command) -> Result<(Child, ProcessGroup)> {
     let child = spawn_tokio(command)?;
     let group = ProcessGroup {
         id: child.id().expect("new child has a process ID"),
+        #[cfg(windows)]
+        job: child.raw_handle().and_then(windows_job::Job::with_process),
     };
     Ok((child, group))
+}
+
+/// A Windows Job Object that kills its processes when closed.
+#[cfg(windows)]
+mod windows_job {
+    use windows_sys::Win32::Foundation::{CloseHandle, HANDLE};
+    use windows_sys::Win32::System::JobObjects::{
+        AssignProcessToJobObject, CreateJobObjectW, JobObjectExtendedLimitInformation,
+        SetInformationJobObject, TerminateJobObject, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
+        JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
+    };
+
+    /// The job's handle (as an integer, so the group can move between threads).
+    pub struct Job(usize);
+
+    impl Job {
+        /// A new kill-on-close job holding `process`; None when that fails.
+        pub fn with_process(process: std::os::windows::io::RawHandle) -> Option<Job> {
+            // SAFETY: plain Win32 calls on a handle this function owns, and on
+            // the child's process handle, which the child keeps open.
+            unsafe {
+                let job: HANDLE = CreateJobObjectW(std::ptr::null(), std::ptr::null());
+                if job.is_null() {
+                    return None;
+                }
+                let job = Job(job as usize);
+                let mut info: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = std::mem::zeroed();
+                info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+                let set = SetInformationJobObject(
+                    job.0 as HANDLE,
+                    JobObjectExtendedLimitInformation,
+                    (&info as *const JOBOBJECT_EXTENDED_LIMIT_INFORMATION).cast(),
+                    std::mem::size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32,
+                );
+                if set == 0 || AssignProcessToJobObject(job.0 as HANDLE, process as HANDLE) == 0 {
+                    return None;
+                }
+                Some(job)
+            }
+        }
+    }
+
+    impl Drop for Job {
+        fn drop(&mut self) {
+            // SAFETY: the handle came from CreateJobObjectW and is closed once.
+            unsafe {
+                TerminateJobObject(self.0 as HANDLE, 1);
+                CloseHandle(self.0 as HANDLE);
+            }
+        }
+    }
 }
 
 /// Ask process `pid` to stop (SIGTERM), or make it (SIGKILL when `force`).
