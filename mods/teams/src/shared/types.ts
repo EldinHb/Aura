@@ -487,7 +487,7 @@ export interface AssistResult {
   modelId: string | null;
 }
 
-/** `assistCancel` RPC: stops the run of that `assist` call (which then rejects with code "cancelled"). */
+/** `assistCancel` RPC: cancels that `assist` call, preparing or running (it then rejects with code "cancelled"). */
 export interface AssistCancelParams {
   requestId: string;
 }
@@ -525,7 +525,7 @@ export const RPC = {
    * cancelled, timeout (about 60 s), busy (too many runs at once), failed, signed_out.
    */
   assist: "assist",
-  /** AssistCancelParams → true when a run was stopped, false when none was running. */
+  /** AssistCancelParams → true when that request was under way (preparing or running), false when none was. */
   assistCancel: "assistCancel",
 } as const;
 

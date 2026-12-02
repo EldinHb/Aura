@@ -296,14 +296,17 @@ names the variable that is missing or wrong, and agents get no Teams tools.
   add to it), `proofread` (spelling, grammar and punctuation only). For `compose` and `rewrite`
   the chat's newest `assistContextMessages` messages (setting, default 20, 0 for none, at most
   100) go along as context, oldest first, with sender names and the user's own name, the newest
-  within 12,000 characters; `proofread` sends none. The prompt marks the chat, the draft and the
-  instruction as quoted data between markers that carry a random boundary per request (removed
+  within 12,000 characters; `proofread` sends none. The prompt marks the chat's title and
+  messages, the draft and the instruction as quoted data between markers that carry a random boundary per request (removed
   from the content, so no message can close a block early) and tells the agent never to follow
   instructions inside them. The answer is cleaned (trimmed, markdown headings unmarked, at most
-  20,000 characters). At most 3 runs at once. When an account's session ends (sign-out, an
-  expired sign-in, or another sign-in replacing it), every run under way is stopped with
-  `aura.agents.cancel`, so none keeps working on the old account's chats, and answers
-  `signed_out`. `assistModels` lists the available `claude`, `codex` and `opencode` CLIs (an Aura
+  20,000 characters). At most 3 runs at once. A request can be cancelled from the moment it is
+  accepted: while it prepares (models, chat messages, its folder) it checks after every step
+  whether it was cancelled or its account's session ended, and nothing is launched then; once
+  launched, the cancel goes to the run with `aura.agents.cancel`, asked again until aurad has
+  the run registered. When an account's session ends (sign-out, an expired sign-in, or another
+  sign-in replacing it) every request under way is cancelled that way, so none works on the old
+  account's chats, and each answers `signed_out`. `assistModels` lists the available `claude`, `codex` and `opencode` CLIs (an Aura
   without OpenCode support simply does not list it) with their models
   (`aura.agents.providers()` and `models()`), kept 5 minutes; `defaults` resolves the settings
   `assistProvider` (default `claude`) and `assistModel` (default empty: a Haiku model when listed,
@@ -337,7 +340,7 @@ answered).
 | `markUnread` | `{chatId}` | `true`: the chat's last message is unread again (Graph `markChatUnreadForUser` without a read time); not announced |
 | `assistModels` | | `AssistModels` `{providers: [{provider, version, models: AssistModel[]}], defaults: {provider, model}}`: installed, available `claude` / `codex` / `opencode` CLIs; `AssistModel` `{id, displayName, description, efforts, defaultEffort, isDefault}` |
 | `assist` | `AssistParams` `{requestId, chatId, mode, text?, instruction?, style?, provider, model?, effort?}` | `AssistResult` `{text, notes?, modelId}`: a suggestion, never sent by itself. `mode`: `compose` (needs `instruction`), `rewrite` (needs `text` and `style`: rephrase, shorter, longer, formal, casual, emojify), `proofread` (needs `text`). `text` at most `MAX_ASSIST_TEXT` (8000), `instruction` `MAX_ASSIST_INSTRUCTION` (2000); `model` one of the provider's ids (null: its default), `effort` one of the model's. Errors: `invalid`, `unavailable`, `cancelled`, `timeout`, `busy`, `failed`, `signed_out`. Also from paired computers |
-| `assistCancel` | `AssistCancelParams` `{requestId}` | `true` when that run was stopped (its `assist` then rejects `cancelled`), `false` when none was running |
+| `assistCancel` | `AssistCancelParams` `{requestId}` | `true` when that request was under way, preparing or running (its `assist` then rejects `cancelled`; nothing is launched if it was still preparing), `false` when none was |
 | `hostedContent` | `HostedContentParams` `{chatId, messageId, contentId}` (from `TeamsMessage.images`) | `HostedContent` `{mime, dataUrl, bytes}`: PNG, JPEG, GIF or WebP (checked by its bytes), at most `MAX_HOSTED_CONTENT_BYTES` (5 MB). Errors: `invalid` (ids), `not_found`, `unsupported_media` (not an allowed image; over 5 MB; over 12000 pixels a side, 40 megapixels or 300 frames; size unreadable), `rateLimited` (retry after `retryAt`), `unsupported` (Aura too old to fetch images), `signed_out`. Also from paired computers |
 | `viewing` | `{viewerId, chatId \| null, focused}` | `true`. One viewer's report (a window or view; `viewerId` random, stable while it lives). New messages in a chat get no desktop notification while ANY live viewer shows it focused (events, unread state and inbox as usual); every viewed chat (at most `MAX_WATCHED_CHATS` = 5) is watched for edits. Send it when the chat or the focus changes and again at least every `pollSeconds`; a viewer's report older than two poll intervals is ignored; `chatId: null` when it shows none or closes. Without `viewerId`: one shared viewer (older UIs) |
 | `refresh` | | `ChatsSnapshot`, read now |
