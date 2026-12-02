@@ -19,22 +19,17 @@ const CLAUDE_MODELS = [
 ];
 
 /** Signed in, a chat with three messages, the agent CLIs faked; `answer` is what the run returns. */
-/**
- * How aurad treats a run's `access`: "new" (2bef6c2: checked first, an unknown value is invalid
- * before anything starts) or "old" (an unknown field: ignored; a missing folder fails the run
- * before anything starts, any other run goes ahead, read-only).
- */
-function hostRunOnce(aura: "new" | "old", answer: (o: AgentRunOptions) => Promise<any>) {
+/** aurad's runOnce as far as `access` goes: "read-only" or "none", anything else invalid. */
+function hostRunOnce(answer: (o: AgentRunOptions) => Promise<any>) {
   return async (o: AgentRunOptions) => {
-    if (aura === "new" && o.access !== undefined && o.access !== "read-only" && o.access !== "none") {
+    if (o.access !== undefined && o.access !== "read-only" && o.access !== "none") {
       throw Object.assign(new Error(`access must be "read-only" or "none", not "${o.access}"`), { code: "invalid" });
     }
-    if (o.cwd.includes("no-such-folder")) throw Object.assign(new Error(`${o.cwd} is not a folder`), { code: "invalid" });
     return answer(o);
   };
 }
 
-async function assisting(o: { settings?: Record<string, unknown>; answer?: (o: AgentRunOptions) => Promise<any>; aura?: "new" | "old" } = {}) {
+async function assisting(o: { settings?: Record<string, unknown>; answer?: (o: AgentRunOptions) => Promise<any> } = {}) {
   const t = await setup({ stored: "r", settings: { assistProvider: "claude", assistModel: "", assistContextMessages: 20, ...o.settings }, teams: { uuid: () => UUID } });
   t.ms.chats = [chat({ id: CHAT, chatType: "group", topic: "Release" })];
   await t.teams.sync();
@@ -47,18 +42,16 @@ async function assisting(o: { settings?: Record<string, unknown>; answer?: (o: A
   t.host.api.agents.providers = async () => {
     providerCalls++;
     return [
-      { kind: "claude", available: true, version: "2.1.0" },
+      { kind: "claude", available: true, version: "2.1.0", access: ["read-only", "none"] as Array<"read-only" | "none"> },
       { kind: "codex", available: false, version: null },
-      { kind: "gemini", available: true, version: "1.0" },
+      { kind: "gemini", available: true, version: "1.0", access: ["read-only", "none"] as Array<"read-only" | "none"> },
     ];
   };
   t.host.api.agents.models = async (p: string) => (p === "claude" ? CLAUDE_MODELS : []);
   t.host.state.agent = hostRunOnce(
-    o.aura ?? "new",
     o.answer ?? (async () => ({ output: { text: "Yes, Friday works — tests are green.", notes: null }, text: "", modelId: "claude-haiku-4-5-20251001" })),
   );
-  /** The suggestion runs (the one-time probe of what this Aura supports left out). */
-  const runs = () => t.host.record.agentRuns.filter((r) => !r.cwd.includes("no-such-folder"));
+  const runs = () => t.host.record.agentRuns;
   const ask = (p: Record<string, unknown>, caller?: any) =>
     t.host.call<AssistResult>("assist", { requestId: "r1", chatId: CHAT, provider: "claude", ...p }, caller);
   return { t, runs, ask, providerCalls: () => providerCalls };
@@ -268,8 +261,8 @@ describe("OpenCode", () => {
   it("is offered and run when this Aura's agent run lists it", async () => {
     const { t, runs, ask } = await assisting();
     t.host.api.agents.providers = async () => [
-      { kind: "claude", available: true, version: "2.1.0" },
-      { kind: "opencode", available: true, version: "0.9.0" },
+      { kind: "claude", available: true, version: "2.1.0", access: ["read-only", "none"] as Array<"read-only" | "none"> },
+      { kind: "opencode", available: true, version: "0.9.0", access: ["read-only", "none"] as Array<"read-only" | "none"> },
     ];
     t.host.api.agents.models = async (p: string) =>
       p === "opencode" ? [{ id: "anthropic/claude-haiku-4-5", display_name: "Claude Haiku 4.5 (OpenCode)", description: null, efforts: [], default_effort: null, is_default: true }] : CLAUDE_MODELS;
@@ -387,33 +380,44 @@ describe("the chat title", () => {
 });
 
 describe("tool-free runs", () => {
-  it("every suggestion runs with access none, after asking this Aura once, launching nothing", async () => {
+  it("every suggestion runs with access none, and nothing else is run to find out", async () => {
     const { t, runs, ask } = await assisting();
     await ask({ mode: "compose", instruction: "x", requestId: "a" });
     await ask({ mode: "proofread", text: "y", requestId: "b" });
     expect(runs().map((r) => r.access)).toEqual(["none", "none"]);
-    const probes = t.host.record.agentRuns.filter((r) => r.cwd.includes("no-such-folder"));
-    expect(probes).toHaveLength(1);
-    expect(probes[0]).toMatchObject({ provider: "claude", prompt: "", access: "probe" });
-    expect(probes[0].cwd.startsWith(`${t.host.api.mod.dataDir}/assist/no-such-folder-`)).toBe(true);
+    expect(t.host.record.agentRuns).toHaveLength(2);
   });
 
-  it("an older Aura (access ignored): refused as unavailable, never run read-only", async () => {
-    const { t, runs, ask } = await assisting({ aura: "old" });
+  it("an older Aura (no access list): nothing usable, needs a newer Aura, never run read-only", async () => {
+    const { t, ask } = await assisting();
+    t.host.api.agents.providers = async () => [{ kind: "claude", available: true, version: "2.1.0" }];
+    const list = await t.host.call<AssistModels>("assistModels");
+    expect(list).toEqual({ providers: [], unavailable: [{ provider: "claude", version: "2.1.0", reason: NEEDS_NEWER_AURA }], defaults: { provider: null, model: null } });
     await expect(ask({ mode: "compose", instruction: "x" })).rejects.toMatchObject({ code: "unavailable", message: NEEDS_NEWER_AURA });
-    expect(runs()).toEqual([]);
-    // The probe started nothing either (it failed on its missing folder).
-    expect(t.host.record.agentRuns.every((r) => r.cwd.includes("no-such-folder"))).toBe(true);
+    expect(t.host.record.agentRuns).toEqual([]);
   });
 
-  it("a Codex that cannot switch its tools off: unavailable, not retried with tools", async () => {
+  it("a provider this Aura can run only with tools (a Codex without the switches): listed as unavailable, refused", async () => {
+    const { t, ask } = await assisting();
+    t.host.api.agents.providers = async () => [
+      { kind: "claude", available: true, version: "2.1.0", access: ["read-only", "none"] },
+      { kind: "codex", available: true, version: "0.100.0", access: ["read-only"] },
+    ];
+    const list = await t.host.call<AssistModels>("assistModels");
+    expect(list.providers.map((p) => p.provider)).toEqual(["claude"]);
+    expect(list.unavailable).toEqual([{ provider: "codex", version: "0.100.0", reason: "Codex cannot run without tools here: update Codex, or pick another agent." }]);
+    await expect(ask({ mode: "compose", instruction: "x", provider: "codex" })).rejects.toMatchObject({ code: "unavailable", message: expect.stringMatching(/update Codex/) });
+    expect(t.host.record.agentRuns).toEqual([]);
+  });
+
+  it("a Codex that turns out unable at run time (unsupported): unavailable, not retried with tools", async () => {
     const { runs, t, ask } = await assisting({
       answer: async (o) => {
         if (o.provider === "codex") throw Object.assign(new Error("codex: Unknown feature flag shell_tool"), { code: "unsupported" });
         return { output: { text: "ok", notes: null }, text: "", modelId: null };
       },
     });
-    t.host.api.agents.providers = async () => [{ kind: "codex", available: true, version: "0.100.0" }];
+    t.host.api.agents.providers = async () => [{ kind: "codex", available: true, version: "0.163.0", access: ["read-only", "none"] }];
     t.host.api.agents.models = async () => [];
     await expect(ask({ mode: "compose", instruction: "x", provider: "codex" })).rejects.toMatchObject({
       code: "unavailable",

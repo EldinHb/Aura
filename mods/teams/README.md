@@ -293,12 +293,14 @@ names the variable that is missing or wrong, and agents get no Teams tools.
   as installed on this computer; `opencode` only on an Aura whose agent run supports it), with a JSON schema for the answer (`{text, notes}`), a 60-second
   timeout and the request id as its cancel id (`assistCancel`). Its working folder is an empty one
   of the mod's own (`<mod data dir>/assist`); the run gets no tools, MCP servers, web access or
-  GitHub credentials (Aura's agent run). An Aura that cannot run without tools would ignore
-  `access` and run read-only, so the assistant asks once, launching nothing (a run with an invalid
-  `access` in a folder that does not exist: this Aura rejects the `access` first, an older one
-  fails on the folder), and on an older Aura refuses with `unavailable` ("needs a newer Aura").
-  A CLI that cannot switch its tools off (Codex answers `unsupported`) is refused the same way;
-  nothing is ever retried with tools. Modes: `compose` (from the user's instruction and, if any,
+  GitHub credentials (Aura's agent run). A provider is used only when
+  `aura.agents.providers()` lists `"none"` in its `access` (an Aura before that list does not say,
+  and would run read-only: its providers are unusable, "needs a newer Aura"; a Codex without the
+  needed switches lists only `"read-only"`: "update Codex"). Unusable ones are left out of
+  `assistModels`' `providers` and listed with their reason in `unavailable`; `assist` refuses them
+  with `unavailable` and that reason. A run that still turns out unable at run time (Codex
+  `unsupported`, or an Aura refusing `"none"`) is `unavailable` too; nothing is ever retried with
+  tools. Modes: `compose` (from the user's instruction and, if any,
   their draft), `rewrite` (rephrase, shorter, longer, formal, casual, emojify; an instruction may
   add to it), `proofread` (spelling, grammar and punctuation only). For `compose` and `rewrite`
   the chat's newest `assistContextMessages` messages (setting, default 20, 0 for none, at most
@@ -345,7 +347,7 @@ answered).
 | `send` | `{chatId, text}` or `{chatId, html}` | `TeamsMessage` (text is escaped, newlines kept; html is sent as is) |
 | `markRead` | `{chatId}` | `true` (call when the user opens a chat) |
 | `markUnread` | `{chatId}` | `true`: the chat's last message is unread again (Graph `markChatUnreadForUser` without a read time); not announced |
-| `assistModels` | | `AssistModels` `{providers: [{provider, version, models: AssistModel[]}], defaults: {provider, model}}`: installed, available `claude` / `codex` / `opencode` CLIs; `AssistModel` `{id, displayName, description, efforts, defaultEffort, isDefault}` |
+| `assistModels` | | `AssistModels` `{providers: [{provider, version, models: AssistModel[]}], unavailable: [{provider, version, reason}], defaults: {provider, model}}`: `providers` are the installed `claude` / `codex` / `opencode` CLIs this Aura runs without any tool; `unavailable` the installed ones it cannot (show them disabled with `reason`, or leave them out); `AssistModel` `{id, displayName, description, efforts, defaultEffort, isDefault}` |
 | `assist` | `AssistParams` `{requestId, chatId, mode, text?, instruction?, style?, provider, model?, effort?}` | `AssistResult` `{text, notes?, modelId}`: a suggestion, never sent by itself. `mode`: `compose` (needs `instruction`), `rewrite` (needs `text` and `style`: rephrase, shorter, longer, formal, casual, emojify), `proofread` (needs `text`). `text` at most `MAX_ASSIST_TEXT` (8000), `instruction` `MAX_ASSIST_INSTRUCTION` (2000); `model` one of the provider's ids (null: its default), `effort` one of the model's. Errors: `invalid`, `unavailable`, `cancelled`, `timeout`, `busy`, `failed`, `signed_out`. Also from paired computers |
 | `assistCancel` | `AssistCancelParams` `{requestId}` | `true` when that request was under way, preparing or running (its `assist` then rejects `cancelled`; nothing is launched if it was still preparing), `false` when none was |
 | `hostedContent` | `HostedContentParams` `{chatId, messageId, contentId}` (from `TeamsMessage.images`) | `HostedContent` `{mime, dataUrl, bytes}`: PNG, JPEG, GIF or WebP (checked by its bytes), at most `MAX_HOSTED_CONTENT_BYTES` (5 MB). Errors: `invalid` (ids), `not_found`, `unsupported_media` (not an allowed image; over 5 MB; over 12000 pixels a side, 40 megapixels or 300 frames; size unreadable), `rateLimited` (retry after `retryAt`), `unsupported` (Aura too old to fetch images), `signed_out`. Also from paired computers |

@@ -48,6 +48,13 @@ interface RunState {
 const STOP_RETRY_MS = 50;
 const STOP_TRIES = 100;
 const SIGNED_OUT = "Teams was signed out while the suggestion was written.";
+/** Why a provider cannot be used (it cannot run without tools here), or null when it can. */
+export function toolFreeReason(kind: AssistProvider, access: unknown): string | null {
+  if (!Array.isArray(access)) return NEEDS_NEWER_AURA;
+  if (access.includes("none")) return null;
+  return `${PROVIDER_NAMES[kind]} cannot run without tools here: update ${PROVIDER_NAMES[kind]}, or pick another agent.`;
+}
+
 export const NEEDS_NEWER_AURA =
   "The writing assistant needs a newer Aura: this one cannot run an agent without tools, and a chat's messages must not be able to steer an agent into reading local files. Update Aura.";
 
@@ -259,8 +266,6 @@ export interface AssistHost {
 export class Assistant {
   private models: { at: number; value: AssistModels } | null = null;
   private loading: Promise<AssistModels> | null = null;
-  /** Whether this Aura's runOnce takes `access: "none"` (asked once; see toolFree). */
-  private toolFreeRuns: Promise<boolean> | null = null;
   /** Every accepted request until it ends: whether it was cancelled, and whether its run ended. */
   private running = new Map<string, RunState>();
 
@@ -288,8 +293,17 @@ export class Assistant {
   private async loadModels(): Promise<AssistModels> {
     const installed = await this.aura.agents.providers();
     const providers: AssistModels["providers"] = [];
+    const unavailable: NonNullable<AssistModels["unavailable"]> = [];
     for (const p of installed) {
       if (!p.available || !PROVIDERS.includes(p.kind as AssistProvider)) continue;
+      const kind = p.kind as AssistProvider;
+      // Usable only when this Aura says the provider runs without any tool (`access` "none"). An
+      // Aura that does not say (no `access`) cannot: it would run read-only.
+      const reason = toolFreeReason(kind, p.access);
+      if (reason) {
+        unavailable.push({ provider: kind, version: p.version ?? null, reason });
+        continue;
+      }
       const raw = await this.aura.agents.models(p.kind).catch(() => [] as Json[]);
       const models = (Array.isArray(raw) ? raw : []).map(toModel).filter((m): m is AssistModel => m !== null);
       providers.push({ provider: p.kind as AssistProvider, version: p.version ?? null, models });
@@ -299,6 +313,7 @@ export class Assistant {
     const setting = this.aura.settings.get<string>("assistModel");
     const value: AssistModels = {
       providers,
+      unavailable,
       defaults: { provider: chosen?.provider ?? null, model: chosen ? defaultModel(chosen.models, typeof setting === "string" ? setting.trim() || null : null) : null },
     };
     this.models = { at: this.now(), value };
@@ -346,12 +361,12 @@ export class Assistant {
     const list = await this.listModels();
     this.live(state);
     const provider = list.providers.find((p) => p.provider === req.provider);
-    if (!provider) throw new AssistError("unavailable", `${PROVIDER_NAMES[req.provider]} is not installed, not available, or not supported by this Aura.`);
+    if (!provider) {
+      // Never with tools: a provider that cannot run without them is refused with why.
+      const why = list.unavailable?.find((p) => p.provider === req.provider)?.reason;
+      throw new AssistError("unavailable", why ?? `${PROVIDER_NAMES[req.provider]} is not installed, not available, or not supported by this Aura.`);
+    }
     const { model, effort } = pickModel(provider.models, req.model, req.effort);
-    // Never with tools: on an Aura that cannot run without them, refuse.
-    const toolFree = await this.toolFree();
-    this.live(state);
-    if (!toolFree) throw new AssistError("unavailable", NEEDS_NEWER_AURA);
     const n = req.mode === "proofread" ? 0 : this.contextSize();
     const messages = n > 0 ? await this.teams.recentMessages(req.chatId, n) : [];
     this.live(state);
@@ -425,28 +440,6 @@ export class Assistant {
    */
   cancelAll(): void {
     for (const state of this.running.values()) this.stop(state);
-  }
-
-  /**
-   * Whether this Aura can run an agent with no tools at all (`access: "none"`). An Aura before it
-   * ignores `access` (an unknown field) and would run read-only, so it is asked, once, without
-   * launching anything: a run with an invalid `access` in a folder that does not exist. This
-   * Aura checks `access` first ("access must be …", invalid); an older one gets as far as the
-   * folder (or the missing CLI) and fails there, before starting anything. Anything else counts
-   * as no: the assistant then refuses rather than run with tools.
-   */
-  toolFree(): Promise<boolean> {
-    if (!this.toolFreeRuns) {
-      const sep = this.aura.mod.platform === "windows" ? "\\" : "/";
-      const missing = `${this.aura.mod.dataDir.replace(/[\\/]+$/, "")}${sep}assist${sep}no-such-folder-${(this.opts.uuid ?? (() => crypto.randomUUID()))()}`;
-      this.toolFreeRuns = this.aura.agents
-        .runOnce({ provider: "claude", prompt: "", cwd: missing, access: "probe" as never, timeoutMs: 10_000 })
-        .then(
-          () => false,
-          (e: any) => e?.code === "invalid" && /access must be/.test(String(e?.message)),
-        );
-    }
-    return this.toolFreeRuns;
   }
 
   /** `assistCancel`: true when that request was under way (preparing or running). */

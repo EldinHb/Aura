@@ -447,9 +447,18 @@ export interface AssistModel {
   isDefault: boolean;
 }
 
-/** `assistModels` answer: the installed, available providers and their models. */
+/**
+ * `assistModels` answer: the providers the assistant can use (installed, and able to run without
+ * any tool) with their models, and the installed ones it cannot use, with why.
+ */
 export interface AssistModels {
   providers: Array<{ provider: AssistProvider; version: string | null; models: AssistModel[] }>;
+  /**
+   * Installed providers the assistant will not run, because they cannot run without tools here:
+   * `reason` says so for people ("needs a newer Aura", "update Codex"). Show them disabled with
+   * it, or leave them out. Always set by the daemon (optional only so older fixtures compile).
+   */
+  unavailable?: Array<{ provider: AssistProvider; version: string | null; reason: string }>;
   /**
    * The settings' choice, resolved against what is installed: `assistProvider`, and
    * `assistModel` (empty: a Haiku model when listed, else the provider's default). Null when no
