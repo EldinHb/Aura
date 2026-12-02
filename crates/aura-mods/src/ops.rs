@@ -350,15 +350,22 @@ impl ModOps {
             "agents.providers" => {
                 self.need(p.agents, "use agents")?;
                 let list = host.manager.providers().await;
-                Ok(json!(list
+                let mut out: Vec<Value> = list
                     .into_iter()
                     .map(
-                        |i| json!({"kind": i.kind, "available": i.available, "version": i.version})
+                        |i| json!({"kind": i.kind, "available": i.available, "version": i.version}),
                     )
-                    .collect::<Vec<_>>()))
+                    .collect();
+                // OpenCode runs through ACP: listed on its own for runOnce.
+                out.push(agents::opencode_provider().await);
+                Ok(json!(out))
             }
             "agents.models" => {
                 self.need(p.agents, "use agents")?;
+                if a["provider"] == "opencode" {
+                    return serde_json::to_value(agents::opencode_models().await?)
+                        .map_err(ModError::failed);
+                }
                 let kind: aura_core::ProviderKind = arg(&a, "provider")?;
                 Ok(serde_json::to_value(host.manager.list_models(kind).await?)
                     .map_err(ModError::failed)?)

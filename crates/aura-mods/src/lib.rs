@@ -7,6 +7,7 @@ pub mod http;
 pub mod manifest;
 pub mod ops;
 pub mod runtime;
+pub mod schema;
 pub mod storage;
 
 pub use host::{

@@ -268,11 +268,26 @@ Rules:
 | `aura.git.run(cwd, args, { okCodes, timeoutMs, env, stdin })` | `git` | Run git; resolves with stdout |
 | `aura.process.run(bin, args, { cwd, env, stdin, timeoutMs })` | `process: [bin]` | Resolves `{ code, stdout, stderr }`; default timeout 60 s |
 | `aura.http.fetch(url, { method, headers, body, timeoutMs, cache: "etag", responseType, maxBytes })` | `net` | Resolves `{ status, ok, headers, text, json(), cached }`; bodies are text. With `responseType: "base64"` the answer's raw bytes come base64-encoded in `base64` instead (images and other binary data; never from the ETag cache). `maxBytes` caps the body (default and limit 64 MB): a larger Content-Length is refused unread, a body growing past it is cut off, and the call rejects with code `too_large` |
-| `aura.agents.providers()` / `models(p)` / `runOnce(opts)` / `cancel(id)` | `agents` | One headless, read-only agent run: `{ provider, prompt, cwd, model?, jsonSchema?, timeoutMs? }` resolves `{ output, text, modelId }` |
+| `aura.agents.providers()` / `models(p)` / `runOnce(opts)` / `cancel(id)` | `agents` | One headless, read-only agent run: `{ provider, prompt, cwd, model?, effort?, jsonSchema?, timeoutMs? }` resolves `{ output, text, modelId }`. `provider`: `"claude"`, `"codex"` or `"opencode"` (see below) |
 | `aura.orchestrator.tool(def, fn)` | `orchestratorTools` | An MCP tool `<id>_<name>` (`-` in the id becomes `_`) for orchestrator sessions, or every session's agent (plain sessions and workers too) with `def.audience: "all"`; `fn(args, { sessionId })`, where `sessionId` is the calling session's, from its token, never from the arguments |
 | `aura.mods.call(modId, name, params)` / `on(modId, name, fn)` | `mods: [modId]` | Use another mod's daemon methods and broadcasts |
 | `aura.inbox.set(items)` | | Replace this mod's items in Aura's inbox: `[{ id, title, detail?, at, unread, data? }]` |
 | `aura.notify({ title, body, target })` | | A desktop notification; a click calls the UI half's `ctx.onNotificationClick(fn)` with `target` |
+
+**OpenCode in `runOnce`.** `provider: "opencode"` runs `opencode acp` (found on
+`PATH`, or `AURA_OPENCODE_BIN`) in `cwd` for one prompt. It may only read, glob
+and grep inside `cwd` (no `.env` files): Aura's client offers it no file system
+or terminal and refuses every permission request (OpenCode then ends the turn,
+and the run fails), and its configuration denies everything else, globally and
+for Aura's own `aura-readonly` agent, which the session must switch to or
+nothing is sent. The folder's own `opencode.json`, `.opencode/`, `AGENTS.md`
+and Claude Code files are not loaded. Your global OpenCode configuration still
+is, for its providers and models; plugins and MCP servers configured there
+still start, but MCP tools are denied. `models("opencode")` lists OpenCode's
+`provider/model` ids (it opens a session briefly). `effort` applies only when
+OpenCode offers variants for the model; otherwise it is ignored. With
+`jsonSchema`, the schema is added to the prompt and the reply is checked
+against it.
 
 Examples:
 

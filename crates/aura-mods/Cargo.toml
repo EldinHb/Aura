@@ -8,6 +8,7 @@ license.workspace = true
 sha2 = { workspace = true }
 aura-core = { workspace = true }
 aura-git = { workspace = true }
+aura-provider-acp = { workspace = true }
 rquickjs = { version = "0.14", default-features = false, features = ["loader", "bindgen"] }
 tokio = { workspace = true }
 serde = { workspace = true }

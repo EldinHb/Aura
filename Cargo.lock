@@ -448,6 +448,7 @@ dependencies = [
  "anyhow",
  "aura-core",
  "aura-git",
+ "aura-provider-acp",
  "base64 0.22.1",
  "chrono",
  "futures",

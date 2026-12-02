@@ -204,7 +204,7 @@ export default function activate(aura: DaemonApi): void | (() => void | Promise<
 | `aura.process.run(bin, args, {cwd, env, stdin, timeoutMs})` | `process: [bin]` | `bin` must be listed. Resolved with `find_binary`, spawned with the hidden-window flags, killed on timeout. Returns `{code, stdout, stderr}` |
 | `aura.http.fetch(url, init)` | `net: [hosts]` | `fetch`-like, Rust `reqwest` + rustls. Host checked against the list. Optional `cache: "etag"` gives an ETag/LRU cache in Rust (what `aura-github` does today) |
 | `aura.agents.providers()` / `models(provider)` | `agents` | |
-| `aura.agents.runOnce({provider, model, prompt, cwd, jsonSchema, timeoutMs})` | `agents` | Headless one-shot run with structured output. Generalizes `aura-review`'s `CliRunner` and core's suggestion runner |
+| `aura.agents.runOnce({provider, model, prompt, cwd, jsonSchema, timeoutMs})` | `agents` | Headless one-shot run with structured output. Generalizes `aura-review`'s `CliRunner` and core's suggestion runner. `provider`: `claude`, `codex` or `opencode` (OpenCode over ACP, read-only by configuration and by Aura's client; the schema goes in the prompt and the reply is checked: see creating-mods.md) |
 | `aura.orchestrator.tool(def, fn)` | `orchestratorTools` | Contributes an MCP tool to orchestrator sessions, or with `def.audience: "all"` to every session (plain sessions and workers, through an `aura mcp` whose token reaches only `mods.tools.*`). `fn` receives the calling session's id, taken from its token |
 | `aura.mods.call(modId, name, params)` | `mods: [modId]` | Calls another mod's `aura.rpc.handle` method |
 | `aura.inbox.set(items)` | none | Items shown in core's inbox and counted in its badge, so PR changes no longer need special-casing in core |

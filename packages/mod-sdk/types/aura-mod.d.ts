@@ -1024,13 +1024,25 @@ declare namespace Aura {
   }
 
   export interface AgentRunOptions {
-    provider: "claude" | "codex";
+    /**
+     * "opencode" runs OpenCode through ACP (`opencode acp`, binary found on PATH or in
+     * `AURA_OPENCODE_BIN`): only reading, globbing and grepping inside `cwd` are allowed; its own
+     * project config and Claude Code files are not loaded; any permission it asks for is refused
+     * (the run then fails). Its `model` is an OpenCode `provider/model` id from `models("opencode")`.
+     */
+    provider: "claude" | "codex" | "opencode";
     model?: string;
+    /** Claude and Codex: their effort levels. OpenCode: one of the model's variants when it offers them, else ignored. */
     effort?: string;
-    /** Sent on stdin. */
+    /** Sent on stdin (OpenCode: as the prompt). */
     prompt: string;
     cwd: string;
-    /** JSON schema the answer must match. The parsed answer is in `output`. */
+    /**
+     * JSON schema the answer must match. The parsed answer is in `output`. OpenCode has no schema
+     * option: the schema is added to the prompt and the reply checked against it (type, properties,
+     * required, additionalProperties, items, enum, const, lengths, ranges, anyOf/oneOf/allOf); a
+     * reply that does not match rejects with code "failed".
+     */
     jsonSchema?: Json;
     /**
      * `read-only` (default): the agent may read files only.
@@ -1053,7 +1065,9 @@ declare namespace Aura {
   }
 
   export interface Agents {
+    /** Core's providers, then `{kind: "opencode", …}` (available when the binary is found). */
     providers(): Promise<Array<{ kind: string; available: boolean; version: string | null }>>;
+    /** `{id, display_name, description, efforts, default_effort, is_default}` per model. For "opencode", ids are `provider/model`, read from an OpenCode session (it starts briefly). */
     models(provider: string): Promise<Json[]>;
     /** One headless agent run. Needs `permissions.agents`. */
     runOnce(opts: AgentRunOptions): Promise<AgentRunResult>;
