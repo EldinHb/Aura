@@ -18,6 +18,10 @@
 //   markUnread {chatId}             → true: the chat's last message is unread again
 //   hostedContent {chatId, messageId, contentId}
 //                                   → HostedContent {mime, dataUrl, bytes}: a Teams-hosted image
+//   assistModels                    → AssistModels: available agent CLIs and their models
+//   assist {requestId, chatId, mode, text?, instruction?, style?, provider, model?, effort?}
+//                                   → AssistResult {text, notes?, modelId}: a suggested message
+//   assistCancel {requestId}        → true when a run was stopped
 //   viewing {viewerId, chatId|null, focused}
 //                                   → true: per viewer; no desktop notification for a chat any live
 //                                     focused viewer shows; viewed chats watched for edits
@@ -35,7 +39,8 @@
 // teams_send_message.
 import { defineDaemon, remoteOrigin, type Caller, type DaemonApi } from "@aura/mod-sdk/daemon";
 import { RPC } from "./shared/types";
-import { Teams, TeamsError, type TeamsOptions } from "./daemon/teams";
+import { Assistant } from "./daemon/assist";
+import { Teams, TeamsError, validChatId, type TeamsOptions } from "./daemon/teams";
 import { toolsWhileConfigured } from "./daemon/tools";
 
 /** Before 0.2 the setting was `agentsMaySend` (boolean): false becomes `agentSending: "off"`. */
@@ -64,6 +69,17 @@ export function onThisComputer<P>(fn: (p: P) => unknown) {
 export function activate(aura: DaemonApi, opts: TeamsOptions = {}) {
   void migrateSettings(aura).catch((e) => console.warn("teams: could not migrate agentsMaySend", e?.message));
   const teams = new Teams(aura, opts);
+  const assistant = new Assistant(
+    aura,
+    {
+      requireSignedIn: () => teams.requireSignedIn(),
+      chatTitle: (id) => teams.chatTitle(id),
+      recentMessages: (id, n) => teams.recentMessages(id, n),
+      authGeneration: () => teams.authGeneration(),
+      validChatId,
+    },
+    { now: opts.now, uuid: opts.uuid },
+  );
   const off = [
     aura.rpc.handle(RPC.status, async () => {
       await teams.started();
@@ -79,6 +95,10 @@ export function activate(aura: DaemonApi, opts: TeamsOptions = {}) {
     aura.rpc.handle(RPC.markRead, (p) => teams.markRead(p?.chatId)),
     aura.rpc.handle(RPC.markUnread, (p) => teams.markUnread(p?.chatId)),
     aura.rpc.handle(RPC.hostedContent, (p) => teams.hostedContent(p)),
+    // The composer's writing assistant (one headless agent run per suggestion).
+    aura.rpc.handle(RPC.assistModels, () => assistant.listModels()),
+    aura.rpc.handle(RPC.assist, (p) => assistant.assist(p)),
+    aura.rpc.handle(RPC.assistCancel, (p) => assistant.cancel(p)),
     aura.rpc.handle(RPC.viewing, (p) => teams.setViewing(p?.viewerId, p?.chatId ?? null, p?.focused)),
     aura.rpc.handle(RPC.refresh, () => teams.chats(true)),
     aura.rpc.handle(RPC.agentSends, (p) => teams.agentSends(p?.chatId)),

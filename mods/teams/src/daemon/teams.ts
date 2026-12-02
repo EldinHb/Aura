@@ -279,6 +279,29 @@ export class Teams {
     this.ready = this.init();
   }
 
+  /** The auth generation now (it changes with every sign-out and every new sign-in). */
+  authGeneration(): number {
+    return this.gen;
+  }
+
+  /** A chat's title from the chat list, else its id. */
+  chatTitle(chatId: string): string {
+    return this.snapshot.chats.find((c) => c.id === chatId)?.title ?? chatId;
+  }
+
+  /** The chat's newest `n` messages (at most 200), oldest first, paging back as needed. */
+  async recentMessages(chatId: string, n: number): Promise<TeamsMessage[]> {
+    const want = Math.max(0, Math.min(200, Math.floor(n)));
+    if (!want) return [];
+    let page = await this.messages(chatId);
+    let all = page.messages;
+    for (let pages = 1; all.length < want && page.before && pages < 5; pages++) {
+      page = await this.messages(chatId, page.before);
+      all = [...page.messages, ...all];
+    }
+    return all.slice(-want);
+  }
+
   /** Throws when the auth generation moved on from `g` (signed out or replaced meanwhile). */
   private check(g: number) {
     if (g !== this.gen) throw new TeamsError("signed_out", NOT_SIGNED_IN);

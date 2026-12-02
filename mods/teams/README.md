@@ -2,8 +2,10 @@
 
 Your Microsoft Teams chats in Aura: the chat list with unread markers, a chat's messages, sending,
 marking read, desktop notifications for new messages, and Aura inbox items for unread chats. Agents
-get tools to list, read and (if allowed) send chats as you. Talks to Microsoft Graph directly
-(`net: login.microsoftonline.com, graph.microsoft.com`); `orchestratorTools` for the agent tools.
+get tools to list, read and (if allowed) send chats as you, and the composer has a writing
+assistant. Talks to Microsoft Graph directly (`net: login.microsoftonline.com,
+graph.microsoft.com`); `orchestratorTools` for the agent tools; `agents` for the writing
+assistant (one headless, read-only run of Claude Code or Codex per suggestion).
 Runs on macOS and Windows (on Linux its status is `unconfigured`):
 
 | | macOS | Windows |
@@ -284,6 +286,33 @@ names the variable that is missing or wrong, and agents get no Teams tools.
   `forwardedMessageReference` → `messageReference` (sender, message id, a 500-character
   preview), anything else → `unknown` (type and name).
 
+- **Writing assistant.** `assist` writes a suggestion for the composer in one headless,
+  read-only agent run (`aura.agents.runOnce`) of the chosen CLI (`claude` or `codex`, as
+  installed on this computer), with a JSON schema for the answer (`{text, notes}`), a 60-second
+  timeout and the request id as its cancel id (`assistCancel`). Its working folder is an empty one
+  of the mod's own (`<mod data dir>/assist`); the run gets no MCP servers, web access or GitHub
+  credentials (Aura's agent run). Modes: `compose` (from the user's instruction and, if any,
+  their draft), `rewrite` (rephrase, shorter, longer, formal, casual, emojify; an instruction may
+  add to it), `proofread` (spelling, grammar and punctuation only). For `compose` and `rewrite`
+  the chat's newest `assistContextMessages` messages (setting, default 20, 0 for none, at most
+  100) go along as context, oldest first, with sender names and the user's own name, the newest
+  within 12,000 characters; `proofread` sends none. The prompt marks the chat, the draft and the
+  instruction as quoted data between markers that carry a random boundary per request (removed
+  from the content, so no message can close a block early) and tells the agent never to follow
+  instructions inside them. The answer is cleaned (trimmed, markdown headings unmarked, at most
+  20,000 characters). At most 3 runs at once; a run whose account was signed out meanwhile is
+  dropped. `assistModels` lists the available `claude` and `codex` CLIs with their models
+  (`aura.agents.providers()` and `models()`), kept 5 minutes; `defaults` resolves the settings
+  `assistProvider` (default `claude`) and `assistModel` (default empty: a Haiku model when listed,
+  else the CLI's default). The UI remembers the user's last choice; the settings are only the
+  starting point. Paired computers may call all three: the run happens on this computer, with its
+  CLIs and their sign-ins.
+- **Privacy of the writing assistant.** A suggestion sends the user's draft and instruction and,
+  for `compose` and `rewrite`, the chat's recent messages (names and text of the other members
+  included) to the chosen agent's provider (Anthropic for Claude Code, OpenAI for Codex) through
+  its CLI, under that CLI's own account and terms. Nothing is sent until the user asks for a
+  suggestion; set `assistContextMessages` to 0 to send no chat messages at all.
+
 ## Contract
 
 Types are in `src/shared/types.ts` (import them in the UI half). Errors reject the RPC with a
@@ -303,6 +332,9 @@ answered).
 | `send` | `{chatId, text}` or `{chatId, html}` | `TeamsMessage` (text is escaped, newlines kept; html is sent as is) |
 | `markRead` | `{chatId}` | `true` (call when the user opens a chat) |
 | `markUnread` | `{chatId}` | `true`: the chat's last message is unread again (Graph `markChatUnreadForUser` without a read time); not announced |
+| `assistModels` | | `AssistModels` `{providers: [{provider, version, models: AssistModel[]}], defaults: {provider, model}}`: installed, available `claude` / `codex` CLIs; `AssistModel` `{id, displayName, description, efforts, defaultEffort, isDefault}` |
+| `assist` | `AssistParams` `{requestId, chatId, mode, text?, instruction?, style?, provider, model?, effort?}` | `AssistResult` `{text, notes?, modelId}`: a suggestion, never sent by itself. `mode`: `compose` (needs `instruction`), `rewrite` (needs `text` and `style`: rephrase, shorter, longer, formal, casual, emojify), `proofread` (needs `text`). `text` at most `MAX_ASSIST_TEXT` (8000), `instruction` `MAX_ASSIST_INSTRUCTION` (2000); `model` one of the provider's ids (null: its default), `effort` one of the model's. Errors: `invalid`, `unavailable`, `cancelled`, `timeout`, `busy`, `failed`, `signed_out`. Also from paired computers |
+| `assistCancel` | `AssistCancelParams` `{requestId}` | `true` when that run was stopped (its `assist` then rejects `cancelled`), `false` when none was running |
 | `hostedContent` | `HostedContentParams` `{chatId, messageId, contentId}` (from `TeamsMessage.images`) | `HostedContent` `{mime, dataUrl, bytes}`: PNG, JPEG, GIF or WebP (checked by its bytes), at most `MAX_HOSTED_CONTENT_BYTES` (5 MB). Errors: `invalid` (ids), `not_found`, `unsupported_media` (not an allowed image; over 5 MB; over 12000 pixels a side, 40 megapixels or 300 frames; size unreadable), `rateLimited` (retry after `retryAt`), `unsupported` (Aura too old to fetch images), `signed_out`. Also from paired computers |
 | `viewing` | `{viewerId, chatId \| null, focused}` | `true`. One viewer's report (a window or view; `viewerId` random, stable while it lives). New messages in a chat get no desktop notification while ANY live viewer shows it focused (events, unread state and inbox as usual); every viewed chat (at most `MAX_WATCHED_CHATS` = 5) is watched for edits. Send it when the chat or the focus changes and again at least every `pollSeconds`; a viewer's report older than two poll intervals is ignored; `chatId: null` when it shows none or closes. Without `viewerId`: one shared viewer (older UIs) |
 | `refresh` | | `ChatsSnapshot`, read now |
@@ -382,6 +414,7 @@ no entry). Get the bytes with `hostedContent`; never load the HTML's URL.
 Every session's agent gets them (`audience: "all"`), but only while the mod is configured (both
 variables present and GUIDs, on macOS or Windows); unconfigured, no Teams tools are offered. They answer in
 plain text.
+The composer's writing assistant has no agent tool: only the user asks for suggestions.
 
 - `teams_list_chats {unreadOnly?, query?, limit?}` (read-only): titles, ids, kind, unread, last
   message. Uses the cached list when it is fresh (two poll intervals), else reads it.

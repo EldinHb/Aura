@@ -1,7 +1,7 @@
 {
   "id": "teams",
   "name": "Teams",
-  "version": "0.4.0",
+  "version": "0.5.0",
   "apiVersion": 1,
   "description": "Read and send your Microsoft Teams chats in Aura, with desktop notifications for new messages, and tools for agents to list, read and send chats as you (sending waits for your approval by default). Signs in with your Microsoft account (the app registration comes from AURA_TEAMS_CLIENT_ID and AURA_TEAMS_TENANT_ID); the sign-in is kept in the macOS Keychain or, on Windows, with Windows data protection.",
   "author": "Aura",
@@ -16,7 +16,8 @@
       "login.microsoftonline.com",
       "graph.microsoft.com"
     ],
-    "orchestratorTools": true
+    "orchestratorTools": true,
+    "agents": true
   },
   "settings": [
     {
@@ -52,6 +53,37 @@
           "label": "Off"
         }
       ]
+    },
+    {
+      "key": "assistProvider",
+      "type": "select",
+      "label": "Writing assistant: agent",
+      "description": "Which agent CLI writes suggestions in the composer, unless you pick another there.",
+      "default": "claude",
+      "options": [
+        {
+          "value": "claude",
+          "label": "Claude Code"
+        },
+        {
+          "value": "codex",
+          "label": "Codex"
+        }
+      ]
+    },
+    {
+      "key": "assistModel",
+      "type": "string",
+      "label": "Writing assistant: model",
+      "description": "A model id of that agent. Empty: a Haiku model when listed, else the agent's default.",
+      "default": ""
+    },
+    {
+      "key": "assistContextMessages",
+      "type": "number",
+      "label": "Writing assistant: chat messages it reads",
+      "description": "How many of the chat's newest messages go along as context when writing or rewriting (0: none, at most 100). They are sent to the chosen agent's provider.",
+      "default": 20
     }
   ],
   "remote": {
@@ -68,7 +100,10 @@
       "pendingSends",
       "approveSend",
       "rejectSend",
-      "hostedContent"
+      "hostedContent",
+      "assistModels",
+      "assist",
+      "assistCancel"
     ],
     "events": [
       "status",
