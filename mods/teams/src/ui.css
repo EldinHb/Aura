@@ -265,7 +265,8 @@ a.teams-file:hover { border-color: var(--md-outline); background: color-mix(in s
 .teams-assist-group { display: flex; flex-direction: column; gap: 6px; }
 .teams-assist-chips { display: flex; flex-wrap: wrap; gap: 6px; }
 .teams-assist-fix { align-self: flex-start; }
-.teams-assist-model-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding-top: 8px; border-top: 1px solid var(--md-outline-variant); }
+.teams-assist-model-row { display: flex; flex-wrap: wrap; align-items: flex-start; gap: 8px; padding-top: 8px; border-top: 1px solid var(--md-outline-variant); }
+.teams-assist-model-row > .teams-assist-label { line-height: 26px; }
 .teams-assist-picker { position: relative; flex: 1; min-width: 0; }
 .teams-assist-current { max-width: 100%; min-width: 0; }
 .teams-assist-current-text { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
