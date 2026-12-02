@@ -99,6 +99,8 @@ export function activate(aura: DaemonApi, opts: TeamsOptions = {}) {
     aura.rpc.handle(RPC.assistModels, () => assistant.listModels()),
     aura.rpc.handle(RPC.assist, (p) => assistant.assist(p)),
     aura.rpc.handle(RPC.assistCancel, (p) => assistant.cancel(p)),
+    // A sign-out or an account switch stops the runs working on the old account's chats.
+    teams.onSessionEnd(() => assistant.cancelAll()),
     aura.rpc.handle(RPC.viewing, (p) => teams.setViewing(p?.viewerId, p?.chatId ?? null, p?.focused)),
     aura.rpc.handle(RPC.refresh, () => teams.chats(true)),
     aura.rpc.handle(RPC.agentSends, (p) => teams.agentSends(p?.chatId)),

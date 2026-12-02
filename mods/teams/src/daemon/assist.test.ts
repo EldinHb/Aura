@@ -242,3 +242,60 @@ describe("the answer", () => {
     expect(() => toResult(null, null)).toThrow(/no message/);
   });
 });
+
+describe("OpenCode", () => {
+  it("is offered and run when this Aura's agent run lists it", async () => {
+    const { t, runs, ask } = await assisting();
+    t.host.api.agents.providers = async () => [
+      { kind: "claude", available: true, version: "2.1.0" },
+      { kind: "opencode", available: true, version: "0.9.0" },
+    ];
+    t.host.api.agents.models = async (p: string) =>
+      p === "opencode" ? [{ id: "anthropic/claude-haiku-4-5", display_name: "Claude Haiku 4.5 (OpenCode)", description: null, efforts: [], default_effort: null, is_default: true }] : CLAUDE_MODELS;
+    const list = await t.host.call<AssistModels>("assistModels");
+    expect(list.providers.map((p) => p.provider)).toEqual(["claude", "opencode"]);
+    await ask({ mode: "compose", instruction: "x", provider: "opencode", model: "anthropic/claude-haiku-4-5" });
+    expect(runs()[0]).toMatchObject({ provider: "opencode", model: "anthropic/claude-haiku-4-5" });
+  });
+
+  it("is simply absent on an Aura without it", async () => {
+    const { t, runs, ask } = await assisting();
+    expect((await t.host.call<AssistModels>("assistModels")).providers.map((p) => p.provider)).toEqual(["claude"]);
+    await expect(ask({ mode: "compose", instruction: "x", provider: "opencode" })).rejects.toMatchObject({ code: "unavailable", message: expect.stringMatching(/OpenCode is not installed/) });
+    expect(runs()).toEqual([]);
+  });
+});
+
+describe("runs and the account", () => {
+  /** Runs that wait until cancelled; `cancelled` lists the ids aura.agents.cancel got. */
+  async function waiting() {
+    const pending = new Map<string, (e: Error) => void>();
+    const a = await assisting({ answer: (o) => new Promise((_, reject) => pending.set(o.id!, reject)) });
+    const cancelled: string[] = [];
+    a.t.host.api.agents.cancel = async (id) => {
+      cancelled.push(id);
+      pending.get(id)?.(Object.assign(new Error("the agent run was cancelled"), { code: "cancelled" }));
+      return pending.has(id);
+    };
+    const start = (id: string) => a.ask({ mode: "compose", instruction: "x", requestId: id }).then(() => "done", (e) => e.code);
+    return { ...a, pending, cancelled, start };
+  }
+
+  it("are stopped on sign-out, each with aura.agents.cancel, and say signed_out", async () => {
+    const w = await waiting();
+    const runs = [w.start("one"), w.start("two")];
+    await until(() => w.pending.size === 2);
+    await w.t.host.call("signOut");
+    expect(w.cancelled.sort()).toEqual(["one", "two"]);
+    expect(await Promise.all(runs)).toEqual(["signed_out", "signed_out"]);
+  });
+
+  it("are stopped when another sign-in replaces the account", async () => {
+    const w = await waiting();
+    const run = w.start("old-account");
+    await until(() => w.pending.size === 1);
+    await w.t.signIn();
+    expect(w.cancelled).toEqual(["old-account"]);
+    expect(await run).toBe("signed_out");
+  });
+});

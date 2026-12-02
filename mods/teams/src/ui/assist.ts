@@ -6,7 +6,7 @@ import { RPC, type AssistModel, type AssistModels, type AssistParams, type Assis
 import { getCtx } from "./ctx";
 import { message, useTeams } from "./store";
 
-export const PROVIDER_LABEL: Record<AssistProvider, string> = { claude: "Claude", codex: "Codex" };
+export const PROVIDER_LABEL: Record<AssistProvider, string> = { claude: "Claude", codex: "Codex", opencode: "OpenCode" };
 const providerLabel = (p: string) => (Object.prototype.hasOwnProperty.call(PROVIDER_LABEL, p) ? PROVIDER_LABEL[p as AssistProvider] : p);
 
 export type ModelsState =

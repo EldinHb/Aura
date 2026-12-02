@@ -194,6 +194,8 @@ export class Teams {
   private uuid: RandomUuid;
   private config: AppConfig | null = null;
   private configListeners = new Set<(configured: boolean) => void>();
+  /** Told, synchronously, when an account's session ends (sign-out, expiry, another sign-in). */
+  private sessionEndListeners = new Set<() => void>();
   private configError: string | null = null;
   private store: SecretStore | null = null;
   private platform: Platform | null = null;
@@ -518,7 +520,20 @@ export class Teams {
     this.images.clear();
     this.backoffUntil = 0;
     this.failAllRequests("expired", "Teams was signed out before the user answered.");
+    for (const fn of [...this.sessionEndListeners]) {
+      try {
+        fn();
+      } catch (e) {
+        console.warn("teams: a session-end listener failed", (e as Error).message);
+      }
+    }
     return this.gen;
+  }
+
+  /** `fn` runs whenever an account's session ends. Returns a disposer. */
+  onSessionEnd(fn: () => void): () => void {
+    this.sessionEndListeners.add(fn);
+    return () => this.sessionEndListeners.delete(fn);
   }
 
   /** Removes the stored sign-in, after any write in progress. Throws when it is still there. */

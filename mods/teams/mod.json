@@ -58,7 +58,7 @@
       "key": "assistProvider",
       "type": "select",
       "label": "Writing assistant: agent",
-      "description": "Which agent CLI writes suggestions in the composer, unless you pick another there.",
+      "description": "Which agent CLI writes suggestions in the composer, unless you pick another there (OpenCode needs an Aura that runs it).",
       "default": "claude",
       "options": [
         {
@@ -68,6 +68,10 @@
         {
           "value": "codex",
           "label": "Codex"
+        },
+        {
+          "value": "opencode",
+          "label": "OpenCode"
         }
       ]
     },

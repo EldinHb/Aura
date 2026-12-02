@@ -5,7 +5,7 @@ marking read, desktop notifications for new messages, and Aura inbox items for u
 get tools to list, read and (if allowed) send chats as you, and the composer has a writing
 assistant. Talks to Microsoft Graph directly (`net: login.microsoftonline.com,
 graph.microsoft.com`); `orchestratorTools` for the agent tools; `agents` for the writing
-assistant (one headless, read-only run of Claude Code or Codex per suggestion).
+assistant (one headless, read-only run of Claude Code, Codex or OpenCode per suggestion).
 Runs on macOS and Windows (on Linux its status is `unconfigured`):
 
 | | macOS | Windows |
@@ -287,8 +287,8 @@ names the variable that is missing or wrong, and agents get no Teams tools.
   preview), anything else → `unknown` (type and name).
 
 - **Writing assistant.** `assist` writes a suggestion for the composer in one headless,
-  read-only agent run (`aura.agents.runOnce`) of the chosen CLI (`claude` or `codex`, as
-  installed on this computer), with a JSON schema for the answer (`{text, notes}`), a 60-second
+  read-only agent run (`aura.agents.runOnce`) of the chosen CLI (`claude`, `codex` or `opencode`,
+  as installed on this computer; `opencode` only on an Aura whose agent run supports it), with a JSON schema for the answer (`{text, notes}`), a 60-second
   timeout and the request id as its cancel id (`assistCancel`). Its working folder is an empty one
   of the mod's own (`<mod data dir>/assist`); the run gets no MCP servers, web access or GitHub
   credentials (Aura's agent run). Modes: `compose` (from the user's instruction and, if any,
@@ -300,8 +300,11 @@ names the variable that is missing or wrong, and agents get no Teams tools.
   instruction as quoted data between markers that carry a random boundary per request (removed
   from the content, so no message can close a block early) and tells the agent never to follow
   instructions inside them. The answer is cleaned (trimmed, markdown headings unmarked, at most
-  20,000 characters). At most 3 runs at once; a run whose account was signed out meanwhile is
-  dropped. `assistModels` lists the available `claude` and `codex` CLIs with their models
+  20,000 characters). At most 3 runs at once. When an account's session ends (sign-out, an
+  expired sign-in, or another sign-in replacing it), every run under way is stopped with
+  `aura.agents.cancel`, so none keeps working on the old account's chats, and answers
+  `signed_out`. `assistModels` lists the available `claude`, `codex` and `opencode` CLIs (an Aura
+  without OpenCode support simply does not list it) with their models
   (`aura.agents.providers()` and `models()`), kept 5 minutes; `defaults` resolves the settings
   `assistProvider` (default `claude`) and `assistModel` (default empty: a Haiku model when listed,
   else the CLI's default). The UI remembers the user's last choice; the settings are only the
@@ -309,8 +312,8 @@ names the variable that is missing or wrong, and agents get no Teams tools.
   CLIs and their sign-ins.
 - **Privacy of the writing assistant.** A suggestion sends the user's draft and instruction and,
   for `compose` and `rewrite`, the chat's recent messages (names and text of the other members
-  included) to the chosen agent's provider (Anthropic for Claude Code, OpenAI for Codex) through
-  its CLI, under that CLI's own account and terms. Nothing is sent until the user asks for a
+  included) to the chosen agent's provider (Anthropic for Claude Code, OpenAI for Codex, the
+  configured model provider for OpenCode) through its CLI, under that CLI's own account and terms. Nothing is sent until the user asks for a
   suggestion; set `assistContextMessages` to 0 to send no chat messages at all.
 
 ## Contract
@@ -332,7 +335,7 @@ answered).
 | `send` | `{chatId, text}` or `{chatId, html}` | `TeamsMessage` (text is escaped, newlines kept; html is sent as is) |
 | `markRead` | `{chatId}` | `true` (call when the user opens a chat) |
 | `markUnread` | `{chatId}` | `true`: the chat's last message is unread again (Graph `markChatUnreadForUser` without a read time); not announced |
-| `assistModels` | | `AssistModels` `{providers: [{provider, version, models: AssistModel[]}], defaults: {provider, model}}`: installed, available `claude` / `codex` CLIs; `AssistModel` `{id, displayName, description, efforts, defaultEffort, isDefault}` |
+| `assistModels` | | `AssistModels` `{providers: [{provider, version, models: AssistModel[]}], defaults: {provider, model}}`: installed, available `claude` / `codex` / `opencode` CLIs; `AssistModel` `{id, displayName, description, efforts, defaultEffort, isDefault}` |
 | `assist` | `AssistParams` `{requestId, chatId, mode, text?, instruction?, style?, provider, model?, effort?}` | `AssistResult` `{text, notes?, modelId}`: a suggestion, never sent by itself. `mode`: `compose` (needs `instruction`), `rewrite` (needs `text` and `style`: rephrase, shorter, longer, formal, casual, emojify), `proofread` (needs `text`). `text` at most `MAX_ASSIST_TEXT` (8000), `instruction` `MAX_ASSIST_INSTRUCTION` (2000); `model` one of the provider's ids (null: its default), `effort` one of the model's. Errors: `invalid`, `unavailable`, `cancelled`, `timeout`, `busy`, `failed`, `signed_out`. Also from paired computers |
 | `assistCancel` | `AssistCancelParams` `{requestId}` | `true` when that run was stopped (its `assist` then rejects `cancelled`), `false` when none was running |
 | `hostedContent` | `HostedContentParams` `{chatId, messageId, contentId}` (from `TeamsMessage.images`) | `HostedContent` `{mime, dataUrl, bytes}`: PNG, JPEG, GIF or WebP (checked by its bytes), at most `MAX_HOSTED_CONTENT_BYTES` (5 MB). Errors: `invalid` (ids), `not_found`, `unsupported_media` (not an allowed image; over 5 MB; over 12000 pixels a side, 40 megapixels or 300 frames; size unreadable), `rateLimited` (retry after `retryAt`), `unsupported` (Aura too old to fetch images), `signed_out`. Also from paired computers |

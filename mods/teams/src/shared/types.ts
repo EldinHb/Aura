@@ -419,8 +419,11 @@ export interface SendParams {
 
 // ---- Writing assistant (the composer) ----
 
-/** Agent CLIs the assistant can run (Aura's headless agent run supports these two). */
-export type AssistProvider = "claude" | "codex";
+/**
+ * Agent CLIs the assistant can run. "opencode" needs an Aura whose headless agent run supports it;
+ * on one without, `assistModels` simply does not list it.
+ */
+export type AssistProvider = "claude" | "codex" | "opencode";
 
 /**
  * - "compose": write a message from `instruction` (what the user wants to say), starting from

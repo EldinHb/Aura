@@ -1,7 +1,7 @@
 // The composer's writing assistant: a suggestion for a message, written by an agent CLI (Claude
 // or Codex) in one headless, read-only run (`aura.agents.runOnce`). The chat's recent messages go
 // along as context, clearly marked as quoted data the agent must not obey.
-import type { DaemonApi, Json } from "@aura/mod-sdk/daemon";
+import type { AgentRunOptions, DaemonApi, Json } from "@aura/mod-sdk/daemon";
 import type {
   AssistMode,
   AssistModel,
@@ -29,7 +29,8 @@ export const MAX_SUGGESTION = 20_000;
 
 const MODES: readonly AssistMode[] = ["compose", "rewrite", "proofread"];
 const STYLES: readonly AssistStyle[] = ["rephrase", "shorter", "longer", "formal", "casual", "emojify"];
-const PROVIDERS: readonly AssistProvider[] = ["claude", "codex"];
+const PROVIDERS: readonly AssistProvider[] = ["claude", "codex", "opencode"];
+const PROVIDER_NAMES: Record<AssistProvider, string> = { claude: "Claude Code", codex: "Codex", opencode: "OpenCode" };
 const REQUEST_ID = /^[A-Za-z0-9_-]{1,64}$/;
 
 export class AssistError extends Error {
@@ -312,7 +313,7 @@ export class Assistant {
     const g = this.teams.authGeneration();
     const list = await this.listModels();
     const provider = list.providers.find((p) => p.provider === req.provider);
-    if (!provider) throw new AssistError("unavailable", `${req.provider === "claude" ? "Claude Code" : "Codex"} is not installed or not available.`);
+    if (!provider) throw new AssistError("unavailable", `${PROVIDER_NAMES[req.provider]} is not installed, not available, or not supported by this Aura.`);
     const { model, effort } = pickModel(provider.models, req.model, req.effort);
     const n = req.mode === "proofread" ? 0 : this.contextSize();
     const messages = n > 0 ? await this.teams.recentMessages(req.chatId, n) : [];
@@ -329,7 +330,8 @@ export class Assistant {
     let out: { output: Json | null; modelId: string | null };
     try {
       out = await this.aura.agents.runOnce({
-        provider: req.provider,
+        // "opencode" reaches here only when providers() listed it, i.e. this Aura runs it.
+        provider: req.provider as AgentRunOptions["provider"],
         model: model ?? undefined,
         effort: effort ?? undefined,
         prompt,
@@ -340,6 +342,8 @@ export class Assistant {
         id: req.requestId,
       });
     } catch (e: any) {
+      // Stopped by a sign-out or an account switch (cancelAll): say so, not "cancelled".
+      if (g !== this.teams.authGeneration()) throw new AssistError("signed_out", "Teams was signed out while the suggestion was written.");
       const code = e?.code;
       if (code === "cancelled") throw new AssistError("cancelled", "The suggestion was cancelled.");
       if (code === "timeout") throw new AssistError("timeout", "The assistant took too long; try again, or a faster model.");
@@ -349,6 +353,16 @@ export class Assistant {
     // Signed out, or another account, while it wrote: this suggestion is not for the new one.
     if (g !== this.teams.authGeneration()) throw new AssistError("signed_out", "Teams was signed out while the suggestion was written.");
     return toResult(out.output, out.modelId);
+  }
+
+  /**
+   * Stops every run under way (an account's session ended: its chat content must not keep being
+   * worked on). Each `assist` then rejects with "signed_out".
+   */
+  cancelAll(): void {
+    for (const id of this.running) {
+      void this.aura.agents.cancel(id).catch((e) => console.warn("teams: could not stop an assist run", (e as Error)?.message));
+    }
   }
 
   async cancel(params: unknown): Promise<boolean> {
