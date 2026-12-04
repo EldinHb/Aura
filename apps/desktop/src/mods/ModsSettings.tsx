@@ -14,6 +14,8 @@ import { LOCAL_COMPUTER, slots, useSlot } from "./registry";
 import { ModPiece } from "./Slots";
 import { describePermissions, describeRemote, grownRemote } from "./permissions";
 import { openApprovalPrompt, openRemoteModPrompt } from "./ApprovalDialog";
+import { CannotGrant, isNeedsWindow, restartBackgroundService, windowCanGrant } from "./windowTrust";
+import { isTauri } from "../lib/connection";
 
 const STATE_LABEL: Record<string, string> = {
   running: "Running",
@@ -59,14 +61,31 @@ function Setting({ mod, s }: { mod: ModInfo; s: ModInfo["settings"][number] }) {
 /** The host's switch: whether paired computers may use the mod, what exactly, and what an update also wants. */
 function RemoteSwitch({ mod, remoteAccess }: { mod: ModInfo; remoteAccess: boolean | null }) {
   const toast = useStore((st) => st.toast);
+  // Turning it on is granted only from the app's window: when this one is not that (the app was
+  // reopened while the background service kept running), say so and offer the restart instead.
+  const [cannot, setCannot] = useState(false);
+  const [restarting, setRestarting] = useState(false);
   const spec = mod.remote;
   if (!spec) return null;
   // What is turned on is what this card shows, for the revision of the mod it shows.
-  const set = (enabled: boolean, spec: RemoteSpec) =>
-    modsApi
-      .setRemote(mod.id, enabled, enabled ? { spec, revision: mod.remoteRevision ?? "" } : undefined)
-      .then(() => syncMods())
-      .catch((e) => toast(String(e?.message ?? e), "error"));
+  const set = async (enabled: boolean, spec: RemoteSpec) => {
+    if (enabled && !(await windowCanGrant())) return setCannot(true);
+    try {
+      await modsApi.setRemote(mod.id, enabled, enabled ? { spec, revision: mod.remoteRevision ?? "" } : undefined);
+      setCannot(false);
+      await syncMods();
+    } catch (e) {
+      if (isNeedsWindow(e)) setCannot(true);
+      else toast(String((e as Error)?.message ?? e), "error");
+    }
+  };
+  const restart = () => {
+    setRestarting(true);
+    restartBackgroundService().catch((e) => {
+      setRestarting(false);
+      toast(String((e as Error)?.message ?? e), "error");
+    });
+  };
   const shown = mod.remoteEnabled && mod.remoteGranted ? mod.remoteGranted : spec;
   const grown = mod.remoteEnabled && mod.remoteNeedsReview ? grownRemote(spec, mod.remoteGranted ?? null) : [];
   return (
@@ -94,6 +113,16 @@ function RemoteSwitch({ mod, remoteAccess }: { mod: ModInfo; remoteAccess: boole
           <button className="btn small" onClick={() => void set(true, spec)} data-hint>
             Allow
           </button>
+        </div>
+      )}
+      {cannot && (
+        <div className="mod-remote-cannot" role="alert">
+          <CannotGrant action="let paired computers use this mod" />
+          {isTauri() && (
+            <button className="btn small" disabled={restarting} onClick={restart} data-hint>
+              {restarting ? "Restarting…" : "Restart background service"}
+            </button>
+          )}
         </div>
       )}
       {mod.remoteEnabled && remoteAccess === false && (

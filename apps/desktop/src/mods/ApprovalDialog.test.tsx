@@ -168,3 +168,24 @@ it("closes rather than trust a replaced offer: another hash or other metadata wh
   }
   useMods.setState({ remotes: {} });
 });
+
+it("offers the restart when the daemon refuses the approval as needs_window after all", async () => {
+  const { RpcError } = await import("../lib/rpc");
+  const call = vi.fn(async (method: string) => {
+    if (method === "daemon.window_status") return { secretSet: true, window: true };
+    if (method === "mods.approve") throw new RpcError("granted only by a click in the Aura app", -32000, { code: "needs_window", data: null });
+    return method === "mods.list" ? [mod] : true;
+  });
+  useStore.setState({ client: { call, onNotification: () => () => {}, onState: () => () => {} } as never, toasts: [] });
+  useMods.setState({ mods: [mod] });
+  render(<ApprovalDialog />);
+  act(() => openApprovalPrompt("mod", "spy"));
+  const dialog = document.body.querySelector("dialog.aura-protected")!;
+  await waitFor(() => expect(dialog.querySelector("button.aura-protected-approve")?.hasAttribute("disabled")).toBe(false));
+  await act(async () => {
+    fireEvent.click(dialog.querySelector("button.aura-protected-approve")!);
+  });
+  await waitFor(() => expect(dialog.textContent).toContain("This window can't approve"));
+  expect(useApproval.getState().prompt).not.toBeNull();
+  expect(useStore.getState().toasts).toEqual([]);
+});

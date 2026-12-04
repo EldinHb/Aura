@@ -27,3 +27,5 @@ pre.mod-error { margin: 4px 0; max-height: 160px; overflow: auto; }
 /* A mod's sidebar tab: the rest of the sidebar under the tab bar. A root with flex: 1 and min-height: 0 fills it and scrolls its own parts; a taller one makes the panel scroll. */
 .sidebar-mod-tab { flex: 1; min-height: 0; overflow: auto; display: flex; flex-direction: column; }
 .sidebar-mod-tab > .mod-waiting-note, .sidebar-mod-tab > .mod-error { flex: none; }
+.mod-remote-cannot { display: flex; flex-direction: column; align-items: flex-start; gap: 6px; font-size: 12.5px; color: var(--warn); }
+.mod-remote-cannot p { margin: 0; }

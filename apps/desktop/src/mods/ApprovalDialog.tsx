@@ -15,6 +15,7 @@ import { modsApi, syncMods, syncRemoteMods, useMods } from "./loader";
 import { computerName, localName } from "../state/computers";
 import { remotesApi } from "../lib/remoteComputers";
 import { describePermissions } from "./permissions";
+import { CannotGrant, isNeedsWindow, restartBackgroundService, windowCanGrant } from "./windowTrust";
 
 /**
  * `remote-mod`: let `computer`'s mod `id` run its window code here (docs/design/remote-mods.md §6).
@@ -80,18 +81,13 @@ export function ApprovalDialog() {
     // Trusting a remote's code is kept by this app's shell, not granted by the daemon.
     if (prompt?.kind === "remote-mod") return setIsWindow(true);
     setIsWindow(null);
-    selectLocalClient(useStore.getState())
-      ?.call<{ window: boolean }>("daemon.window_status", {})
-      .then((s) => setIsWindow(!!s?.window))
-      .catch(() => setIsWindow(false));
+    void windowCanGrant().then(setIsWindow);
   }, [show, prompt?.kind, prompt?.id]);
 
   const restartService = async () => {
     setRestarting(true);
     try {
-      const { invoke } = await import("@tauri-apps/api/core");
-      await invoke("restart_daemon");
-      location.reload();
+      await restartBackgroundService();
     } catch (e) {
       setRestarting(false);
       toast(String((e as Error)?.message ?? e), "error");
@@ -127,7 +123,9 @@ export function ApprovalDialog() {
       }
       close();
     } catch (e) {
-      toast(String((e as Error)?.message ?? e), "error");
+      // The daemon no longer counts this window as the app's (restarted by `aura` meanwhile, say): offer the restart.
+      if (isNeedsWindow(e)) setIsWindow(false);
+      else toast(String((e as Error)?.message ?? e), "error");
     }
   };
 
@@ -199,10 +197,7 @@ export function ApprovalDialog() {
     >
       {body}
       {body && isWindow === false && (
-        <p className="aura-protected-cannot">
-          This window can't approve: Aura's background service was not started by this app (the <code>aura</code> command started it, or Aura was
-          restarted since). {isTauri() ? "Restart the background service to approve; running agents stop, and your sessions resume afterwards." : "Start Aura's app to approve."}
-        </p>
+        <CannotGrant action="approve" className="aura-protected-cannot" />
       )}
       {body && (
         <div className="aura-protected-actions">
