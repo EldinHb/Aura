@@ -275,7 +275,7 @@ mod tests {
     #[test]
     fn every_agent_is_asked_for_markdown_with_clickable_links_paths_and_images() {
         let s = session(None, None);
-        for agent in ["Claude Code", "Codex", "Gemini CLI"] {
+        for agent in ["Claude Code", "Codex", "Gemini CLI", "Antigravity"] {
             let out = compose("", None, &s, agent);
             assert!(out.contains("GitHub-flavoured markdown"), "{out}");
             assert!(out.contains("markdown links or full URLs"), "{out}");

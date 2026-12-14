@@ -1125,6 +1125,48 @@ mod tests {
         }
     }
 
+    /// Antigravity (`agy acp`) lists models with the effort baked into the id
+    /// (`models.availableModels`: `gemini-4-neon-high`) but also offers them as
+    /// separate `model` and `thought_level` config options, which is what Aura
+    /// reads: the model is `gemini-4-neon` and the effort `high`.
+    #[test]
+    fn antigravity_session_new_splits_model_and_effort() {
+        let mut m = SessionMapper::new("s");
+        let ev = m.session_state(&json!({
+            "sessionId":"x",
+            "models":{"availableModels":[{"modelId":"gemini-4-neon-high","name":"Gemini 4 Neon (High)"}],"currentModelId":"gemini-4-neon-high"},
+            "modes":{"currentModeId":"default","availableModes":[{"id":"default","name":"Default"},{"id":"plan","name":"Plan"}]},
+            "configOptions":[
+                {"id":"model","name":"Model","category":"model","type":"select","currentValue":"gemini-4-neon","options":[{"value":"gemini-4-neon","name":"Gemini 4 Neon"}]},
+                {"id":"thought_level","name":"Thinking Level","category":"thought_level","type":"select","currentValue":"high","options":[{"value":"low","name":"Low"},{"value":"xhigh","name":"Extra"}]},
+                {"id":"mode","name":"Mode","category":"mode","type":"select","currentValue":"default","options":[{"value":"default","name":"Default"}]}
+            ]
+        }));
+        let settings: Vec<&Setting> = ev
+            .iter()
+            .filter_map(|e| match e {
+                Event::SettingChanged { setting, .. } => Some(setting),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            settings,
+            vec![
+                &Setting::PermissionMode("default".into()),
+                &Setting::Model("gemini-4-neon".into()),
+                &Setting::Effort("high".into())
+            ]
+        );
+        assert_eq!(
+            m.config_option("thought_level").unwrap()["id"],
+            "thought_level"
+        );
+        assert_eq!(
+            m.config_option("model").unwrap()["options"][0]["value"],
+            "gemini-4-neon"
+        );
+    }
+
     #[test]
     fn content_blocks_render_as_text() {
         assert_eq!(

@@ -23,6 +23,7 @@ pub const CONFIG_FILE: &str = "acp-agents.json";
 /// natively are listed; bridges for other CLIs go in `acp-agents.json`.
 const BUILTIN: &[(&str, &str, &[&str])] = &[
     ("gemini", "Gemini CLI", &["gemini", "--acp"]),
+    ("antigravity", "Antigravity", &["agy", "acp"]),
     ("copilot", "GitHub Copilot", &["copilot", "--acp"]),
     ("opencode", "OpenCode", &["opencode", "acp"]),
     ("goose", "goose", &["goose", "acp"]),
@@ -159,6 +160,23 @@ pub fn load(config: Option<&Path>) -> Vec<ResolvedAgent> {
         .collect()
 }
 
+/// What to run in a terminal to sign in to the agent started by `command`.
+/// Most agents sign in on their first interactive start, so the bare program
+/// name is the answer; the ones with a dedicated sign-in command are listed.
+pub fn login_command(command: &[String]) -> String {
+    let program = command.first().map(String::as_str).unwrap_or("the agent");
+    let name = program.rsplit(['/', '\\']).next().unwrap_or(program);
+    let name = name
+        .strip_suffix(".exe")
+        .or_else(|| name.strip_suffix(".cmd"))
+        .unwrap_or(name);
+    match name {
+        "agy" => "agy login".to_string(),
+        "opencode" => "opencode auth login".to_string(),
+        _ => name.to_string(),
+    }
+}
+
 /// Where `program` lives. A path is used as is; a bare name is searched for
 /// like the other providers' CLIs (PATH plus the usual install directories).
 pub fn resolve(program: &str) -> Option<String> {
@@ -234,6 +252,28 @@ mod tests {
             load(Some(&dir.path().join("missing.json"))).len(),
             builtin().len()
         );
+    }
+
+    #[test]
+    fn antigravity_is_builtin_and_started_as_agy_acp() {
+        let a = builtin()
+            .into_iter()
+            .find(|a| a.id == "antigravity")
+            .unwrap();
+        assert_eq!(a.display_name, "Antigravity");
+        assert_eq!(a.command, vec!["agy", "acp"]);
+        assert_eq!(a.source, "builtin");
+    }
+
+    #[test]
+    fn login_commands_name_the_sign_in_step() {
+        let cmd = |c: &[&str]| login_command(&c.iter().map(|s| s.to_string()).collect::<Vec<_>>());
+        assert_eq!(cmd(&["agy", "acp"]), "agy login");
+        assert_eq!(cmd(&["/Users/me/.local/bin/agy", "acp"]), "agy login");
+        assert_eq!(cmd(&["C:\\tools\\agy.exe", "acp"]), "agy login");
+        assert_eq!(cmd(&["opencode", "acp"]), "opencode auth login");
+        assert_eq!(cmd(&["gemini", "--acp"]), "gemini");
+        assert_eq!(cmd(&[]), "the agent");
     }
 
     #[test]

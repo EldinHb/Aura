@@ -426,7 +426,7 @@ impl AcpDriver {
             } else {
                 format!(" ({})", methods.join(", "))
             };
-            anyhow!("{} needs you to sign in{how}. Run `{}` in a terminal once to log in, then start the session again.", spec.display_name, spec.command[0])
+            anyhow!("{} needs you to sign in{how}. Run `{}` in a terminal once to log in, then start the session again.", spec.display_name, agents::login_command(&spec.command))
         };
 
         let cwd = session.cwd.clone();

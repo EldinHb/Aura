@@ -298,11 +298,8 @@ async fn open(conn: &Connection, o: &OneShot) -> Result<(String, Vec<Value>)> {
         .map_err(|e| {
             if rpc::error_code(&e) == Some(rpc::AUTH_REQUIRED) {
                 anyhow!(
-                    "the agent needs you to sign in: run `{} auth login` in a terminal once",
-                    o.command
-                        .first()
-                        .map(|p| p.rsplit(['/', '\\']).next().unwrap_or(p))
-                        .unwrap_or("the agent")
+                    "the agent needs you to sign in: run `{}` in a terminal once",
+                    crate::agents::login_command(&o.command)
                 )
             } else {
                 anyhow!("session/new failed: {e:#}")

@@ -703,13 +703,17 @@ async fn live_round_trip() {
         .unwrap();
     let deadline = tokio::time::Instant::now() + Duration::from_secs(180);
     let mut text = String::new();
+    let mut provider_info: Option<Value> = None;
     loop {
         let ev = tokio::time::timeout_at(deadline, rx.recv())
             .await
             .expect("timeout")
             .expect("sink closed");
         match &ev {
-            Event::ProviderInfo { info, .. } => eprintln!("provider info: {info}"),
+            Event::ProviderInfo { info, .. } => {
+                eprintln!("provider info: {info}");
+                provider_info = Some(info.clone());
+            }
             Event::SettingChanged { setting, .. } => eprintln!("setting: {setting:?}"),
             Event::ItemCompleted { item, .. } if item.kind == ItemKind::AgentMessage => {
                 text.push_str(&item.text)
@@ -789,6 +793,51 @@ async fn live_round_trip() {
             .trim(),
         "hi"
     );
+
+    // Settings the agent offers are switched through its config options, and
+    // an interrupted turn ends as interrupted instead of hanging.
+    let offered = |name: &str| {
+        let info = provider_info.as_ref()?;
+        let opts = info["config_options"].as_array()?;
+        let opt = opts.iter().find(|o| o["category"] == name)?;
+        let current = opt["currentValue"].as_str()?.to_string();
+        let other = opt["options"]
+            .as_array()?
+            .iter()
+            .filter_map(|o| o["value"].as_str())
+            .find(|v| *v != current)?
+            .to_string();
+        Some(other)
+    };
+    if let Some(effort) = offered("thought_level") {
+        driver.set(Setting::Effort(effort)).await.unwrap();
+    }
+    if let Some(model) = offered("model") {
+        driver.set(Setting::Model(model)).await.unwrap();
+    }
+    driver
+        .send(Input {
+            text: "Write a 2000 word essay about the sea. Do not use any tools.".into(),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    tokio::time::sleep(Duration::from_secs(5)).await;
+    driver.interrupt().await.unwrap();
+    loop {
+        let ev = tokio::time::timeout_at(deadline + Duration::from_secs(360), rx.recv())
+            .await
+            .expect("timeout after interrupt")
+            .expect("sink closed");
+        match ev {
+            Event::TurnCompleted { turn, .. } => {
+                eprintln!("after interrupt: {:?}", turn.status);
+                break;
+            }
+            Event::ProcessExited { message, .. } => panic!("agent exited: {message:?}"),
+            _ => {}
+        }
+    }
     driver.stop().await.unwrap();
 }
 
