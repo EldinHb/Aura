@@ -193,8 +193,15 @@ const LOGIN: &[(&str, Option<&str>, &[&str])] = &[
 ];
 
 /// The command that signs in to the agent started by `command`, from [`LOGIN`],
-/// keeping the program exactly as configured (a path stays a path).
-fn builtin_login(command: &[String]) -> Option<Vec<String>> {
+/// keeping the program exactly as configured (a path stays a path). When the
+/// sign-in program differs from the configured one (`vibe-acp` → `vibe`), the
+/// sibling in the same directory is used if `sibling_exists`, else whatever
+/// `lookup` finds for the name, else there is no command to show.
+fn builtin_login(
+    command: &[String],
+    sibling_exists: &dyn Fn(&str) -> bool,
+    lookup: &dyn Fn(&str) -> Option<String>,
+) -> Option<Vec<String>> {
     let program = command.first()?;
     let at = program.rfind(['/', '\\']).map_or(0, |i| i + 1);
     let (dir, file) = program.split_at(at);
@@ -209,7 +216,14 @@ fn builtin_login(command: &[String]) -> Option<Vec<String>> {
         .unwrap_or((lower.as_str(), ""));
     let (_, program_override, args) = LOGIN.iter().find(|(n, _, _)| *n == name)?;
     let launcher = match program_override {
-        Some(other) => format!("{dir}{other}{ext}"),
+        Some(other) => {
+            let sibling = format!("{dir}{other}{ext}");
+            if !dir.is_empty() && sibling_exists(&sibling) {
+                sibling
+            } else {
+                lookup(other)?
+            }
+        }
         None => program.clone(),
     };
     Some(
@@ -219,41 +233,94 @@ fn builtin_login(command: &[String]) -> Option<Vec<String>> {
     )
 }
 
-/// `argv` as one command line for the user to copy: arguments with spaces or
-/// quotes are wrapped in double quotes.
-fn shell_join(argv: &[String]) -> String {
-    argv.iter()
-        .map(|a| {
-            if a.chars()
-                .any(|c| c.is_whitespace() || c == '"' || c == '\'')
-            {
-                format!("\"{}\"", a.replace('"', "\\\""))
-            } else {
-                a.clone()
-            }
-        })
-        .collect::<Vec<_>>()
-        .join(" ")
+/// The shell a command line is written for.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Shell {
+    Posix,
+    PowerShell,
 }
 
-/// What to tell a user whose agent needs a sign-in: the configured `login`
-/// command, else the built-in one for this program, else generic guidance
-/// (a custom agent or a wrapper such as `npx` has no command Aura can guess).
-pub fn sign_in_hint(command: &[String], login: &[String]) -> String {
+impl Shell {
+    fn host() -> Self {
+        if cfg!(windows) {
+            Shell::PowerShell
+        } else {
+            Shell::Posix
+        }
+    }
+}
+
+/// `argv` as one command line to paste into `shell`. Arguments made only of
+/// safe characters stay as they are; anything else (including an empty
+/// argument) is single-quoted, which neither shell expands. POSIX writes an
+/// embedded `'` as `'\''`, PowerShell doubles it, and PowerShell needs the
+/// call operator `&` in front of a quoted program.
+fn shell_join(argv: &[String], shell: Shell) -> String {
+    let safe = |c: char| {
+        c.is_ascii_alphanumeric()
+            || match shell {
+                Shell::Posix => "_@%+=:,./-".contains(c),
+                // `,` `@` `%` mean something to PowerShell, and `\` is a path separator.
+                Shell::PowerShell => "_-./\\:".contains(c),
+            }
+    };
+    let quote = |a: &str| match shell {
+        Shell::Posix => format!("'{}'", a.replace('\'', "'\\''")),
+        Shell::PowerShell => format!("'{}'", a.replace('\'', "''")),
+    };
+    let parts: Vec<String> = argv
+        .iter()
+        .map(|a| {
+            if !a.is_empty() && a.chars().all(safe) {
+                a.clone()
+            } else {
+                quote(a)
+            }
+        })
+        .collect();
+    match (shell, parts.first()) {
+        (Shell::PowerShell, Some(program)) if program.starts_with('\'') => {
+            format!("& {}", parts.join(" "))
+        }
+        _ => parts.join(" "),
+    }
+}
+
+fn hint_for(
+    shell: Shell,
+    command: &[String],
+    login: &[String],
+    sibling_exists: &dyn Fn(&str) -> bool,
+    lookup: &dyn Fn(&str) -> Option<String>,
+) -> String {
     let argv = if login.is_empty() {
-        builtin_login(command)
+        builtin_login(command, sibling_exists, lookup)
     } else {
         Some(login.to_vec())
     };
     match argv {
         Some(argv) => format!(
             "Run `{}` in a terminal once to sign in, then start the session again.",
-            shell_join(&argv)
+            shell_join(&argv, shell)
         ),
         None => "Sign in to the agent with its own app or CLI, then start the session again. \
                  (Add a `login` command to its entry in acp-agents.json to show it here.)"
             .to_string(),
     }
+}
+
+/// What to tell a user whose agent needs a sign-in: the configured `login`
+/// command, else the built-in one for this program (chosen by executable
+/// name), else generic guidance (a custom agent or a wrapper such as `npx`
+/// has no command Aura can guess). Written for the host's shell.
+pub fn sign_in_hint(command: &[String], login: &[String]) -> String {
+    hint_for(
+        Shell::host(),
+        command,
+        login,
+        &|p| Path::new(p).is_file(),
+        &resolve,
+    )
 }
 
 /// Where `program` lives. A path is used as is; a bare name is searched for
@@ -344,9 +411,13 @@ mod tests {
         assert_eq!(a.source, "builtin");
     }
 
+    fn v(c: &[&str]) -> Vec<String> {
+        c.iter().map(|s| s.to_string()).collect()
+    }
+
+    /// The hint on a POSIX shell, with no file system and no PATH.
     fn hint(command: &[&str], login: &[&str]) -> String {
-        let v = |c: &[&str]| c.iter().map(|s| s.to_string()).collect::<Vec<_>>();
-        sign_in_hint(&v(command), &v(login))
+        hint_for(Shell::Posix, &v(command), &v(login), &|_| false, &|_| None)
     }
 
     fn run_line(h: &str) -> &str {
@@ -371,11 +442,14 @@ mod tests {
             ("qwen", "qwen"),
         ] {
             let spec = builtin().into_iter().find(|a| a.id == id).unwrap();
-            assert_eq!(
-                run_line(&sign_in_hint(&spec.command, &spec.login)),
-                expected,
-                "{id}"
+            let h = hint_for(
+                Shell::Posix,
+                &spec.command,
+                &spec.login,
+                &|_| false,
+                &|name| Some(name.to_string()),
             );
+            assert_eq!(run_line(&h), expected, "{id}");
         }
     }
 
@@ -387,16 +461,87 @@ mod tests {
         );
         assert_eq!(
             run_line(&hint(&["C:\\Tools\\AGY.EXE", "acp"], &[])),
-            "C:\\Tools\\AGY.EXE login"
+            "'C:\\Tools\\AGY.EXE' login",
+            "the POSIX renderer quotes the backslashes it does not know"
+        );
+        let ps = hint_for(
+            Shell::PowerShell,
+            &v(&["C:\\Tools\\AGY.EXE", "acp"]),
+            &[],
+            &|_| false,
+            &|_| None,
+        );
+        assert_eq!(run_line(&ps), "C:\\Tools\\AGY.EXE login");
+        let ps = hint_for(
+            Shell::PowerShell,
+            &v(&["C:\\Program Files\\agy.exe", "acp"]),
+            &[],
+            &|_| false,
+            &|_| None,
+        );
+        assert_eq!(run_line(&ps), "& 'C:\\Program Files\\agy.exe' login");
+    }
+
+    #[test]
+    fn both_renderers_quote_what_their_shell_would_misread() {
+        let argv = v(&[
+            "/opt/my dir/agent",
+            "",
+            "$HOME",
+            "it's",
+            "a\"b",
+            "plain-1.2",
+        ]);
+        assert_eq!(
+            shell_join(&argv, Shell::Posix),
+            r#"'/opt/my dir/agent' '' '$HOME' 'it'\''s' 'a"b' plain-1.2"#
         );
         assert_eq!(
-            run_line(&hint(&["/opt/vibe/bin/vibe-acp"], &[])),
-            "/opt/vibe/bin/vibe --setup"
+            shell_join(&argv, Shell::PowerShell),
+            r#"& '/opt/my dir/agent' '' '$HOME' 'it''s' 'a"b' plain-1.2"#
         );
+        // A program that needs no quoting gets no call operator.
         assert_eq!(
-            run_line(&hint(&["C:\\Program Files\\agy.exe", "acp"], &[])),
-            "\"C:\\Program Files\\agy.exe\" login"
+            shell_join(&v(&["agy", "login"]), Shell::PowerShell),
+            "agy login"
         );
+        assert_eq!(shell_join(&v(&["a", "b,c"]), Shell::PowerShell), "a 'b,c'");
+        assert_eq!(shell_join(&v(&["a", "b,c"]), Shell::Posix), "a b,c");
+        assert_eq!(shell_join(&[], Shell::Posix), "");
+    }
+
+    #[test]
+    fn vibe_signs_in_through_a_vibe_that_exists() {
+        let cmd = v(&["/opt/aura/bin/vibe-acp"]);
+        let hint = |exists: bool, found: Option<&str>| {
+            hint_for(Shell::Posix, &cmd, &[], &|_| exists, &|n| {
+                assert_eq!(n, "vibe");
+                found.map(str::to_string)
+            })
+        };
+        // The sibling in the same folder wins.
+        assert_eq!(
+            run_line(&hint(true, Some("/usr/bin/vibe"))),
+            "/opt/aura/bin/vibe --setup"
+        );
+        // A standalone `vibe-acp`: whichever `vibe` the usual lookup finds.
+        assert_eq!(
+            run_line(&hint(false, Some("/usr/local/bin/vibe"))),
+            "/usr/local/bin/vibe --setup"
+        );
+        // Neither: no guessed command.
+        assert!(hint(false, None).contains("Sign in to the agent"));
+        // A bare `vibe-acp` has no folder to look beside.
+        let bare = hint_for(Shell::Posix, &v(&["vibe-acp"]), &[], &|_| true, &|_| {
+            Some("/x/vibe".into())
+        });
+        assert_eq!(run_line(&bare), "/x/vibe --setup");
+    }
+
+    #[test]
+    fn a_custom_entry_with_a_recognised_executable_inherits_its_hint() {
+        let h = hint(&["/opt/tools/opencode", "serve-acp"], &[]);
+        assert_eq!(run_line(&h), "/opt/tools/opencode auth login");
     }
 
     #[test]
@@ -405,7 +550,7 @@ mod tests {
             &["/opt/my-agent/bin/agent", "--acp"],
             &["/opt/my-agent/bin/agent", "auth", "my tenant"],
         );
-        assert_eq!(run_line(&h), "/opt/my-agent/bin/agent auth \"my tenant\"");
+        assert_eq!(run_line(&h), "/opt/my-agent/bin/agent auth 'my tenant'");
         for generic in [
             hint(&["/opt/my-agent/bin/agent", "--acp"], &[]),
             hint(&["npx", "-y", "@agentclientprotocol/claude-agent-acp"], &[]),

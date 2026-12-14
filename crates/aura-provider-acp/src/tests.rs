@@ -496,6 +496,51 @@ async fn sign_in_errors_explain_what_to_do_and_stay_the_reported_error() {
     }
 }
 
+/// Interrupting a turn that is streaming: `session/cancel` goes out as a
+/// notification, the agent answers its prompt with `cancelled`, and the turn
+/// ends as Interrupted (not Completed or Failed).
+#[tokio::test]
+async fn interrupting_a_streaming_turn_ends_it_as_interrupted() {
+    let (pipe, mut agent) = link();
+    let (handle, mut rx) = connect(pipe, session(None, None));
+    let (id, _) = agent.expect("initialize").await;
+    agent.respond(id, init_result(json!({}))).await;
+    let (id, _) = agent.expect("session/new").await;
+    agent.respond(id, json!({ "sessionId": "acp-1" })).await;
+    let d = handle.await.unwrap().unwrap();
+    d.send(Input {
+        text: "write an essay".into(),
+        ..Default::default()
+    })
+    .await
+    .unwrap();
+    let (prompt_id, _) = agent.expect("session/prompt").await;
+    agent
+        .send(json!({ "jsonrpc": "2.0", "method": "session/update", "params": { "sessionId": "acp-1",
+            "update": { "sessionUpdate": "agent_message_chunk", "content": { "type": "text", "text": "The sea" } } } }))
+        .await;
+    until(
+        &mut rx,
+        |e| matches!(e, Event::ItemStarted { item, .. } if item.kind == ItemKind::AgentMessage),
+    )
+    .await;
+    d.interrupt().await.unwrap();
+    let cancel = agent.recv().await;
+    assert_eq!(cancel["method"], "session/cancel");
+    assert!(
+        cancel.get("id").is_none(),
+        "session/cancel is a notification"
+    );
+    agent
+        .respond(prompt_id, json!({ "stopReason": "cancelled" }))
+        .await;
+    let events = until(&mut rx, |e| matches!(e, Event::TurnCompleted { .. })).await;
+    assert!(
+        matches!(events.last(), Some(Event::TurnCompleted { turn, .. }) if turn.status == TurnStatus::Interrupted),
+        "{events:?}"
+    );
+}
+
 async fn sign_in_error_for(spec: AgentSpec) -> String {
     let (pipe, mut agent) = link();
     let (handle, _rx) = connect_spec(pipe, spec, session(None, None));
@@ -928,10 +973,16 @@ async fn live_round_trip() {
     loop {
         let ev = tokio::time::timeout_at(limit, rx.recv())
             .await
-            .expect("the turn never started streaming")
+            .expect("the agent never started replying")
             .expect("sink closed");
         match ev {
-            Event::ItemDelta { .. } => break,
+            // The first chunk of a reply arrives as ItemStarted, so an agent that
+            // sends a single chunk is interrupted before it can finish.
+            Event::ItemStarted { item, .. }
+                if matches!(item.kind, ItemKind::AgentMessage | ItemKind::Reasoning) =>
+            {
+                break
+            }
             Event::TurnCompleted { turn, .. } => {
                 panic!("the turn ended before it could be interrupted: {turn:?}")
             }

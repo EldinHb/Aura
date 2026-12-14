@@ -613,7 +613,7 @@ on Settings → Providers → Re-detect; no restart is needed.
   "agents": [
     { "id": "my-agent", "name": "My Agent", "command": ["/opt/my-agent/bin/agent", "--acp"] },
     { "id": "gemini", "name": "Gemini CLI", "command": ["gemini", "--acp"], "env": { "GEMINI_API_KEY": "…" } },
-    { "id": "claude-acp", "name": "Claude (ACP)", "command": ["npx", "-y", "@agentclientprotocol/claude-agent-acp"], "login": ["claude", "/login"] }
+    { "id": "claude-acp", "name": "Claude (ACP)", "command": ["npx", "-y", "@agentclientprotocol/claude-agent-acp"], "login": ["claude", "auth", "login"] }
   ]
 }
 ```
@@ -621,9 +621,12 @@ on Settings → Providers → Re-detect; no restart is needed.
 `login` (optional) is the command Aura shows when the agent reports that it is not signed
 in. For the built-in agents Aura knows it (`agy login`, `opencode auth login`,
 `copilot login`, `goose configure`, `cursor-agent login`, `kimi login`, `vibe --setup`,
-`cline auth`, `auggie login`) and keeps the program path you configured. For a custom
-agent or a wrapper such as `npx`, without `login`, Aura says to sign in with the
-agent's own app or CLI instead of guessing a command.
+`cline auth`, `auggie login`) and keeps the program path you configured. The built-in
+hint is chosen by the executable's name (case-insensitive, without `.exe`), so a custom
+entry that points at a recognised executable, for example `/opt/tools/opencode`, gets
+that program's hint too. For any other program, or a wrapper such as `npx`, without
+`login`, Aura says to sign in with the agent's own app or CLI instead of guessing a
+command. The command is shown for your shell (PowerShell on Windows, POSIX elsewhere).
 
 **What works:** streamed messages and reasoning, tool calls (commands, file edits with
 diffs, other tools), plans, approvals, interrupting, images (for agents that accept
