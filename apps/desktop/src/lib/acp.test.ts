@@ -8,14 +8,14 @@ const agent = (id: string, display_name: string, available: boolean): AgentInfo 
 
 const providers = [
   provider("terminal", "Terminal", true),
-  provider("acp", "ACP agents", true, [agent("gemini", "Gemini CLI", true), agent("goose", "goose", false), agent("opencode", "OpenCode", true)]),
+  provider("acp", "ACP agents", true, [agent("gemini", "Gemini CLI", true), agent("antigravity", "Antigravity", true), agent("goose", "goose", false), agent("opencode", "OpenCode", true)]),
   provider("codex", "Codex", false),
   provider("claude", "Claude Code", true),
 ];
 
 describe("providerChoices", () => {
   it("offers Claude and Codex first, then each installed ACP agent, then the terminal", () => {
-    expect(providerChoices(providers).map((c) => c.key)).toEqual(["claude", "acp:gemini", "acp:opencode", "terminal"]);
+    expect(providerChoices(providers).map((c) => c.key)).toEqual(["claude", "acp:gemini", "acp:antigravity", "acp:opencode", "terminal"]);
     const gemini = providerChoices(providers)[1];
     expect(gemini).toMatchObject({ kind: "acp", agent: "gemini", label: "Gemini CLI" });
   });

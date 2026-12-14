@@ -50,7 +50,7 @@ keyboard, while the agents keep working in the background.
   approvals, questions and token usage. The work behind each reply (reasoning, tool
   calls, commands, edits) folds into one row under your message, so the chat stays
   your messages and the agent's answers; open the row to see every step.
-- **Other agents through ACP.** Gemini CLI, GitHub Copilot, OpenCode, goose, Cursor,
+- **Other agents through ACP.** Gemini CLI, Google Antigravity, GitHub Copilot, OpenCode, goose, Cursor,
   Qwen Code and any other agent that speaks the
   [Agent Client Protocol](https://agentclientprotocol.com) get the same structured view.
   See [ACP agents](#acp-agents).
@@ -586,6 +586,7 @@ up in the new-session dialog:
 | Agent | Started as |
 |---|---|
 | Gemini CLI | `gemini --acp` |
+| Antigravity | `agy acp` |
 | GitHub Copilot | `copilot --acp` |
 | OpenCode | `opencode acp` |
 | goose | `goose acp` |
@@ -597,7 +598,10 @@ up in the new-session dialog:
 | Auggie | `auggie --acp` |
 
 Settings → Providers shows which of them Aura found. From the command line:
-`aura new --agent gemini --prompt "…"`.
+`aura new --agent gemini --prompt "…"` or `aura new --agent antigravity --prompt "…"`.
+Antigravity signs in with `agy login`; its models and thinking levels (the effort is a
+separate choice, not part of the model name) are switched in the session like any other
+ACP agent's.
 
 **Other agents** go in `acp-agents.json` in Aura's data directory (`~/.aura`, or
 `$AURA_DATA_DIR`). An entry with the id of a built-in agent replaces it, for example to

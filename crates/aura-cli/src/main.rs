@@ -39,7 +39,7 @@ enum Cmd {
         /// claude | codex | acp | terminal
         #[arg(short, long, default_value = "terminal")]
         provider: String,
-        /// ACP agent id (gemini, opencode, goose, ... or one from acp-agents.json). Implies --provider acp
+        /// ACP agent id (gemini, antigravity, opencode, goose, ... or one from acp-agents.json). Implies --provider acp
         #[arg(long)]
         agent: Option<String>,
         /// Working directory. Defaults to the current one; an orchestrator without it belongs to no folder
