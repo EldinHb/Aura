@@ -206,14 +206,10 @@ fn builtin_login(
     let at = program.rfind(['/', '\\']).map_or(0, |i| i + 1);
     let (dir, file) = program.split_at(at);
     let lower = file.to_lowercase();
-    let (name, ext) = [".exe", ".cmd"]
+    let name = [".exe", ".cmd"]
         .iter()
-        .find_map(|e| {
-            lower
-                .strip_suffix(e)
-                .map(|n| (n, &file[file.len() - e.len()..]))
-        })
-        .unwrap_or((lower.as_str(), ""));
+        .find_map(|e| lower.strip_suffix(e))
+        .unwrap_or(lower.as_str());
     let (_, program_override, args) = LOGIN.iter().find(|(n, _, _)| *n == name)?;
     let launcher = match program_override {
         Some(other) => {
@@ -226,6 +222,12 @@ fn builtin_login(
             };
             let beside = place.and_then(|p| {
                 let at = p.rfind(['/', '\\']).map_or(0, |i| i + 1);
+                // The extension of the path found, not of the configured name
+                // (a bare `vibe-acp` may resolve to `vibe-acp.exe` or `.cmd`).
+                let ext = [".exe", ".cmd"]
+                    .iter()
+                    .find(|e| p.to_lowercase().ends_with(*e))
+                    .map_or("", |e| &p[p.len() - e.len()..]);
                 let sibling = format!("{}{other}{ext}", &p[..at]);
                 (at > 0 && sibling_exists(&sibling)).then_some(sibling)
             });
@@ -266,10 +268,11 @@ impl Shell {
 /// shell expands. POSIX writes an embedded `'` as `'\''`. PowerShell doubles
 /// every character it reads as a single quote (the typographic ones too) and
 /// needs the call operator `&` in front of a quoted program; it cannot be
-/// relied on to pass an empty argument at all, so such a command is not shown.
+/// relied on to pass an empty argument or one containing `"` (Legacy argument
+/// passing mangles both), so such a command is not shown.
 /// POSIX quotes a program containing `=`, which it would read as an assignment.
 fn shell_join(argv: &[String], shell: Shell) -> Option<String> {
-    if shell == Shell::PowerShell && argv.iter().any(|a| a.is_empty()) {
+    if shell == Shell::PowerShell && argv.iter().any(|a| a.is_empty() || a.contains('"')) {
         return None;
     }
     let safe = |c: char, program: bool| {
@@ -516,8 +519,16 @@ mod tests {
             r#"'/opt/my dir/agent' '$HOME' 'it'\''s' 'a"b' plain-1.2"#
         );
         assert_eq!(
-            shell_join(&argv, Shell::PowerShell).unwrap(),
-            r#"& '/opt/my dir/agent' '$HOME' 'it''s' 'a"b' plain-1.2"#
+            shell_join(
+                &argv[..3]
+                    .iter()
+                    .chain(&argv[4..])
+                    .cloned()
+                    .collect::<Vec<_>>(),
+                Shell::PowerShell
+            )
+            .unwrap(),
+            r#"& '/opt/my dir/agent' '$HOME' 'it''s' plain-1.2"#
         );
         // A program that needs no quoting gets no call operator.
         assert_eq!(
@@ -540,6 +551,15 @@ mod tests {
         let argv = v(&["/opt/agent", "", "x"]);
         assert_eq!(shell_join(&argv, Shell::Posix).unwrap(), "/opt/agent '' x");
         assert_eq!(shell_join(&argv, Shell::PowerShell), None);
+        assert_eq!(
+            shell_join(&v(&["agent", "a\"b"]), Shell::PowerShell),
+            None,
+            "a double quote is mangled by Legacy argument passing"
+        );
+        assert_eq!(
+            shell_join(&v(&["agent", "a\"b"]), Shell::Posix).unwrap(),
+            "agent 'a\"b'"
+        );
         let h = hint_for(Shell::PowerShell, &[], &argv, &|_| false, &|_| None);
         assert!(
             h.contains("Sign in to the agent") && !h.contains("Run `"),
@@ -618,6 +638,20 @@ mod tests {
         );
         assert_eq!(run_line(&hint(&bare, &[], &both)), "/usr/bin/vibe --setup");
         assert!(hint(&bare, &[], &[]).contains("Sign in to the agent"));
+        // On Windows the lookup finds `vibe-acp.exe`/`.cmd`: the sibling has that extension.
+        for ext in [".exe", ".cmd", ".EXE"] {
+            let found = [
+                ("vibe-acp", format!("C:\\v\\vibe-acp{ext}")),
+                ("vibe", "C:\\other\\vibe.exe".to_string()),
+            ];
+            let found: Vec<(&str, &str)> = found.iter().map(|(a, b)| (*a, b.as_str())).collect();
+            let sibling = format!("C:\\v\\vibe{ext}");
+            assert_eq!(
+                run_line(&hint(&bare, &[sibling.as_str()], &found)),
+                format!("'{sibling}' --setup"),
+                "{ext}"
+            );
+        }
     }
 
     #[test]
