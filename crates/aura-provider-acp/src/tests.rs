@@ -67,6 +67,7 @@ fn spec() -> AgentSpec {
         display_name: "Fake Agent".into(),
         command: vec!["fake".into()],
         env: Default::default(),
+        login: vec![],
         source: "builtin",
     }
 }
@@ -90,9 +91,20 @@ fn connect(
     tokio::task::JoinHandle<Result<AcpDriver>>,
     mpsc::UnboundedReceiver<Event>,
 ) {
+    connect_spec(link, spec(), session)
+}
+
+fn connect_spec(
+    link: Link,
+    spec: AgentSpec,
+    session: Session,
+) -> (
+    tokio::task::JoinHandle<Result<AcpDriver>>,
+    mpsc::UnboundedReceiver<Event>,
+) {
     let (tx, rx) = mpsc::unbounded_channel();
     let handle =
-        tokio::spawn(async move { AcpDriver::connect(link, &spec(), &session, tx.into()).await });
+        tokio::spawn(async move { AcpDriver::connect(link, &spec, &session, tx.into()).await });
     (handle, rx)
 }
 
@@ -471,13 +483,58 @@ async fn sign_in_errors_explain_what_to_do_and_stay_the_reported_error() {
         err.contains("Fake Agent needs you to sign in (Log in with Google)"),
         "{err}"
     );
-    assert!(err.contains("Run `fake`"), "{err}");
+    assert!(
+        err.contains("Sign in to the agent with its own app or CLI"),
+        "{err}"
+    );
+    assert!(err.contains("acp-agents.json"), "{err}");
     drop(agent);
     // The closed connection must not be reported on top of that error.
     tokio::time::sleep(Duration::from_millis(100)).await;
     while let Ok(ev) = rx.try_recv() {
         assert!(!matches!(ev, Event::ProcessExited { .. }), "{ev:?}");
     }
+}
+
+async fn sign_in_error_for(spec: AgentSpec) -> String {
+    let (pipe, mut agent) = link();
+    let (handle, _rx) = connect_spec(pipe, spec, session(None, None));
+    let (id, _) = agent.expect("initialize").await;
+    agent
+        .respond(
+            id,
+            json!({ "protocolVersion": 1, "agentCapabilities": {}, "authMethods": [] }),
+        )
+        .await;
+    let (id, _) = agent.expect("session/new").await;
+    agent.send(json!({ "jsonrpc": "2.0", "id": id, "error": { "code": -32000, "message": "Authentication required" } })).await;
+    handle
+        .await
+        .unwrap()
+        .err()
+        .expect("start fails")
+        .to_string()
+}
+
+#[tokio::test]
+async fn sign_in_error_names_the_agents_own_login_command() {
+    let mut agy = spec();
+    agy.display_name = "Antigravity".into();
+    agy.command = vec!["/Users/me/.local/bin/agy".into(), "acp".into()];
+    let err = sign_in_error_for(agy).await;
+    assert!(
+        err.contains("Antigravity needs you to sign in. Run `/Users/me/.local/bin/agy login` in a terminal once"),
+        "{err}"
+    );
+
+    let mut wrapper = spec();
+    wrapper.command = vec!["npx".into(), "-y".into(), "some-acp".into()];
+    wrapper.login = vec!["some-acp".into(), "login".into()];
+    let err = sign_in_error_for(wrapper).await;
+    assert!(
+        err.contains("Run `some-acp login` in a terminal once"),
+        "{err}"
+    );
 }
 
 #[tokio::test]
@@ -676,6 +733,11 @@ async fn live_round_trip() {
     };
     let command: Vec<String> =
         serde_json::from_str(&argv).expect("AURA_ACP_LIVE_AGENT must be a JSON array of strings");
+    // Antigravity has to offer separate model and effort choices.
+    let strict = command.first().is_some_and(|c| {
+        let name = c.rsplit(['/', '\\']).next().unwrap_or(c).to_lowercase();
+        name == "agy" || name == "agy.exe"
+    });
     let dir = tempfile::tempdir().unwrap();
     let config = dir.path().join(CONFIG_FILE);
     std::fs::write(
@@ -794,27 +856,67 @@ async fn live_round_trip() {
         "hi"
     );
 
-    // Settings the agent offers are switched through its config options, and
-    // an interrupted turn ends as interrupted instead of hanging.
-    let offered = |name: &str| {
-        let info = provider_info.as_ref()?;
-        let opts = info["config_options"].as_array()?;
-        let opt = opts.iter().find(|o| o["category"] == name)?;
-        let current = opt["currentValue"].as_str()?.to_string();
-        let other = opt["options"]
-            .as_array()?
+    // Settings the agent offers are switched through its config options. The
+    // sink must report each change, and the option's current value must follow.
+    // Antigravity must offer both; for other agents they are checked when offered.
+    let mut settings: Vec<Setting> = vec![];
+    let absorb = |rx: &mut mpsc::UnboundedReceiver<Event>,
+                  info: &mut Option<Value>,
+                  settings: &mut Vec<Setting>| {
+        while let Ok(ev) = rx.try_recv() {
+            match ev {
+                Event::ProviderInfo { info: i, .. } => *info = Some(i),
+                Event::SettingChanged { setting, .. } => settings.push(setting),
+                Event::ProcessExited { message, .. } => panic!("agent exited: {message:?}"),
+                _ => {}
+            }
+        }
+    };
+    absorb(&mut rx, &mut provider_info, &mut settings);
+    for (category, make) in [
+        ("thought_level", Setting::Effort as fn(String) -> Setting),
+        ("model", Setting::Model as fn(String) -> Setting),
+    ] {
+        let option = |info: &Option<Value>| {
+            info.as_ref()
+                .and_then(|i| i["config_options"].as_array())
+                .and_then(|o| o.iter().find(|o| o["category"] == category))
+                .cloned()
+        };
+        let Some(opt) = option(&provider_info) else {
+            assert!(!strict, "{category} option missing from {provider_info:?}");
+            continue;
+        };
+        let current = opt["currentValue"]
+            .as_str()
+            .expect("currentValue")
+            .to_string();
+        let Some(other) = opt["options"]
+            .as_array()
+            .unwrap()
             .iter()
             .filter_map(|o| o["value"].as_str())
-            .find(|v| *v != current)?
-            .to_string();
-        Some(other)
-    };
-    if let Some(effort) = offered("thought_level") {
-        driver.set(Setting::Effort(effort)).await.unwrap();
+            .find(|v| *v != current)
+            .map(str::to_string)
+        else {
+            assert!(!strict, "{category} offers no second value: {opt}");
+            continue;
+        };
+        settings.clear();
+        driver.set(make(other.clone())).await.unwrap();
+        absorb(&mut rx, &mut provider_info, &mut settings);
+        assert!(
+            settings.contains(&make(other.clone())),
+            "{category}: expected a SettingChanged to {other}, got {settings:?}"
+        );
+        assert_eq!(
+            option(&provider_info).unwrap()["currentValue"],
+            other.as_str(),
+            "{category}: the reported option should follow the change"
+        );
     }
-    if let Some(model) = offered("model") {
-        driver.set(Setting::Model(model)).await.unwrap();
-    }
+
+    // An interrupt after the turn has started ends it as Interrupted.
     driver
         .send(Input {
             text: "Write a 2000 word essay about the sea. Do not use any tools.".into(),
@@ -822,16 +924,30 @@ async fn live_round_trip() {
         })
         .await
         .unwrap();
-    tokio::time::sleep(Duration::from_secs(5)).await;
+    let limit = tokio::time::Instant::now() + Duration::from_secs(180);
+    loop {
+        let ev = tokio::time::timeout_at(limit, rx.recv())
+            .await
+            .expect("the turn never started streaming")
+            .expect("sink closed");
+        match ev {
+            Event::ItemDelta { .. } => break,
+            Event::TurnCompleted { turn, .. } => {
+                panic!("the turn ended before it could be interrupted: {turn:?}")
+            }
+            Event::ProcessExited { message, .. } => panic!("agent exited: {message:?}"),
+            _ => {}
+        }
+    }
     driver.interrupt().await.unwrap();
     loop {
-        let ev = tokio::time::timeout_at(deadline + Duration::from_secs(360), rx.recv())
+        let ev = tokio::time::timeout_at(limit, rx.recv())
             .await
             .expect("timeout after interrupt")
             .expect("sink closed");
         match ev {
             Event::TurnCompleted { turn, .. } => {
-                eprintln!("after interrupt: {:?}", turn.status);
+                assert_eq!(turn.status, TurnStatus::Interrupted, "{turn:?}");
                 break;
             }
             Event::ProcessExited { message, .. } => panic!("agent exited: {message:?}"),

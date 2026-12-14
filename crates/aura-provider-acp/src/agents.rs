@@ -41,6 +41,9 @@ pub struct AgentSpec {
     pub display_name: String,
     pub command: Vec<String>,
     pub env: BTreeMap<String, String>,
+    /// The command to sign in with, when configured. Empty: derived from the
+    /// program for the built-ins, generic guidance otherwise.
+    pub login: Vec<String>,
     pub source: &'static str,
 }
 
@@ -77,6 +80,9 @@ struct ConfigAgent {
     command: Vec<String>,
     #[serde(default)]
     env: BTreeMap<String, String>,
+    /// Shown to the user when the agent says it needs a sign-in.
+    #[serde(default)]
+    login: Vec<String>,
 }
 
 pub fn builtin() -> Vec<AgentSpec> {
@@ -87,6 +93,7 @@ pub fn builtin() -> Vec<AgentSpec> {
             display_name: name.to_string(),
             command: cmd.iter().map(|s| s.to_string()).collect(),
             env: BTreeMap::new(),
+            login: vec![],
             source: "builtin",
         })
         .collect()
@@ -111,11 +118,17 @@ pub fn parse_config(text: &str) -> Result<Vec<AgentSpec>, String> {
                 "agents[{i}] ({id}): `command` must start with the program to run"
             ));
         }
+        if !a.login.is_empty() && a.login[0].trim().is_empty() {
+            return Err(format!(
+                "agents[{i}] ({id}): `login` must start with the program to run"
+            ));
+        }
         out.push(AgentSpec {
             display_name: a.name.unwrap_or_else(|| id.clone()),
             id,
             command: a.command,
             env: a.env,
+            login: a.login,
             source: "custom",
         });
     }
@@ -160,20 +173,86 @@ pub fn load(config: Option<&Path>) -> Vec<ResolvedAgent> {
         .collect()
 }
 
-/// What to run in a terminal to sign in to the agent started by `command`.
-/// Most agents sign in on their first interactive start, so the bare program
-/// name is the answer; the ones with a dedicated sign-in command are listed.
-pub fn login_command(command: &[String]) -> String {
-    let program = command.first().map(String::as_str).unwrap_or("the agent");
-    let name = program.rsplit(['/', '\\']).next().unwrap_or(program);
-    let name = name
-        .strip_suffix(".exe")
-        .or_else(|| name.strip_suffix(".cmd"))
-        .unwrap_or(name);
-    match name {
-        "agy" => "agy login".to_string(),
-        "opencode" => "opencode auth login".to_string(),
-        _ => name.to_string(),
+/// How each built-in agent signs in, by the (lower-case, extension-less) name
+/// of its program: the program to run instead of it (None: the same one) and
+/// the arguments. An empty argument list means the agent signs in on its first
+/// interactive start, so the bare launcher is the answer.
+const LOGIN: &[(&str, Option<&str>, &[&str])] = &[
+    ("agy", None, &["login"]),
+    ("opencode", None, &["auth", "login"]),
+    ("copilot", None, &["login"]),
+    ("goose", None, &["configure"]),
+    ("cursor-agent", None, &["login"]),
+    ("kimi", None, &["login"]),
+    // `vibe-acp` is the ACP server; the CLI that sets up its API key is `vibe`.
+    ("vibe-acp", Some("vibe"), &["--setup"]),
+    ("cline", None, &["auth"]),
+    ("auggie", None, &["login"]),
+    ("gemini", None, &[]),
+    ("qwen", None, &[]),
+];
+
+/// The command that signs in to the agent started by `command`, from [`LOGIN`],
+/// keeping the program exactly as configured (a path stays a path).
+fn builtin_login(command: &[String]) -> Option<Vec<String>> {
+    let program = command.first()?;
+    let at = program.rfind(['/', '\\']).map_or(0, |i| i + 1);
+    let (dir, file) = program.split_at(at);
+    let lower = file.to_lowercase();
+    let (name, ext) = [".exe", ".cmd"]
+        .iter()
+        .find_map(|e| {
+            lower
+                .strip_suffix(e)
+                .map(|n| (n, &file[file.len() - e.len()..]))
+        })
+        .unwrap_or((lower.as_str(), ""));
+    let (_, program_override, args) = LOGIN.iter().find(|(n, _, _)| *n == name)?;
+    let launcher = match program_override {
+        Some(other) => format!("{dir}{other}{ext}"),
+        None => program.clone(),
+    };
+    Some(
+        std::iter::once(launcher)
+            .chain(args.iter().map(|a| a.to_string()))
+            .collect(),
+    )
+}
+
+/// `argv` as one command line for the user to copy: arguments with spaces or
+/// quotes are wrapped in double quotes.
+fn shell_join(argv: &[String]) -> String {
+    argv.iter()
+        .map(|a| {
+            if a.chars()
+                .any(|c| c.is_whitespace() || c == '"' || c == '\'')
+            {
+                format!("\"{}\"", a.replace('"', "\\\""))
+            } else {
+                a.clone()
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// What to tell a user whose agent needs a sign-in: the configured `login`
+/// command, else the built-in one for this program, else generic guidance
+/// (a custom agent or a wrapper such as `npx` has no command Aura can guess).
+pub fn sign_in_hint(command: &[String], login: &[String]) -> String {
+    let argv = if login.is_empty() {
+        builtin_login(command)
+    } else {
+        Some(login.to_vec())
+    };
+    match argv {
+        Some(argv) => format!(
+            "Run `{}` in a terminal once to sign in, then start the session again.",
+            shell_join(&argv)
+        ),
+        None => "Sign in to the agent with its own app or CLI, then start the session again. \
+                 (Add a `login` command to its entry in acp-agents.json to show it here.)"
+            .to_string(),
     }
 }
 
@@ -265,15 +344,99 @@ mod tests {
         assert_eq!(a.source, "builtin");
     }
 
+    fn hint(command: &[&str], login: &[&str]) -> String {
+        let v = |c: &[&str]| c.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        sign_in_hint(&v(command), &v(login))
+    }
+
+    fn run_line(h: &str) -> &str {
+        h.split('`')
+            .nth(1)
+            .unwrap_or_else(|| panic!("no command in {h:?}"))
+    }
+
     #[test]
-    fn login_commands_name_the_sign_in_step() {
-        let cmd = |c: &[&str]| login_command(&c.iter().map(|s| s.to_string()).collect::<Vec<_>>());
-        assert_eq!(cmd(&["agy", "acp"]), "agy login");
-        assert_eq!(cmd(&["/Users/me/.local/bin/agy", "acp"]), "agy login");
-        assert_eq!(cmd(&["C:\\tools\\agy.exe", "acp"]), "agy login");
-        assert_eq!(cmd(&["opencode", "acp"]), "opencode auth login");
-        assert_eq!(cmd(&["gemini", "--acp"]), "gemini");
-        assert_eq!(cmd(&[]), "the agent");
+    fn built_in_agents_get_their_own_sign_in_command() {
+        for (id, expected) in [
+            ("antigravity", "agy login"),
+            ("opencode", "opencode auth login"),
+            ("copilot", "copilot login"),
+            ("goose", "goose configure"),
+            ("cursor", "cursor-agent login"),
+            ("kimi", "kimi login"),
+            ("vibe", "vibe --setup"),
+            ("cline", "cline auth"),
+            ("auggie", "auggie login"),
+            ("gemini", "gemini"),
+            ("qwen", "qwen"),
+        ] {
+            let spec = builtin().into_iter().find(|a| a.id == id).unwrap();
+            assert_eq!(
+                run_line(&sign_in_hint(&spec.command, &spec.login)),
+                expected,
+                "{id}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_configured_program_path_is_kept_and_matched_without_case() {
+        assert_eq!(
+            run_line(&hint(&["/Users/me/.local/bin/agy", "acp"], &[])),
+            "/Users/me/.local/bin/agy login"
+        );
+        assert_eq!(
+            run_line(&hint(&["C:\\Tools\\AGY.EXE", "acp"], &[])),
+            "C:\\Tools\\AGY.EXE login"
+        );
+        assert_eq!(
+            run_line(&hint(&["/opt/vibe/bin/vibe-acp"], &[])),
+            "/opt/vibe/bin/vibe --setup"
+        );
+        assert_eq!(
+            run_line(&hint(&["C:\\Program Files\\agy.exe", "acp"], &[])),
+            "\"C:\\Program Files\\agy.exe\" login"
+        );
+    }
+
+    #[test]
+    fn custom_agents_use_their_login_command_or_get_generic_guidance() {
+        let h = hint(
+            &["/opt/my-agent/bin/agent", "--acp"],
+            &["/opt/my-agent/bin/agent", "auth", "my tenant"],
+        );
+        assert_eq!(run_line(&h), "/opt/my-agent/bin/agent auth \"my tenant\"");
+        for generic in [
+            hint(&["/opt/my-agent/bin/agent", "--acp"], &[]),
+            hint(&["npx", "-y", "@agentclientprotocol/claude-agent-acp"], &[]),
+            hint(&[], &[]),
+        ] {
+            assert!(
+                !generic.contains('`') || generic.contains("`login`"),
+                "{generic}"
+            );
+            assert!(generic.contains("Sign in to the agent"), "{generic}");
+            assert!(generic.contains("acp-agents.json"), "{generic}");
+        }
+    }
+
+    #[test]
+    fn login_is_read_from_the_config_and_must_name_a_program() {
+        let a = parse_config(
+            r#"{ "agents": [ { "id": "x", "command": ["npx", "x"], "login": ["x", "login"] } ] }"#,
+        )
+        .unwrap();
+        assert_eq!(a[0].login, vec!["x", "login"]);
+        assert!(
+            parse_config(r#"{ "agents": [ { "id": "x", "command": ["x"] } ] }"#).unwrap()[0]
+                .login
+                .is_empty()
+        );
+        assert!(parse_config(
+            r#"{ "agents": [ { "id": "x", "command": ["x"], "login": [" "] } ] }"#
+        )
+        .unwrap_err()
+        .contains("login"));
     }
 
     #[test]

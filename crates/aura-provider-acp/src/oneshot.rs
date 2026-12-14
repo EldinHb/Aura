@@ -298,8 +298,8 @@ async fn open(conn: &Connection, o: &OneShot) -> Result<(String, Vec<Value>)> {
         .map_err(|e| {
             if rpc::error_code(&e) == Some(rpc::AUTH_REQUIRED) {
                 anyhow!(
-                    "the agent needs you to sign in: run `{}` in a terminal once",
-                    crate::agents::login_command(&o.command)
+                    "the agent needs you to sign in. {}",
+                    crate::agents::sign_in_hint(&o.command, &[])
                 )
             } else {
                 anyhow!("session/new failed: {e:#}")
@@ -761,9 +761,36 @@ mod tests {
             .await;
         let err = run.await.unwrap().unwrap_err();
         assert!(
-            format!("{err:#}").contains("`opencode auth login`"),
+            format!("{err:#}").contains("Run `opencode auth login` in a terminal once to sign in"),
             "{err:#}"
         );
+    }
+
+    #[tokio::test]
+    async fn sign_in_needed_keeps_the_resolved_program_path_and_falls_back_to_generic_guidance() {
+        for (command, expect) in [
+            (
+                vec!["/opt/homebrew/bin/opencode".to_string(), "acp".into()],
+                "Run `/opt/homebrew/bin/opencode auth login` in a terminal once",
+            ),
+            (
+                vec!["/opt/custom/agent".to_string(), "acp".into()],
+                "Sign in to the agent with its own app or CLI",
+            ),
+        ] {
+            let (conn, incoming, mut agent) = pipe();
+            let mut o = shot();
+            o.command = command;
+            let run = tokio::spawn(async move { run_on(conn, incoming, &o, None).await });
+            let (id, _) = agent.expect("initialize").await;
+            agent.respond(id, json!({"protocolVersion": 1})).await;
+            let (id, _) = agent.expect("session/new").await;
+            agent
+                .send(json!({"jsonrpc": "2.0", "id": id, "error": {"code": -32000, "message": "Authentication required"}}))
+                .await;
+            let err = format!("{:#}", run.await.unwrap().unwrap_err());
+            assert!(err.contains(expect), "{err}");
+        }
     }
 
     /// Dropping a run (a cancel, a timeout) kills the agent's process.
