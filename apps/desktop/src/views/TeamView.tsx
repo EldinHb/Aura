@@ -91,7 +91,7 @@ export function TeamView({ ownerId }: { ownerId: string }) {
           <div className="team-goal">{feature.goal || <span className="dim">No goal given yet; the owner asks for one.</span>}</div>
         </section>
         <Members ownerId={ownerId} feature={feature} />
-        <Cost ownerId={ownerId} refreshOn={`${owner?.status}:${feature.team.length}:${feature.status}`} />
+        <Cost ownerId={ownerId} team={feature.team.map((m) => m.worker_id)} refreshOn={`${owner?.status}:${feature.team.length}:${feature.status}`} />
         <Meetings ownerId={ownerId} meetings={meetings} feature={feature} focus={focusMeeting} cwd={owner?.cwd} />
         <OneOnOnes list={oneOnOnes} cwd={owner?.cwd} />
         <Decisions feature={feature} />
@@ -146,17 +146,33 @@ function Members({ ownerId, feature }: { ownerId: string; feature: Feature }) {
 }
 
 /** What the feature cost so far: the total, then the owner and each worker (deleted ones too). From the usage records, so it costs the agents nothing. */
-function Cost({ ownerId, refreshOn }: { ownerId: string; refreshOn: string }) {
+function Cost({ ownerId, team, refreshOn }: { ownerId: string; team: string[]; refreshOn: string }) {
   const client = useStore((st) => st.client);
   const select = useStore((st) => st.select);
   const sessions = useStore((st) => st.sessions);
   const [cost, setCost] = useState<FeatureCost | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const load = useRef<() => void>(() => {});
+  const members = useRef(new Set<string>());
+  // Anyone whose turn can change the total: the owner, its team, workers it started ad hoc, and who the cost already lists.
+  members.current = new Set([ownerId, ...team, ...Object.values(sessions).filter((s) => s.orchestrator_id === ownerId).map((s) => s.id), ...(cost?.sessions.map((s) => s.sessionId) ?? [])]);
   useEffect(() => {
     if (!client) return;
     let cancelled = false;
-    Promise.resolve().then(() => usage.feature(ownerId)).then((c) => { if (!cancelled) { setCost(c); setError(null); } }, (e) => { if (!cancelled) setError(e instanceof Error ? e.message : String(e)); });
-    return () => { cancelled = true; };
+    load.current = () => {
+      Promise.resolve()
+        .then(() => usage.feature(ownerId))
+        .then((c) => { if (!cancelled) { setCost(c); setError(null); } }, (e) => { if (!cancelled) setError(e instanceof Error ? e.message : String(e)); });
+    };
+    load.current();
+    // A turn that ends writes its usage record; one fetch per burst of turns, as the usage dialogs do.
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const off = client.onEvent?.((ev) => {
+      if (ev.type !== "turn_completed" || !members.current.has(ev.session_id)) return;
+      clearTimeout(timer);
+      timer = setTimeout(() => load.current(), 300);
+    });
+    return () => { cancelled = true; clearTimeout(timer); off?.(); };
   }, [client, ownerId, refreshOn]);
   if (!cost) return error ? <section className="team-section"><h4 className="section-head">Cost</h4><div className="usage-error">Could not load the cost: {error}</div></section> : null;
   const t = cost.totals;

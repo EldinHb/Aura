@@ -185,18 +185,18 @@ impl Manager {
                 parents.push((id, parent));
             }
         }
-        let mut ids = vec![owner.to_string()];
-        ids.extend(usage::descendants(owner, &parents));
-        let records = store.usage_records(None, None, Some(&ids))?;
+        // Every record: each says which feature it was spent for.
+        let records = store.usage_records(None, None, None)?;
+        let cost = usage::feature_cost(owner, String::new(), &records, &parents, &live);
         let title = match live.get(owner) {
             Some(l) => l.title.clone(),
-            None => match records.iter().find(|r| r.session_id == owner) {
-                Some(r) => r.session_title.clone(),
-                None if ids.len() > 1 && !records.is_empty() => "deleted feature".into(),
+            None => match cost.sessions.iter().find(|s| s.session_id == owner) {
+                Some(s) => s.title.clone(),
+                None if !cost.sessions.is_empty() => "deleted feature".into(),
                 None => bail!("unknown feature {owner}: no live session and no usage kept for it or its workers"),
             },
         };
-        Ok(usage::feature_cost(owner, title, &records, &parents, &live))
+        Ok(usage::FeatureCost { title, ..cost })
     }
 
     /// `usage.report`: a written summary of a period, against the one before.

@@ -57,6 +57,21 @@ async fn the_users_token_does_not_act_as_a_feature_owner() {
     assert!(m.feature(&a).unwrap().decisions.is_empty());
     // The user's own calls still work.
     user.call("feature.get", json!({ "id": a })).await.unwrap();
+    // The cost of a feature is the user's read, not a session's.
+    user.call("feature.cost", json!({ "id": a })).await.unwrap();
+    let e = err(
+        &owner_session_client(&server, &m, &a).await,
+        "feature.cost",
+        json!({ "id": a }),
+    )
+    .await;
+    assert!(e.contains("not allowed"), "{e}");
+}
+
+async fn owner_session_client(server: &RpcServer, m: &Manager, id: &str) -> RpcClient {
+    RpcClient::connect(server.info.port, &m.session_token(id))
+        .await
+        .unwrap()
 }
 
 #[tokio::test]
@@ -132,6 +147,7 @@ async fn a_sessions_token_acts_for_that_session_alone_and_never_as_the_user() {
         ("suggestions.set_settings", json!({ "enabled": true })),
         ("suggestions.resolve", json!({ "id": "r1", "accept": true })),
         ("suggestions.run", json!({ "owner": a })),
+        ("feature.cost", json!({ "id": a })),
         ("suggestions.list", json!({})),
         (
             "owner.close_meeting",
@@ -302,6 +318,7 @@ async fn a_team_members_token_reaches_its_own_team_and_nothing_else() {
         ),
         ("orchestrator.workers", json!({ "orchestrator": a })),
         ("feature.get", json!({ "id": a })),
+        ("feature.cost", json!({ "id": a })),
     ] {
         let e = err(&worker, method, params).await;
         assert!(e.contains("not allowed"), "{method}: {e}");

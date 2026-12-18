@@ -701,7 +701,7 @@ impl Manager {
                 why: report.why.trim().to_string(),
                 how_to_test: report.how_to_test.trim().to_string(),
                 where_to_test: report.where_to_test.trim().to_string(),
-                notes: match (report.notes.trim(), &cost) {
+                notes: match (without_cost_section(&report.notes), &cost) {
                     (n, None) => n.to_string(),
                     ("", Some(c)) => c.trim_end().to_string(),
                     (n, Some(c)) => format!("{n}\n\n{}", c.trim_end()),
@@ -1023,6 +1023,17 @@ impl Manager {
 }
 
 /// What the owner is told when a checkpoint review holds it back.
+/// `notes` without a Cost section of an earlier delivery, which a retry may
+/// carry along: Aura writes the section itself, once.
+fn without_cost_section(notes: &str) -> &str {
+    let n = notes.trim();
+    match n.find("## Cost\n") {
+        Some(0) => "",
+        Some(i) if n[..i].ends_with('\n') => n[..i].trim_end(),
+        _ => n,
+    }
+}
+
 fn hold_message(hold: &ReviewHold) -> String {
     match hold {
         ReviewHold::Open(c, q) => format!("wait for the user's review: the checkpoint {} (question `{q}`) is open. End your turn; Aura sends you their answer. Until then nobody is hired, started or sent work, and nothing is delivered", c.label()),

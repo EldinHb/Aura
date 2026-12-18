@@ -228,3 +228,29 @@ it("shows what the feature cost: the total and each session, deleted and unprice
   expect(within(rows[2]).getByText(/deleted/)).toBeTruthy();
   expect(within(rows[2]).queryByRole("button")).toBeNull();
 });
+
+it("refreshes the cost when a turn of the owner or a worker ends, once per burst", async () => {
+  {
+    const totals = (cost: number) => ({ turns: 1, inputTokens: 10, outputTokens: 10, cachedInputTokens: 0, cacheWriteTokens: 0, costUsd: cost, estimatedCostUsd: 0, unpricedTurns: 0 });
+    const call = vi.fn()
+      .mockResolvedValueOnce({ featureId: "owner", title: "Owner", totals: totals(1), sessions: [] })
+      .mockResolvedValue({ featureId: "owner", title: "Owner", totals: totals(3), sessions: [] });
+    let emit: (ev: unknown) => void = () => {};
+    const onEvent = vi.fn((fn: (ev: unknown) => void) => { emit = fn; return () => {}; });
+    useStore.setState({ client: { call, onEvent, autonomy: async () => ({ level: "autonomous", checkpoints: [] }), meetingSettings: async () => ({ mode: "written" }) } as unknown as RpcClient });
+    setFeature(feature());
+    render(<TeamView ownerId="owner" />);
+    await waitFor(() => expect(screen.getByLabelText("Total cost").textContent).toBe("$1.00"));
+    expect(call).toHaveBeenCalledTimes(1);
+    // Not a member of this feature: ignored.
+    emit({ type: "turn_completed", session_id: "lead" });
+    await new Promise((r) => setTimeout(r, 450));
+    expect(call).toHaveBeenCalledTimes(1);
+    // A worker's turns, in a burst: one more fetch.
+    emit({ type: "turn_completed", session_id: "ux" });
+    emit({ type: "turn_completed", session_id: "owner" });
+    await new Promise((r) => setTimeout(r, 450));
+    expect(call).toHaveBeenCalledTimes(2);
+    await waitFor(() => expect(screen.getByLabelText("Total cost").textContent).toBe("$3.00"));
+  }
+});

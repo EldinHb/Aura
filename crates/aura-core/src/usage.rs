@@ -655,8 +655,25 @@ pub struct LiveSession {
     pub effort: Option<String>,
 }
 
-/// Build a feature's cost from `records` (the owner's and its descendants'),
-/// `parents` (who started whom) and the sessions still alive.
+/// Whether `r` belongs to the feature `owner`. Each record says what its
+/// session belonged to when the turn ran (`feature_id`), so a worker that was
+/// detached or promoted since does not charge its later turns to the feature.
+/// Only records from before that was kept (no `feature_id`) fall back to who
+/// started the session (`orchestrator_id`), through `members`.
+fn counts_for(r: &UsageRecord, owner: &str, members: &[String]) -> bool {
+    match r.feature_id.as_deref() {
+        Some(f) => f == owner,
+        None => r
+            .orchestrator_id
+            .as_deref()
+            .is_some_and(|o| members.iter().any(|m| m == o)),
+    }
+}
+
+/// Build a feature's cost from `records` (any; this picks the feature's),
+/// `parents` (who started whom, for records without a `feature_id`) and the
+/// sessions still alive. Live workers under the owner get a row even before
+/// their first turn.
 pub fn feature_cost(
     owner: &str,
     title: String,
@@ -664,16 +681,27 @@ pub fn feature_cost(
     parents: &[(String, Option<String>)],
     live: &HashMap<String, LiveSession>,
 ) -> FeatureCost {
-    let mut ids = vec![owner.to_string()];
-    ids.extend(descendants(owner, parents));
+    let mut members = vec![owner.to_string()];
+    members.extend(descendants(owner, parents));
+    let mut ids: Vec<String> = vec![];
+    for r in records.iter().filter(|r| counts_for(r, owner, &members)) {
+        if !ids.contains(&r.session_id) {
+            ids.push(r.session_id.clone());
+        }
+    }
+    for id in &members {
+        if live.contains_key(id) && !ids.contains(id) {
+            ids.push(id.clone());
+        }
+    }
     let mut sessions = vec![];
     let mut totals = UsageTotals::default();
     for id in &ids {
-        let mut mine: Vec<&UsageRecord> = records.iter().filter(|r| r.session_id == *id).collect();
+        let mut mine: Vec<&UsageRecord> = records
+            .iter()
+            .filter(|r| r.session_id == *id && counts_for(r, owner, &members))
+            .collect();
         let alive = live.get(id);
-        if mine.is_empty() && (id != owner || alive.is_none()) {
-            continue;
-        }
         mine.sort_by(|a, b| a.at.cmp(&b.at).then(a.turn_id.cmp(&b.turn_id)));
         let mut t = UsageTotals::default();
         for r in &mine {
@@ -1267,6 +1295,7 @@ mod tests {
             Some(1.0),
         );
         lead.effort = Some("high".into());
+        lead.feature_id = Some("lead".into());
         let mut w1 = rec(
             "w1",
             "2026-11-01T10:01:00Z",
@@ -1354,5 +1383,138 @@ mod tests {
         );
         assert!(md.contains("[deleted]"), "{md}");
         assert!(!md.contains("other"), "{md}");
+    }
+
+    fn spent(
+        session: &str,
+        turn: &str,
+        orchestrator: Option<&str>,
+        feature: Option<&str>,
+        cost: f64,
+    ) -> UsageRecord {
+        let mut r = rec(
+            session,
+            "2026-11-01T10:00:00Z",
+            Some("claude-opus-5-5"),
+            Some(cost),
+        );
+        r.turn_id = turn.into();
+        r.orchestrator_id = orchestrator.map(Into::into);
+        r.feature_id = feature.map(Into::into);
+        r
+    }
+
+    fn lived(titles: &[&str]) -> HashMap<String, LiveSession> {
+        titles
+            .iter()
+            .map(|t| {
+                (
+                    t.to_string(),
+                    LiveSession {
+                        title: t.to_string(),
+                        ..Default::default()
+                    },
+                )
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_features_cost_follows_each_records_feature_not_the_chain() {
+        // w3 was started by w2, which was deleted without any usage: no edge
+        // reaches it, but its records say which feature they were for.
+        let records = [
+            spent("lead", "a", None, Some("lead"), 1.0),
+            spent("w3", "b", Some("w2"), Some("lead"), 4.0),
+            // w1 worked for the feature, was promoted/detached, then ran on alone.
+            spent("w1", "c", Some("lead"), Some("lead"), 2.0),
+            spent("w1", "d", None, None, 50.0),
+            // Another feature's turn by the same orchestrator chain.
+            spent("w3", "e", Some("w2"), Some("elsewhere"), 70.0),
+        ];
+        // The records' own edges still name w1 under lead (a stale one).
+        let parents = vec![
+            ("lead".to_string(), None),
+            ("w1".to_string(), Some("lead".to_string())),
+        ];
+        let c = feature_cost("lead", "F".into(), &records, &parents, &lived(&["lead"]));
+        assert_eq!(
+            c.totals.cost_usd, 7.0,
+            "before detachment, after it and after deletion"
+        );
+        let w1 = c.sessions.iter().find(|s| s.session_id == "w1").unwrap();
+        assert_eq!(
+            (w1.totals.cost_usd, w1.totals.turns, w1.deleted),
+            (2.0, 1, true)
+        );
+        assert!(c.sessions.iter().any(|s| s.session_id == "w3"));
+    }
+
+    #[test]
+    fn records_without_a_feature_fall_back_to_who_started_the_session() {
+        let records = [
+            spent("w1", "a", Some("lead"), None, 2.0),
+            spent("w2", "b", Some("w1"), None, 3.0),
+            spent("stray", "c", None, None, 9.0),
+        ];
+        let parents = vec![
+            ("w1".to_string(), Some("lead".to_string())),
+            ("w2".to_string(), Some("w1".to_string())),
+        ];
+        let c = feature_cost("lead", "F".into(), &records, &parents, &HashMap::new());
+        assert_eq!(c.totals.cost_usd, 5.0);
+    }
+
+    #[test]
+    fn a_live_worker_without_usage_keeps_a_zero_row() {
+        let records = [spent("lead", "a", None, Some("lead"), 1.0)];
+        let parents = vec![
+            ("lead".to_string(), None),
+            ("w1".to_string(), Some("lead".to_string())),
+            ("w2".to_string(), Some("w1".to_string())),
+            ("loner".to_string(), None),
+        ];
+        let c = feature_cost(
+            "lead",
+            "F".into(),
+            &records,
+            &parents,
+            &lived(&["lead", "w1", "w2", "loner"]),
+        );
+        let ids: Vec<_> = c
+            .sessions
+            .iter()
+            .map(|s| (s.session_id.as_str(), s.totals.turns))
+            .collect();
+        assert_eq!(ids, [("lead", 1), ("w1", 0), ("w2", 0)]);
+        assert!(!c.sessions[1].unknown_price && !c.sessions[1].deleted);
+    }
+
+    #[test]
+    fn cycles_and_duplicate_edges_do_not_loop_or_count_twice() {
+        let records = [
+            spent("w1", "a", Some("lead"), None, 2.0),
+            spent("w2", "b", Some("w1"), None, 3.0),
+        ];
+        // lead <- w2 closes a loop through the owner; w1 appears under lead twice.
+        let parents: Vec<(String, Option<String>)> = vec![
+            ("lead".into(), Some("w2".into())),
+            ("w1".into(), Some("lead".into())),
+            ("w1".into(), Some("lead".into())),
+            ("w2".into(), Some("w1".into())),
+            ("w2".into(), Some("w1".into())),
+        ];
+        assert_eq!(descendants("lead", &parents), ["w1", "w2"]);
+        let c = feature_cost(
+            "lead",
+            "F".into(),
+            &records,
+            &parents,
+            &lived(&["lead", "w1", "w2"]),
+        );
+        assert_eq!(c.totals.cost_usd, 5.0);
+        assert_eq!(c.totals.turns, 2);
+        let ids: Vec<_> = c.sessions.iter().map(|s| s.session_id.as_str()).collect();
+        assert_eq!(ids, ["lead", "w2", "w1"]);
     }
 }
