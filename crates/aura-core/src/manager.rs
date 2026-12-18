@@ -1139,18 +1139,23 @@ impl Manager {
         name: &str,
         params: serde_json::Value,
     ) -> Result<serde_json::Value> {
-        // Like a message: the agent is not stopped under an action (compact,
-        // review, ...) while it is on its way to a turn.
+        // Like a message: the agent is not stopped under an action that
+        // starts a turn while it is on its way to it. Others (rename,
+        // account, ...) start none, so they would keep it from ever counting
+        // as quiet.
+        let starts_turn = matches!(name, "compact" | "review" | "slash");
         let driver = {
             let _gate = self.gate(id).await;
             let driver = self.ensure_driver(id, false).await?;
-            if let Some(rt) = self.inner.runtimes.lock().get_mut(id) {
-                rt.awaiting_turn = Some(std::time::Instant::now());
+            if starts_turn {
+                if let Some(rt) = self.inner.runtimes.lock().get_mut(id) {
+                    rt.awaiting_turn = Some(std::time::Instant::now());
+                }
             }
             driver
         };
         let done = driver.action(name, params).await;
-        if done.is_err() {
+        if starts_turn && done.is_err() {
             if let Some(rt) = self.inner.runtimes.lock().get_mut(id) {
                 rt.awaiting_turn = None;
             }

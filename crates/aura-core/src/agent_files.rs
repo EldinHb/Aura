@@ -180,7 +180,19 @@ pub fn list(env: &Env, installed: &[(String, String)]) -> Result<Vec<AgentFile>>
         {
             continue;
         }
-        let content = read(&k.path)?;
+        // Checked as for a save: never a FIFO, nor another user's file.
+        let content = match resolve(&k.path).and_then(|p| read(&p)) {
+            Ok(c) => c,
+            Err(e) => {
+                out.push(AgentFile {
+                    content: String::new(),
+                    exists: true,
+                    note: Some(format!("Cannot be shown or saved: {e:#}")),
+                    ..view(&k, installed, None)
+                });
+                continue;
+            }
+        };
         if k.optional && content.is_none() {
             continue;
         }
@@ -205,9 +217,10 @@ pub fn write(
     let Some(k) = known(env).into_iter().find(|k| k.id == id) else {
         bail!("unknown agent instruction file `{id}`");
     };
+    // One save at a time, whatever the file: two ids may lead to one target.
+    static SAVING: parking_lot::Mutex<()> = parking_lot::Mutex::new(());
+    let _saving = SAVING.lock();
     let target = resolve(&k.path)?;
-    let lock = save_lock(&target);
-    let _saving = lock.lock();
     let current = read(&target)?;
     if !force && current.as_deref() != expected {
         return Ok(AgentFileSaved {
@@ -259,20 +272,6 @@ fn resolve(path: &Path) -> Result<PathBuf> {
         return Ok(p);
     }
     bail!("{} has too many links", path.display())
-}
-
-/// One lock per file written, so saves to it do not interleave.
-fn save_lock(target: &Path) -> std::sync::Arc<parking_lot::Mutex<()>> {
-    static LOCKS: std::sync::LazyLock<
-        parking_lot::Mutex<
-            std::collections::HashMap<PathBuf, std::sync::Arc<parking_lot::Mutex<()>>>,
-        >,
-    > = std::sync::LazyLock::new(Default::default);
-    LOCKS
-        .lock()
-        .entry(target.to_path_buf())
-        .or_default()
-        .clone()
 }
 
 /// Write `path` whole or not at all: into a new file beside it, readable by
