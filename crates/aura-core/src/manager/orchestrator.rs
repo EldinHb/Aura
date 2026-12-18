@@ -200,6 +200,7 @@ pub struct WorkerSpec {
     pub base: Option<String>,
     pub model: Option<String>,
     pub effort: Option<String>,
+    pub permission_mode: Option<String>,
 }
 
 /// A worker as the orchestrator sees it.
@@ -620,6 +621,58 @@ impl Manager {
         Ok(cwd)
     }
 
+    /// ACP reports its choices only after connecting. Other providers publish
+    /// the same catalog here and in list_agents.
+    async fn validate_worker_settings(
+        &self,
+        provider: ProviderKind,
+        model: Option<&str>,
+        effort: Option<&str>,
+        mode: Option<&str>,
+    ) -> Result<()> {
+        if provider == ProviderKind::Acp {
+            return Ok(());
+        }
+        let caps = self.provider(provider)?.capabilities();
+        if let Some(mode) = mode {
+            if !caps.permission_modes.iter().any(|m| m == mode) {
+                bail!(
+                    "{} does not support permission_mode `{mode}`; choose from {}",
+                    provider.as_str(),
+                    caps.permission_modes.join(", ")
+                );
+            }
+        }
+        if !caps.models || (model.is_none() && effort.is_none()) {
+            return Ok(());
+        }
+        let models = self.list_models(provider).await?;
+        let selected = models
+            .iter()
+            .find(|m| model.map_or(m.is_default, |id| m.id == id))
+            .ok_or_else(|| {
+                anyhow!(
+                    "{} model `{}` unavailable; name a model from list_agents",
+                    provider.as_str(),
+                    model.unwrap_or("default")
+                )
+            })?;
+        if let Some(e) = effort {
+            if !selected.efforts.iter().any(|v| v == e) {
+                let choices = if selected.efforts.is_empty() {
+                    "omit effort".into()
+                } else {
+                    format!("choose from {}", selected.efforts.join(", "))
+                };
+                bail!(
+                    "model `{}` does not support effort `{e}`; {choices}",
+                    selected.id
+                );
+            }
+        }
+        Ok(())
+    }
+
     /// Start a worker, hired as `specialist` if given. A feature owner's
     /// workers join its team. A guest of a meeting is sent no brief: the
     /// meeting's agenda is its first message.
@@ -646,6 +699,15 @@ impl Manager {
         {
             bail!("the user's load balancer settings forbid `{entry}`; pick another agent or model from list_agents");
         }
+        let effort = spec.effort.filter(|e| !e.is_empty());
+        let mode = spec.permission_mode.filter(|m| !m.is_empty());
+        self.validate_worker_settings(
+            provider,
+            model.as_deref(),
+            effort.as_deref(),
+            mode.as_deref(),
+        )
+        .await?;
         let cwd = self.worker_cwd(&orch, spec.cwd.as_deref())?;
         // Permission and sandbox modes only mean something to the same agent.
         let same_agent = provider == orch.provider && agent == orch.agent;
@@ -658,9 +720,11 @@ impl Manager {
                 group: orch.group.clone(),
                 // An orchestra never spans two workspaces.
                 workspace: Some(orch.workspace.clone()),
-                model,
-                effort: spec.effort.filter(|e| !e.is_empty()),
-                permission_mode: orch.permission_mode.clone().filter(|_| same_agent),
+                model: model.clone(),
+                effort: effort.clone(),
+                permission_mode: mode
+                    .clone()
+                    .or_else(|| orch.permission_mode.clone().filter(|_| same_agent)),
                 sandbox_mode: orch.sandbox_mode.clone().filter(|_| same_agent),
                 worktree: spec
                     .branch
@@ -675,6 +739,26 @@ impl Manager {
                 ..Default::default()
             })
             .await?;
+        // Startup emits settings through the same queue as later changes.
+        // Compare before joining the team or dispatching a first prompt.
+        self.flush_events().await?;
+        let session = self.get_session(&session.id)?;
+        for (field, requested, actual) in [
+            ("model", model, &session.model),
+            ("effort", effort, &session.effort),
+            ("permission_mode", mode, &session.permission_mode),
+        ] {
+            if let Some(want) = requested {
+                if actual.as_ref() != Some(&want) {
+                    let _ = self.delete(&session.id, false).await;
+                    bail!(
+                        "{} {field} mismatch: requested `{want}`, applied `{}`; task not sent",
+                        label(&session),
+                        actual.as_deref().unwrap_or("default")
+                    );
+                }
+            }
+        }
         // Deleted while the worker started: it goes too, rather than be left
         // pointing at an orchestrator that is gone.
         match self.get_session(orchestrator) {
@@ -716,6 +800,7 @@ impl Manager {
         if guest_of.is_none() {
             self.dispatch(orchestrator, &session.id, spec.prompt)
                 .await?;
+            self.flush_events().await?;
         }
         self.get_session(&session.id)
     }

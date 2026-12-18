@@ -5,6 +5,7 @@
 //! native protocols into these types; the [`manager::Manager`] owns sessions,
 //! persists events through a [`store::Store`] and fans them out to clients.
 
+pub mod acp_policy;
 pub mod autonomy;
 pub mod css;
 pub mod event;

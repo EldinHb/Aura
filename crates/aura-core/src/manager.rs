@@ -80,9 +80,12 @@ struct Runtime {
 
 /// An event on its way to the manager, with the driver it came from; none
 /// for the events the manager publishes itself.
-struct Sourced {
-    driver: Option<u64>,
-    event: Event,
+// Almost every message is an event. Boxing each streamed delta to save
+// space for the occasional flush would add an allocation on the hot path.
+#[allow(clippy::large_enum_variant)]
+enum Sourced {
+    Event { driver: Option<u64>, event: Event },
+    Flush(tokio::sync::oneshot::Sender<()>),
 }
 
 /// See [`Manager::on_scheduled_task_changed`].
@@ -348,6 +351,10 @@ impl Manager {
     }
 
     pub fn set_setting(&self, key: &str, value: &str) -> Result<()> {
+        if key.starts_with(crate::acp_policy::PREFIX) {
+            serde_json::from_str::<crate::acp_policy::ApprovalPolicy>(value)
+                .map_err(|e| anyhow!("invalid ACP approval policy: {e}"))?;
+        }
         self.inner.store.set_setting(key, value)
     }
 
@@ -1683,7 +1690,7 @@ impl Manager {
         let s = self.with_instructions(&s)?;
         let tx = self.inner.sink.clone();
         let sink = EventSink::new(move |event| {
-            tx.send(Sourced {
+            tx.send(Sourced::Event {
                 driver: Some(generation),
                 event,
             })
@@ -1733,7 +1740,7 @@ impl Manager {
 
     /// Route an event through the same path drivers use (persist + state + broadcast).
     fn publish(&self, event: Event) {
-        let _ = self.inner.sink.send(Sourced {
+        let _ = self.inner.sink.send(Sourced::Event {
             driver: None,
             event,
         });
@@ -1822,11 +1829,28 @@ impl Manager {
         stored.map(|()| updated)
     }
 
+    /// Wait for settings already reported by a driver without guessing how
+    /// long the event loop needs to persist them.
+    async fn flush_events(&self) -> Result<()> {
+        let (done, ready) = tokio::sync::oneshot::channel();
+        self.inner
+            .sink
+            .send(Sourced::Flush(done))
+            .map_err(|_| anyhow!("event loop stopped"))?;
+        ready.await?;
+        Ok(())
+    }
+
     fn spawn_event_loop(&self, mut rx: mpsc::UnboundedReceiver<Sourced>) {
         let me = self.clone();
         tokio::spawn(async move {
-            while let Some(Sourced { driver, event }) = rx.recv().await {
-                me.handle_event(event, driver);
+            while let Some(msg) = rx.recv().await {
+                match msg {
+                    Sourced::Event { driver, event } => me.handle_event(event, driver),
+                    Sourced::Flush(done) => {
+                        let _ = done.send(());
+                    }
+                }
             }
         });
     }

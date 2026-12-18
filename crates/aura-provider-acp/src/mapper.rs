@@ -43,6 +43,7 @@ struct PendingPermission {
 struct AgentState {
     agent: Value,
     modes: Option<Value>,
+    auto_approve: bool,
     config_options: Vec<Value>,
     commands: Vec<Value>,
     title: Option<String>,
@@ -216,7 +217,7 @@ impl SessionMapper {
                 if let Some(Value::Object(m)) = self.state.modes.as_mut() {
                     m.insert("currentModeId".into(), json!(id));
                 }
-                vec![self.setting(Setting::PermissionMode(id)), self.info_event()]
+                self.mode_events(&id)
             }
             "config_option_update" => self.set_config_options(arr(update, "configOptions")),
             "session_info_update" => {
@@ -369,6 +370,48 @@ impl SessionMapper {
 
     // ------------------------------------------------------------ permissions
 
+    /// Keep tool activity in the transcript even when no approval card is
+    /// needed. Prefer a single-use grant so switching back takes effect.
+    pub(crate) fn handle_permission(
+        &mut self,
+        rpc_id: Value,
+        params: &Value,
+        policy: &acp_policy::ApprovalPolicy,
+    ) -> (Vec<Event>, Option<Value>) {
+        let call = &params["toolCall"];
+        // ACP updates may give only the id of a previously announced tool.
+        let kind = call["kind"]
+            .as_str()
+            .or_else(|| {
+                self.tools
+                    .get(call["toolCallId"].as_str()?)?
+                    .raw
+                    .get("kind")?
+                    .as_str()
+            })
+            .unwrap_or_default();
+        if self.state.auto_approve || policy.allows(kind) {
+            let options = params["options"]
+                .as_array()
+                .map(Vec::as_slice)
+                .unwrap_or_default();
+            if let Some(id) = ["allow_once", "allow_always"].iter().find_map(|kind| {
+                options.iter().find(|o| o["kind"] == *kind)?["optionId"]
+                    .as_str()
+                    .filter(|id| !id.is_empty())
+            }) {
+                let mut events = self.close_stream();
+                events.extend(self.tool_update(call).1);
+                return (
+                    events,
+                    Some(json!({"outcome":{"outcome":"selected","optionId":id}})),
+                );
+            }
+        }
+        // No recognized allow option: leave the request pending for the user.
+        (self.permission_request(rpc_id, params), None)
+    }
+
     pub fn permission_request(&mut self, rpc_id: Value, params: &Value) -> Vec<Event> {
         let tool_call = params.get("toolCall").cloned().unwrap_or(Value::Null);
         let mut out = self.close_stream();
@@ -501,7 +544,11 @@ impl SessionMapper {
     /// `session/resume` response.
     pub fn session_state(&mut self, res: &Value) -> Vec<Event> {
         let mut out = vec![];
-        if let Some(modes) = res.get("modes").filter(|m| m.is_object()) {
+        if let Some(modes) = res.get("modes").filter(|m| {
+            m["availableModes"]
+                .as_array()
+                .is_some_and(|a| !a.is_empty())
+        }) {
             self.state.modes = Some(modes.clone());
             if let Some(id) = str_of(modes, "currentModeId") {
                 out.push(self.setting(Setting::PermissionMode(id)));
@@ -519,6 +566,20 @@ impl SessionMapper {
         out
     }
 
+    /// Some agents return only the changed options to set_config_option.
+    /// Keep the effort choices available after switching models.
+    pub(crate) fn merge_config_options(&mut self, changes: &[Value]) -> Vec<Event> {
+        let mut options = std::mem::take(&mut self.state.config_options);
+        for change in changes {
+            if let Some(old) = options.iter_mut().find(|o| o["id"] == change["id"]) {
+                *old = change.clone();
+            } else {
+                options.push(change.clone());
+            }
+        }
+        self.set_config_options(options)
+    }
+
     pub fn set_config_options(&mut self, options: Vec<Value>) -> Vec<Event> {
         self.state.config_options = options;
         let mut out = vec![];
@@ -533,7 +594,7 @@ impl SessionMapper {
                 out.push(self.setting(setting(v)));
             }
         }
-        if self.state.modes.is_none() {
+        if self.state.modes.is_none() && !self.state.auto_approve {
             if let Some(v) = self
                 .config_option("mode")
                 .and_then(|o| str_of(o, "currentValue"))
@@ -557,6 +618,60 @@ impl SessionMapper {
         self.state.modes.is_some()
     }
 
+    pub(crate) fn offers_mode(&self, mode: &str) -> bool {
+        self.state
+            .modes
+            .as_ref()
+            .and_then(|m| m["availableModes"].as_array())
+            .is_some_and(|options| options.iter().any(|o| o["id"] == mode))
+    }
+
+    fn has_native_mode(&self) -> bool {
+        self.has_modes() || self.config_option("mode").is_some()
+    }
+
+    fn can_auto_approve(&self) -> bool {
+        self.state.agent["id"] == "antigravity" || !self.has_native_mode()
+    }
+
+    fn mode_events(&self, native: &str) -> Vec<Event> {
+        let mode = if self.state.auto_approve {
+            "auto-approve"
+        } else {
+            native
+        };
+        vec![
+            self.setting(Setting::PermissionMode(mode.into())),
+            self.info_event(),
+        ]
+    }
+
+    /// The local policy is never enabled by an agent notification. Disable it
+    /// before requesting a native mode, even if the agent later refuses it.
+    pub(crate) fn select_mode(&mut self, mode: &str) -> (bool, Vec<Event>) {
+        if mode == "auto-approve" && self.can_auto_approve() {
+            self.state.auto_approve = true;
+            return (true, self.mode_events(mode));
+        }
+        let was_auto = std::mem::take(&mut self.state.auto_approve);
+        if mode == "default" && !self.has_native_mode() {
+            return (true, self.mode_events(mode));
+        }
+        if was_auto {
+            let native = self.native_mode().unwrap_or("default");
+            return (false, self.mode_events(native));
+        }
+        (false, vec![])
+    }
+
+    fn native_mode(&self) -> Option<&str> {
+        self.state
+            .modes
+            .as_ref()
+            .and_then(|m| m["currentModeId"].as_str())
+            .or_else(|| self.config_option("mode")?["currentValue"].as_str())
+    }
+
     fn setting(&self, setting: Setting) -> Event {
         Event::SettingChanged {
             session_id: self.sid(),
@@ -573,7 +688,8 @@ impl SessionMapper {
             info: json!({
                 "kind": "acp_session",
                 "agent": self.state.agent,
-                "current_mode": modes.and_then(|m| m.get("currentModeId")).cloned().unwrap_or(Value::Null),
+                "current_mode": if self.state.auto_approve { Some("auto-approve") } else { self.native_mode() },
+                "can_auto_approve": self.can_auto_approve(),
                 "modes": modes.and_then(|m| m.get("availableModes")).cloned().unwrap_or(json!([])),
                 "config_options": self.state.config_options,
                 "commands": self.state.commands.iter().map(|c| json!({

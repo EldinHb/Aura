@@ -1212,9 +1212,10 @@ mod tests {
                             {"reasoningEffort":"ultra"},{"reasoningEffort":"persistent"}]
                     }]}),
                     "thread/start" => {
-                        json!({"thread":{"id":req["id"].to_string()},"reasoningEffort":"medium"})
+                        json!({"thread":{"id":req["id"].to_string()},"reasoningEffort":"medium",
+                            "approvalPolicy":"on-request", "model":"gpt-6.3-astra"})
                     }
-                    "turn/start" => json!({}),
+                    "turn/start" | "thread/unsubscribe" => json!({}),
                     other => panic!("unexpected request {other}"),
                 };
                 let response = json!({"id":req["id"],"result":result});
@@ -1258,11 +1259,53 @@ mod tests {
         let model = &models[0];
         assert_eq!(model.default_effort.as_deref(), Some("low"));
         assert_eq!(model.efforts, ["high", "xhigh", "ultra", "persistent"]);
+        for (field, value) in [
+            ("model", "wrong"),
+            ("effort", "impossible"),
+            ("permission_mode", "bogus"),
+        ] {
+            let mut opts = json!({"agent":"codex","prompt":"should never run","model":model.id});
+            opts[field] = json!(value);
+            let error = manager
+                .start_worker(&owner.id, serde_json::from_value(opts).unwrap())
+                .await
+                .unwrap_err();
+            assert!(error.to_string().contains(value), "{error}");
+            if field != "permission_mode" {
+                assert_eq!(received.recv().await.unwrap()["method"], "model/list");
+            }
+        }
+        // A valid mode that the server substitutes must fail before turn/start.
+        let error = manager
+            .start_worker(
+                &owner.id,
+                WorkerSpec {
+                    agent: "codex".into(),
+                    prompt: "do not dispatch".into(),
+                    permission_mode: Some("never".into()),
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap_err();
+        assert!(
+            error.to_string().contains("permission_mode mismatch"),
+            "{error}"
+        );
+        assert_eq!(
+            received.recv().await.unwrap()["params"]["approvalPolicy"],
+            "never"
+        );
+        assert_eq!(
+            received.recv().await.unwrap()["method"],
+            "thread/unsubscribe"
+        );
         for effort in &model.efforts {
             let spec = WorkerSpec {
                 agent: "codex".into(),
                 model: Some(model.id.clone()),
                 effort: Some(effort.clone()),
+                permission_mode: Some("on-request".into()),
                 prompt: "Build it".into(),
                 ..Default::default()
             };
@@ -1281,8 +1324,11 @@ mod tests {
                 manager.start_worker(&owner.id, spec).await.unwrap()
             };
             assert_eq!(worker.effort.as_ref(), Some(effort));
+            assert_eq!(received.recv().await.unwrap()["method"], "model/list");
             let thread = received.recv().await.unwrap();
             assert_eq!(thread["method"], "thread/start");
+            assert_eq!(thread["params"]["approvalPolicy"], "on-request");
+            assert_eq!(worker.permission_mode.as_deref(), Some("on-request"));
             assert_eq!(
                 thread["params"]["config"]["model_reasoning_effort"],
                 *effort
