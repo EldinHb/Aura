@@ -1139,11 +1139,23 @@ impl Manager {
         name: &str,
         params: serde_json::Value,
     ) -> Result<serde_json::Value> {
+        // Like a message: the agent is not stopped under an action (compact,
+        // review, ...) while it is on its way to a turn.
         let driver = {
             let _gate = self.gate(id).await;
-            self.ensure_driver(id, false).await?
+            let driver = self.ensure_driver(id, false).await?;
+            if let Some(rt) = self.inner.runtimes.lock().get_mut(id) {
+                rt.awaiting_turn = Some(std::time::Instant::now());
+            }
+            driver
         };
-        driver.action(name, params).await
+        let done = driver.action(name, params).await;
+        if done.is_err() {
+            if let Some(rt) = self.inner.runtimes.lock().get_mut(id) {
+                rt.awaiting_turn = None;
+            }
+        }
+        done
     }
 
     /// Dismiss the notices of one session, or of every session when `id` is None.

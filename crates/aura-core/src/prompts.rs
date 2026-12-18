@@ -459,7 +459,9 @@ pub fn join(parts: &[PromptPart]) -> String {
 /// The global prompt, [`FORMAT_PROMPT`], the agent's and the session's own
 /// prompt, with their conditional blocks evaluated for `ctx`, trimmed,
 /// without empty ones and with placeholders filled in. `agent` is the
-/// per-agent prompt, if any; `agent_name` the agent's name.
+/// per-agent prompt, if any; `behaviours` the behaviours' text, its
+/// conditions already evaluated (see [`behaviours_text`]); `agent_name` the
+/// agent's name.
 pub fn user_parts(
     global: &str,
     global_source: PromptSource,
@@ -479,28 +481,38 @@ pub fn user_parts(
         .as_deref()
         .filter(|e| !e.is_empty())
         .unwrap_or("default");
+    // (part, whether its conditions are still to evaluate): Aura's text has
+    // none, and the behaviours were evaluated one by one.
     [
-        Some(PromptPart::new("Global prompt", global_source, global)),
-        Some(PromptPart::new(
-            "Formatting",
-            PromptSource::Aura,
-            FORMAT_PROMPT,
+        Some((
+            PromptPart::new("Global prompt", global_source, global),
+            true,
         )),
-        agent.map(|a| PromptPart::new(format!("{agent_name} prompt"), PromptSource::User, a)),
-        Some(PromptPart::new(
-            "Behaviours",
-            PromptSource::User,
-            behaviours,
+        Some((
+            PromptPart::new("Formatting", PromptSource::Aura, FORMAT_PROMPT),
+            false,
         )),
-        session
-            .system_prompt
-            .as_deref()
-            .map(|p| PromptPart::new("Session prompt", PromptSource::User, p)),
+        agent.map(|a| {
+            (
+                PromptPart::new(format!("{agent_name} prompt"), PromptSource::User, a),
+                true,
+            )
+        }),
+        Some((
+            PromptPart::new("Behaviours", PromptSource::User, behaviours),
+            false,
+        )),
+        session.system_prompt.as_deref().map(|p| {
+            (
+                PromptPart::new("Session prompt", PromptSource::User, p),
+                true,
+            )
+        }),
     ]
     .into_iter()
     .flatten()
-    .map(|mut p| {
-        if p.source != PromptSource::Aura {
+    .map(|(mut p, evaluate)| {
+        if evaluate {
             p.text = conditions::apply(&p.text, ctx);
         }
         p

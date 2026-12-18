@@ -38,19 +38,20 @@ pub struct AgentFileSaved {
 #[derive(Debug, Clone)]
 pub struct Env {
     pub home: PathBuf,
-    /// `$CODEX_HOME`, else `~/.codex`.
+    /// `$CODEX_HOME` when absolute, else `~/.codex`.
     pub codex_home: PathBuf,
-    /// `$XDG_CONFIG_HOME`, else `~/.config`.
+    /// `$XDG_CONFIG_HOME` when absolute, else `~/.config`.
     pub config: PathBuf,
 }
 
 impl Env {
     pub fn from_process() -> Option<Self> {
         let home = dirs::home_dir()?;
+        // A relative one would depend on the daemon's working directory.
         let var = |k: &str| {
             std::env::var_os(k)
-                .filter(|v| !v.is_empty())
                 .map(PathBuf::from)
+                .filter(|p| p.is_absolute())
         };
         Some(Self {
             codex_home: var("CODEX_HOME").unwrap_or_else(|| home.join(".codex")),
@@ -190,8 +191,9 @@ pub fn list(env: &Env, installed: &[(String, String)]) -> Result<Vec<AgentFile>>
 
 /// Save file `id` with `content`, creating it and its directory if missing.
 /// Unless `force`, nothing is written when the file on disk is no longer
-/// `expected` (`None`: it did not exist). Written atomically, through a
-/// symlink to the file it points at.
+/// `expected` (`None`: it did not exist). Symlinks are followed, as dotfiles
+/// setups use them, to a regular file of the user's own or to none yet;
+/// the file is written atomically, one save at a time.
 pub fn write(
     env: &Env,
     installed: &[(String, String)],
@@ -203,20 +205,21 @@ pub fn write(
     let Some(k) = known(env).into_iter().find(|k| k.id == id) else {
         bail!("unknown agent instruction file `{id}`");
     };
-    let current = read(&k.path)?;
+    let target = resolve(&k.path)?;
+    let lock = save_lock(&target);
+    let _saving = lock.lock();
+    let current = read(&target)?;
     if !force && current.as_deref() != expected {
         return Ok(AgentFileSaved {
             saved: false,
             file: view(&k, installed, current),
         });
     }
-    let target = match std::fs::symlink_metadata(&k.path) {
-        Ok(m) if m.file_type().is_symlink() => std::fs::canonicalize(&k.path)
-            .with_context(|| format!("follow the link {}", k.path.display()))?,
-        _ => k.path.clone(),
-    };
     let dir = target.parent().context("the file has no directory")?;
     std::fs::create_dir_all(dir).with_context(|| format!("create {}", dir.display()))?;
+    if !std::fs::metadata(dir).is_ok_and(|m| m.is_dir()) {
+        bail!("{} is not a directory", dir.display());
+    }
     replace(&target, content.as_bytes()).with_context(|| format!("save {}", target.display()))?;
     Ok(AgentFileSaved {
         saved: true,
@@ -224,23 +227,74 @@ pub fn write(
     })
 }
 
-/// Write `path` whole or not at all: into a new file beside it, then
-/// renamed over it, keeping its permissions.
+/// Where `path` leads through its symlinks, when that is a regular file owned
+/// by this user, or nothing yet.
+fn resolve(path: &Path) -> Result<PathBuf> {
+    let mut p = path.to_path_buf();
+    for _ in 0..40 {
+        let m = match std::fs::symlink_metadata(&p) {
+            Ok(m) => m,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(p),
+            Err(e) => return Err(e).with_context(|| format!("read {}", p.display())),
+        };
+        if m.file_type().is_symlink() {
+            let to = std::fs::read_link(&p).with_context(|| format!("follow {}", p.display()))?;
+            p = match p.parent() {
+                Some(dir) if to.is_relative() => dir.join(to),
+                _ => to,
+            };
+            continue;
+        }
+        if !m.is_file() {
+            bail!("{} is not a regular file", p.display());
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt;
+            // SAFETY: geteuid cannot fail and touches no memory.
+            if m.uid() != unsafe { libc::geteuid() } {
+                bail!("{} belongs to another user", p.display());
+            }
+        }
+        return Ok(p);
+    }
+    bail!("{} has too many links", path.display())
+}
+
+/// One lock per file written, so saves to it do not interleave.
+fn save_lock(target: &Path) -> std::sync::Arc<parking_lot::Mutex<()>> {
+    static LOCKS: std::sync::LazyLock<
+        parking_lot::Mutex<
+            std::collections::HashMap<PathBuf, std::sync::Arc<parking_lot::Mutex<()>>>,
+        >,
+    > = std::sync::LazyLock::new(Default::default);
+    LOCKS
+        .lock()
+        .entry(target.to_path_buf())
+        .or_default()
+        .clone()
+}
+
+/// Write `path` whole or not at all: into a new file beside it, readable by
+/// this user only until it has `path`'s permissions, then renamed over it.
 fn replace(path: &Path, content: &[u8]) -> std::io::Result<()> {
     static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let name = path.file_name().unwrap_or_default().to_string_lossy();
     let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let tmp = path.with_file_name(format!(".{name}.aura-{}-{n}.tmp", std::process::id()));
+    let mut open = std::fs::OpenOptions::new();
+    open.write(true).create_new(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut open, 0o600);
+    let mut f = open.open(&tmp)?;
     let result = (|| {
-        let mut f = std::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&tmp)?;
+        match std::fs::metadata(path) {
+            Ok(m) => f.set_permissions(m.permissions())?,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(e),
+        }
         f.write_all(content)?;
         f.sync_all()?;
-        if let Ok(m) = std::fs::metadata(path) {
-            std::fs::set_permissions(&tmp, m.permissions())?;
-        }
         std::fs::rename(&tmp, path)
     })();
     if result.is_err() {
@@ -293,5 +347,32 @@ mod tests {
                 .saved
         );
         assert!(write(&env, &installed, "../../etc/passwd", "x", None, true).is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_link_to_a_directory_or_a_non_regular_file_is_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let env = Env {
+            home: dir.path().into(),
+            codex_home: dir.path().join(".codex"),
+            config: dir.path().join(".config"),
+        };
+        let claude = dir.path().join(".claude");
+        std::fs::create_dir_all(&claude).unwrap();
+        let file = claude.join("CLAUDE.md");
+        for target in [dir.path().join("elsewhere"), PathBuf::from("/dev/null")] {
+            std::fs::create_dir_all(dir.path().join("elsewhere")).unwrap();
+            let _ = std::fs::remove_file(&file);
+            std::os::unix::fs::symlink(&target, &file).unwrap();
+            let err = write(&env, &[], "claude", "x", None, true).unwrap_err();
+            assert!(err.to_string().contains("not a regular file"), "{err:#}");
+        }
+        // A link to a file not made yet is followed: the file is made there.
+        let _ = std::fs::remove_file(&file);
+        let real = dir.path().join("dotfiles/CLAUDE.md");
+        std::os::unix::fs::symlink(&real, &file).unwrap();
+        assert!(write(&env, &[], "claude", "x", None, false).unwrap().saved);
+        assert_eq!(std::fs::read_to_string(real).unwrap(), "x");
     }
 }

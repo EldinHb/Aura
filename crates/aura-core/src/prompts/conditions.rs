@@ -248,8 +248,9 @@ impl Parser {
     fn line(&mut self, at: usize, line: &str) {
         let content = line.trim_end_matches(['\n', '\r']);
         let mut i = 0;
-        // The next `}}` at or after where it was last looked for.
-        let mut close: Option<usize> = None;
+        // The next `}}` at or after where it was last looked for; `Some(None)`
+        // when the line has none left.
+        let mut close: Option<Option<usize>> = None;
         // Only blanks so far on the line: a tag may still be alone on it.
         let mut blank_before = true;
         while let Some(k) = content[i..].find("{{") {
@@ -264,11 +265,13 @@ impl Parser {
                 i = open + 2;
                 continue;
             }
+            // Once a line has no `}}` left, the rest of it is not searched again.
             let end = match close {
-                Some(c) if c >= open + 2 => Some(c),
+                Some(None) => None,
+                Some(Some(c)) if c >= open + 2 => Some(c),
                 _ => content[open + 2..].find("}}").map(|c| c + open + 2),
             };
-            close = end;
+            close = Some(end);
             let parsed = end.and_then(|e| tag(&content[open + 2..e]).map(|t| (e, t)));
             let Some((end, t)) = parsed else {
                 let excerpt: String = content[open..].chars().take(40).collect();
