@@ -281,7 +281,8 @@ impl ModOps {
                 } else {
                     let input: aura_core::Input =
                         serde_json::from_value(json!({"text": text})).map_err(ModError::failed)?;
-                    host.manager.send(&sid, input).await?;
+                    // A mod's message: its turn is news only if it changes something.
+                    host.manager.send_from_aura(&sid, input).await?;
                     Ok(json!(true))
                 }
             }

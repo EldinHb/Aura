@@ -1,74 +1,1229 @@
-//! The user's work actions (`work.*`) and the facts mods report.
+//! Work states (see [`crate::work`]): the facts the manager keeps on each
+//! session, their derivation into `work_state`, the user's work actions
+//! (`work.*`) and the facts mods report.
 
 use super::*;
-use crate::work::WorkError;
-use chrono::{DateTime, Utc};
+use crate::work::{self as wk, Cause, Inputs, Origin, TreePr, WorkError, WorkerView};
+use chrono::{DateTime, Duration, Utc};
+
+/// Feature-record namespace of what a turn did in git, by `session:turn`.
+const WORK_TURNS: &str = "work_turns";
+/// Most files a turn's record keeps, by churn.
+const RECORD_FILES: usize = 200;
+/// How deep a session tree is followed.
+const MAX_DEPTH: usize = 16;
+
+/// What a qualifying turn did in git, kept for `work.result`.
+#[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
+struct TurnRecord {
+    head_before: Option<String>,
+    head_after: Option<String>,
+    branch: Option<String>,
+    file_stats: Vec<FileStat>,
+    files: u32,
+    added: u64,
+    deleted: u64,
+    files_truncated: bool,
+    commits: u32,
+}
 
 impl Manager {
-    /// Accept the session's work (`work.accept`). With `force`, also when a
-    /// blocker holds it in `needs_you` (never with something pending).
-    pub async fn work_accept(&self, id: &str, force: bool) -> Result<Session> {
-        let _ = force;
-        self.known(id)
+    // ------------------------------------------------------------ derivation
+
+    /// Work out the work state of `id` again, then of each session above it.
+    pub(super) fn refresh_work(&self, id: &str, cause: Cause) {
+        let _work = self.inner.work.lock();
+        let mut cur = Some(id.to_string());
+        let mut seen = HashSet::new();
+        while let Some(c) = cur.filter(|c| seen.insert(c.clone()) && seen.len() <= MAX_DEPTH) {
+            self.derive_one(&c, cause);
+            cur = self
+                .get_session(&c)
+                .ok()
+                .and_then(|s| s.orchestrator_id.clone());
+        }
     }
 
-    /// Undo the user's Accept (`work.unaccept`).
-    pub fn work_unaccept(&self, id: &str) -> Result<Session> {
-        self.known(id)
+    /// Work out every session's work state again, workers before their leaders.
+    pub(super) fn refresh_all_work(&self, cause: Cause) {
+        let _work = self.inner.work.lock();
+        let all = self.list_sessions();
+        let by_id: HashMap<&str, &Session> = all.iter().map(|s| (s.id.as_str(), s)).collect();
+        let depth = |s: &Session| {
+            let mut d = 0;
+            let mut cur = s.orchestrator_id.as_deref();
+            while let Some(o) = cur.filter(|_| d < MAX_DEPTH) {
+                d += 1;
+                cur = by_id.get(o).and_then(|p| p.orchestrator_id.as_deref());
+            }
+            d
+        };
+        let mut order: Vec<(usize, &Session)> = all.iter().map(|s| (depth(s), s)).collect();
+        order.sort_by_key(|o| std::cmp::Reverse(o.0));
+        for (_, s) in order {
+            self.derive_one(&s.id, cause);
+        }
     }
 
-    /// Park the session until `until`, or until brought back (`work.later`).
-    pub fn work_later(&self, id: &str, until: Option<DateTime<Utc>>) -> Result<Session> {
-        let _ = until;
-        self.known(id)
+    /// Derive one session's work state from its facts and the runtime;
+    /// store it and announce a change. Called with `work` held.
+    fn derive_one(&self, id: &str, cause: Cause) {
+        let Ok(s) = self.get_session(id) else { return };
+        let inputs = self.work_inputs(&s);
+        let under = wk::derive(&s, &inputs);
+        // Later wakes early for a new reason to need the user (§2.3).
+        let woke = {
+            let mut rts = self.inner.runtimes.lock();
+            let rt = rts.entry(id.to_string()).or_default();
+            let kind = under.1.kind();
+            let woke = s.later.is_some()
+                && cause != Cause::Restore
+                && under.0 == WorkState::NeedsYou
+                && rt.work_basis.is_some_and(|(state, k, pending)| {
+                    state != WorkState::NeedsYou || k != kind || s.pending_count > pending
+                });
+            rt.work_basis = Some((under.0, kind, s.pending_count));
+            woke
+        };
+        let now = crate::now();
+        let mut announce = None;
+        let _ = self.change_session(id, false, |x| {
+            if woke {
+                x.later = None;
+            }
+            let (to, reason) = wk::with_later(x, under.clone());
+            if to == x.work_state && reason == x.work_reason && x.work_since.is_some() {
+                return woke;
+            }
+            let from = x.work_state;
+            let from_reason = std::mem::replace(&mut x.work_reason, reason.clone());
+            let new_kind = to == WorkState::NeedsYou && from_reason.kind() != reason.kind();
+            if from != to || new_kind || x.work_since.is_none() {
+                x.work_since = Some(now);
+            }
+            if to == WorkState::Done {
+                if from != WorkState::Done || x.done_at.is_none() {
+                    x.done_at = Some(now);
+                }
+            } else {
+                x.done_at = None;
+            }
+            x.work_state = to;
+            if wk::announces(from, &from_reason, to, &reason) {
+                announce = Some((from, to, reason));
+            }
+            true
+        });
+        if let Some((from, to, reason)) = announce {
+            let cause = if woke { Cause::Event } else { cause };
+            self.announce_work(&s, from, to, reason, cause, now);
+        }
     }
 
-    /// Bring a parked session back (`work.bring_back`).
-    pub fn work_bring_back(&self, id: &str) -> Result<Session> {
-        self.known(id)
+    /// Emit `WorkChanged` and keep it in the work log.
+    fn announce_work(
+        &self,
+        s: &Session,
+        from: WorkState,
+        to: WorkState,
+        reason: WorkReason,
+        cause: Cause,
+        at: DateTime<Utc>,
+    ) {
+        let leader_id = self.leader_of(&s.id);
+        let worker = leader_id != s.id;
+        let notify = wk::notifies(cause, worker, to, &reason);
+        let target = notify.then(|| self.work_target(&s.id, &reason));
+        let entry = wk::WorkLogEntry {
+            session_id: s.id.clone(),
+            leader_id: leader_id.clone(),
+            at,
+            from,
+            to,
+            reason: reason.clone(),
+        };
+        if let Err(e) = self.inner.store.append_work_log(&entry) {
+            tracing::warn!("keep work change of {}: {e:#}", s.id);
+        }
+        self.broadcast(Event::WorkChanged {
+            session_id: s.id.clone(),
+            leader_id,
+            from,
+            to,
+            reason,
+            at,
+            notify,
+            target,
+        });
     }
 
-    /// Clear the session's blocker (`work.dismiss`).
-    pub fn work_dismiss(&self, id: &str) -> Result<Session> {
-        self.known(id)
+    /// The top of the session's tree: itself for a leader.
+    pub(super) fn leader_of(&self, id: &str) -> String {
+        let mut top = id.to_string();
+        for _ in 0..MAX_DEPTH {
+            match self.get_session(&top).ok().and_then(|s| s.orchestrator_id) {
+                Some(o) if self.get_session(&o).is_ok() => top = o,
+                _ => break,
+            }
+        }
+        top
+    }
+
+    /// The card a notification for `reason` on `id` opens: for a worker
+    /// that needs the user, the card on that worker.
+    fn work_target(&self, id: &str, reason: &WorkReason) -> WorkTarget {
+        let mut session_id = id.to_string();
+        let mut reason = reason.clone();
+        for _ in 0..MAX_DEPTH {
+            if !matches!(reason, WorkReason::WorkerNeedsYou { .. }) {
+                break;
+            }
+            let Some(w) = self
+                .workers_of(&session_id)
+                .into_iter()
+                .find(|w| !w.archived && w.work_state == WorkState::NeedsYou)
+            else {
+                break;
+            };
+            session_id = w.id;
+            reason = w.work_reason;
+        }
+        WorkTarget::Session {
+            session_id,
+            card: wk::card_for(&reason),
+        }
+    }
+
+    /// What the derivation of `s` reads besides its own facts.
+    fn work_inputs(&self, s: &Session) -> Inputs {
+        let (pending, live) = {
+            let rts = self.inner.runtimes.lock();
+            match rts.get(&s.id) {
+                Some(rt) => {
+                    let approval = rt
+                        .pending_approvals
+                        .values()
+                        .min_by_key(|a| a.created_at)
+                        .map(|a| {
+                            (
+                                a.created_at,
+                                WorkReason::Approval {
+                                    title: wk::clip(&a.title, 120),
+                                },
+                            )
+                        });
+                    let question = rt
+                        .pending_inputs
+                        .values()
+                        .min_by_key(|r| r.created_at)
+                        .map(|r| {
+                            let text = r
+                                .questions
+                                .first()
+                                .map(|q| wk::clip(&wk::first_line(&q.question), 120))
+                                .unwrap_or_default();
+                            (r.created_at, WorkReason::Question { text })
+                        });
+                    let pending = [approval, question]
+                        .into_iter()
+                        .flatten()
+                        .min_by_key(|(at, _)| *at)
+                        .map(|(_, r)| r);
+                    let live = rt.current_turn.is_some()
+                        || rt
+                            .awaiting_turn
+                            .is_some_and(|t| t.elapsed() < idle::AWAITING_TURN_LIMIT);
+                    (pending, live)
+                }
+                None => (None, false),
+            }
+        };
+        let running = s.mode == SessionMode::Structured
+            && (s.status == SessionStatus::Running || live || self.aura_in_flight(&s.id));
+        let feature_ask = s
+            .feature_owner
+            .then(|| self.feature(&s.id).ok())
+            .flatten()
+            .and_then(|f| {
+                f.questions
+                    .iter()
+                    .filter(|q| q.open())
+                    .min_by_key(|q| q.asked_at)
+                    .map(|q| {
+                        let title = wk::clip(&wk::first_line(&q.question), 120);
+                        if q.kind == crate::features::QuestionKind::Checkpoint {
+                            WorkReason::Checkpoint { title }
+                        } else {
+                            WorkReason::Decision { title }
+                        }
+                    })
+            });
+        let workers = self
+            .workers_of(&s.id)
+            .into_iter()
+            .filter(|w| !w.archived)
+            .map(|w| WorkerView {
+                id: w.id,
+                title: w.title,
+                state: w.work_state,
+                reason: w.work_reason,
+            })
+            .collect();
+        let prs = self
+            .tree(&s.id)
+            .into_iter()
+            .flat_map(|m| {
+                let busy = m.status == SessionStatus::Running;
+                m.prs.into_iter().map(move |pr| TreePr { pr, busy })
+            })
+            .collect();
+        Inputs {
+            pending,
+            feature_ask,
+            running,
+            workers,
+            prs,
+        }
+    }
+
+    /// `id` and every session under it that is not archived (`id` even if it is).
+    fn tree(&self, id: &str) -> Vec<Session> {
+        let Ok(root) = self.get_session(id) else {
+            return vec![];
+        };
+        let mut out = vec![root];
+        let mut i = 0;
+        while i < out.len() && out.len() < 1000 {
+            let next: Vec<Session> = self
+                .workers_of(&out[i].id)
+                .into_iter()
+                .filter(|w| !w.archived && !out.iter().any(|o| o.id == w.id))
+                .collect();
+            out.extend(next);
+            i += 1;
+        }
+        out
+    }
+
+    /// An orchestrator with nothing going on under it: no worker runs, no
+    /// message is on its way and no report waits (§2.2).
+    fn tree_settled(&self, s: &Session) -> bool {
+        self.tree(&s.id).iter().all(|m| {
+            let live = self.inner.runtimes.lock().get(&m.id).is_some_and(|rt| {
+                (m.id != s.id && rt.current_turn.is_some()) || rt.awaiting_turn.is_some()
+            });
+            !live
+                && (m.id == s.id || m.status != SessionStatus::Running)
+                && !self.aura_in_flight(&m.id)
+        })
+    }
+
+    // ------------------------------------------------------------ events
+
+    /// Set a blocker on a session and work its state out again.
+    pub(super) fn set_blocker(&self, id: &str, blocker: Blocker) {
+        let _ = self.change_session(id, false, |s| {
+            if s.archived {
+                return false;
+            }
+            s.blocker = Some(blocker);
+            true
+        });
+        self.refresh_work(id, Cause::Event);
+    }
+
+    /// After an agent event was applied: what it means for work states.
+    pub(super) fn work_after_event(&self, ev: &Event, report_turn: bool, answered: bool) {
+        let sid = ev.session_id();
+        match ev {
+            Event::TurnStarted { turn, .. } => {
+                self.read_turn_head(sid, &turn.id);
+                self.refresh_work(sid, Cause::Event);
+            }
+            Event::TurnCompleted { turn, .. } => {
+                self.turn_ended(sid, turn, report_turn && !answered);
+                self.refresh_work(sid, Cause::Event);
+            }
+            Event::ApprovalRequested { .. }
+            | Event::ApprovalResolved { .. }
+            | Event::UserInputRequested { .. }
+            | Event::UserInputResolved { .. }
+            | Event::ProcessExited { .. } => self.refresh_work(sid, Cause::Event),
+            _ => {}
+        }
+    }
+
+    /// Note HEAD as a turn starts, off the event loop.
+    fn read_turn_head(&self, id: &str, turn_id: &str) {
+        let Some(backend) = self.inner.worktrees.clone() else {
+            return;
+        };
+        let Ok(s) = self.get_session(id) else { return };
+        if s.folderless || s.mode != SessionMode::Structured {
+            return;
+        }
+        let me = self.clone();
+        let (id, turn_id, cwd) = (id.to_string(), turn_id.to_string(), s.cwd);
+        tokio::spawn(async move {
+            let head = tokio::task::spawn_blocking(move || backend.head(&cwd))
+                .await
+                .ok()
+                .flatten();
+            if let Some(rt) = me.inner.runtimes.lock().get_mut(&id) {
+                let current = rt.current_turn.as_ref().map(|t| t.id.as_str());
+                // Kept for the turn's end even when that came first.
+                if current == Some(turn_id.as_str()) || current.is_none() {
+                    rt.turn_head = Some((turn_id, head));
+                }
+            }
+        });
+    }
+
+    /// HEAD at the start of `turn_id`, if it was read.
+    fn head_before(&self, id: &str, turn_id: &str) -> Option<String> {
+        self.inner
+            .runtimes
+            .lock()
+            .get(id)
+            .and_then(|rt| rt.turn_head.clone())
+            .filter(|(t, _)| t == turn_id)
+            .and_then(|(_, h)| h)
+    }
+
+    /// A turn ended: does its result wait for the user (§2.2)?
+    fn turn_ended(&self, id: &str, turn: &Turn, report_turn: bool) {
+        let Ok(s) = self.get_session(id) else { return };
+        let (origin, changed, seq) = {
+            let mut rts = self.inner.runtimes.lock();
+            let Some(rt) = rts.get_mut(id) else { return };
+            (
+                rt.turn_origin.take().unwrap_or(Origin::User),
+                std::mem::take(&mut rt.turn_changed),
+                rt.turn_seq,
+            )
+        };
+        let stopped = turn
+            .stop_reason
+            .as_deref()
+            .is_some_and(|r| wk::STOPPED_REASONS.contains(&r));
+        // Terminals never; feature owners only by delivering; an interrupted,
+        // failed or stopped turn has no result.
+        if s.mode == SessionMode::Terminal
+            || s.feature_owner
+            || s.archived
+            || turn.status != TurnStatus::Completed
+            || stopped
+        {
+            return;
+        }
+        let settled = !s.orchestrator || self.tree_settled(&s);
+        let user = origin == Origin::User;
+        let qualifies = settled && (user || changed || (s.orchestrator && report_turn));
+        if qualifies {
+            self.set_review(id, turn, seq);
+            return;
+        }
+        if user || !settled {
+            return;
+        }
+        // From Aura or a schedule, with no change seen: did it commit?
+        let scheduled = origin == Origin::Scheduled;
+        let before = self.head_before(id, &turn.id);
+        match (self.inner.worktrees.clone(), before) {
+            (Some(backend), Some(before)) => {
+                let me = self.clone();
+                let (id, turn, cwd) = (id.to_string(), turn.clone(), s.cwd.clone());
+                tokio::spawn(async move {
+                    let after = tokio::task::spawn_blocking(move || backend.head(&cwd))
+                        .await
+                        .ok()
+                        .flatten();
+                    if after.is_some() && after.as_deref() != Some(before.as_str()) {
+                        me.set_review(&id, &turn, seq);
+                    } else if scheduled {
+                        me.auto_accept(&id, &turn, seq);
+                    }
+                });
+            }
+            _ if scheduled => self.auto_accept(id, turn, seq),
+            _ => {}
+        }
+    }
+
+    /// Whether `seq` is still the session's latest turn and none runs.
+    fn turn_is_latest(&self, id: &str, seq: u64) -> bool {
+        self.inner
+            .runtimes
+            .lock()
+            .get(id)
+            .is_some_and(|rt| rt.turn_seq == seq && rt.current_turn.is_none())
+    }
+
+    /// The turn's result waits for the user.
+    fn set_review(&self, id: &str, turn: &Turn, seq: u64) {
+        if !self.turn_is_latest(id, seq) {
+            return;
+        }
+        let head_before = self.head_before(id, &turn.id);
+        let Ok(s) = self.change_session(id, false, |s| {
+            s.review = Some(ReviewPending {
+                turn_id: turn.id.clone(),
+                since: crate::now(),
+            });
+            if s.acceptance.as_ref().is_some_and(|a| a.by == AcceptedBy::Auto) {
+                s.acceptance = None;
+            }
+            true
+        }) else {
+            return;
+        };
+        self.refresh_work(id, Cause::Event);
+        self.record_result(&s, turn.clone(), head_before);
+    }
+
+    /// A scheduled run that changed nothing is done on its own.
+    fn auto_accept(&self, id: &str, turn: &Turn, seq: u64) {
+        if !self.turn_is_latest(id, seq) {
+            return;
+        }
+        let _ = self.change_session(id, false, |s| {
+            if s.acceptance.is_some() || s.review.is_some() {
+                return false;
+            }
+            s.acceptance = Some(Acceptance {
+                by: AcceptedBy::Auto,
+                at: crate::now(),
+                head: None,
+                turn_id: Some(turn.id.clone()),
+            });
+            true
+        });
+        self.refresh_work(id, Cause::Event);
+    }
+
+    /// A feature owner delivered: its report waits for the user.
+    pub(super) fn work_delivered(&self, owner: &str, report: &crate::features::DeliveryReport) {
+        let turn_id = self
+            .inner
+            .runtimes
+            .lock()
+            .get(owner)
+            .and_then(|rt| rt.current_turn.as_ref().map(|t| t.id.clone()))
+            .unwrap_or_else(|| format!("delivery:{}", report.delivered_at.timestamp_millis()));
+        let _ = self.change_session(owner, false, |s| {
+            s.review = Some(ReviewPending {
+                turn_id: turn_id.clone(),
+                since: crate::now(),
+            });
+            s.acceptance = None;
+            s.result = Some(ResultSummary {
+                turn_id: turn_id.clone(),
+                iteration: s.iteration,
+                ended_at: report.delivered_at,
+                outcome_line: wk::clip(&wk::first_line(&report.what), 140),
+                files: 0,
+                added: 0,
+                deleted: 0,
+                files_truncated: false,
+                tests_run: 0,
+                tests_failed: 0,
+                pr: None,
+            });
+            true
+        });
+        self.refresh_work(owner, Cause::Event);
+    }
+
+    // ------------------------------------------------------------ results
+
+    /// Work out the result of a turn that waits for review, off the event
+    /// loop, and keep it on the session (`result`) and in the turn record.
+    fn record_result(&self, s: &Session, turn: Turn, head_before: Option<String>) {
+        let me = self.clone();
+        let id = s.id.clone();
+        let iteration = s.iteration;
+        tokio::spawn(async move {
+            let me2 = me.clone();
+            let id2 = id.clone();
+            let turn2 = turn.clone();
+            let Ok(Ok((summary, record))) = tokio::task::spawn_blocking(move || {
+                me2.compute_result(&id2, &turn2, head_before, iteration)
+            })
+            .await
+            else {
+                return;
+            };
+            let key = format!("{id}:{}", turn.id);
+            if let Ok(json) = serde_json::to_string(&record) {
+                if let Err(e) = me.inner.store.save_feature_record(WORK_TURNS, &key, &json) {
+                    tracing::warn!("keep the result of turn {key}: {e:#}");
+                }
+            }
+            let _ = me.change_session(&id, false, |s| {
+                let newer = s
+                    .result
+                    .as_ref()
+                    .is_some_and(|r| r.turn_id != summary.turn_id && r.ended_at > summary.ended_at);
+                if newer {
+                    return false;
+                }
+                s.result = Some(summary.clone());
+                true
+            });
+        });
+    }
+
+    /// The completed top-level items of one turn, and the turn as it ended.
+    fn turn_items(&self, id: &str, turn_id: &str) -> Result<(Vec<Item>, Option<Turn>)> {
+        let mut items = vec![];
+        let mut ended = None;
+        for e in self.inner.store.events(id, 0, usize::MAX)? {
+            match e.event {
+                Event::ItemCompleted { item, .. }
+                    if item.parent_id.is_none() && item.turn_id.as_deref() == Some(turn_id) =>
+                {
+                    items.push(item)
+                }
+                Event::TurnCompleted { turn, .. } if turn.id == turn_id => ended = Some(turn),
+                _ => {}
+            }
+        }
+        Ok((items, ended))
+    }
+
+    /// A turn's result summary and git record. Blocking.
+    fn compute_result(
+        &self,
+        id: &str,
+        turn: &Turn,
+        head_before: Option<String>,
+        iteration: u32,
+    ) -> Result<(ResultSummary, TurnRecord)> {
+        let s = self.get_session(id)?;
+        let (items, _) = self.turn_items(id, &turn.id)?;
+        let outcome = items
+            .iter()
+            .rev()
+            .find(|i| i.kind == ItemKind::AgentMessage && !i.text.trim().is_empty());
+        let tests = self.tests_of(&items);
+        let mut record = TurnRecord {
+            head_before: head_before.clone(),
+            ..Default::default()
+        };
+        let backend = self
+            .inner
+            .worktrees
+            .clone()
+            .filter(|_| !s.folderless && s.mode == SessionMode::Structured);
+        let mut stats = None;
+        if let Some(b) = &backend {
+            record.head_after = b.head(&s.cwd);
+            record.branch = b.branch(&s.cwd);
+            if let Some(before) = &head_before {
+                stats = b.changes_since(&s.cwd, before);
+                if let Some(after) = &record.head_after {
+                    record.commits = b.commits_between(&s.cwd, before, after).unwrap_or(0);
+                }
+            }
+        }
+        let mut stats = stats.unwrap_or_else(|| file_changes(&items));
+        stats.sort_by_key(|f| std::cmp::Reverse(f.added + f.deleted));
+        record.files = stats.len() as u32;
+        record.added = stats.iter().map(|f| u64::from(f.added)).sum();
+        record.deleted = stats.iter().map(|f| u64::from(f.deleted)).sum();
+        record.files_truncated = stats.len() > RECORD_FILES;
+        stats.truncate(RECORD_FILES);
+        record.file_stats = stats;
+        let summary = ResultSummary {
+            turn_id: turn.id.clone(),
+            iteration,
+            ended_at: turn.ended_at.unwrap_or_else(crate::now),
+            outcome_line: outcome
+                .map(|i| wk::clip(&wk::first_line(&i.text), 140))
+                .unwrap_or_default(),
+            files: record.files,
+            added: record.added,
+            deleted: record.deleted,
+            files_truncated: record.files_truncated,
+            tests_run: tests.len() as u32,
+            tests_failed: tests
+                .iter()
+                .filter(|t| t.exit_code.is_some_and(|c| c != 0))
+                .count() as u32,
+            pr: self.main_pr(id),
+        };
+        Ok((summary, record))
+    }
+
+    /// The test commands that ran in these items.
+    fn tests_of(&self, items: &[Item]) -> Vec<TestRun> {
+        let patterns = wk::test_patterns(
+            self.inner
+                .store
+                .get_setting(wk::TEST_PATTERNS_KEY)
+                .ok()
+                .flatten()
+                .as_deref(),
+        );
+        items
+            .iter()
+            .filter(|i| i.kind == ItemKind::CommandExec)
+            .filter_map(|i| {
+                let command = wk::command_of(i)?;
+                wk::is_test_command(&command, &patterns).then(|| TestRun {
+                    command,
+                    exit_code: wk::exit_code_of(i),
+                    item_id: i.id.clone(),
+                })
+            })
+            .collect()
+    }
+
+    /// The pull request a session's row shows: an open one in its tree,
+    /// else the latest checked.
+    fn main_pr(&self, id: &str) -> Option<PrFact> {
+        let prs: Vec<PrFact> = self.tree(id).into_iter().flat_map(|m| m.prs).collect();
+        prs.iter()
+            .filter(|p| matches!(p.state, PrState::Open | PrState::Draft))
+            .max_by_key(|p| p.checked_at)
+            .or_else(|| prs.iter().max_by_key(|p| p.checked_at))
+            .cloned()
     }
 
     /// The full Result card of a turn: the latest result's when `turn_id` is None.
     pub async fn work_result(&self, id: &str, turn_id: Option<&str>) -> Result<TurnResult> {
-        let _ = turn_id;
-        self.known(id)?;
-        Err(WorkError::new("no_result", "this session has no result yet").into())
+        let s = self.known(id)?;
+        let turn_id = match turn_id.or(s.result.as_ref().map(|r| r.turn_id.as_str())) {
+            Some(t) => t.to_string(),
+            None => return Err(no_result()),
+        };
+        let me = self.clone();
+        tokio::task::spawn_blocking(move || me.build_result(&s, &turn_id))
+            .await
+            .map_err(|e| anyhow!(e))?
+    }
+
+    /// `work.result`, blocking.
+    fn build_result(&self, s: &Session, turn_id: &str) -> Result<TurnResult> {
+        let (items, turn) = self.turn_items(&s.id, turn_id)?;
+        let delivery = s
+            .feature_owner
+            .then(|| self.feature(&s.id).ok().and_then(|f| f.report))
+            .flatten();
+        let summary = match (&s.result, &turn) {
+            (Some(r), _) if r.turn_id == turn_id => r.clone(),
+            (_, Some(t)) => self.compute_result(&s.id, t, None, s.iteration)?.0,
+            _ => return Err(no_result()),
+        };
+        let record: TurnRecord = self
+            .inner
+            .store
+            .feature_records(WORK_TURNS)?
+            .into_iter()
+            .find(|(k, _)| *k == format!("{}:{turn_id}", s.id))
+            .and_then(|(_, json)| serde_json::from_str(&json).ok())
+            .unwrap_or_else(|| TurnRecord {
+                file_stats: file_changes(&items),
+                ..Default::default()
+            });
+        let outcome = items
+            .iter()
+            .rev()
+            .find(|i| i.kind == ItemKind::AgentMessage && !i.text.trim().is_empty());
+        let since_review = match (&s.review_base, &self.inner.worktrees) {
+            (Some(base), Some(b)) if !s.folderless => {
+                b.changes_since(&s.cwd, base).map(|stats| DiffTotals {
+                    files: stats.len() as u32,
+                    added: stats.iter().map(|f| u64::from(f.added)).sum(),
+                    deleted: stats.iter().map(|f| u64::from(f.deleted)).sum(),
+                })
+            }
+            _ => None,
+        };
+        let pushed = items.iter().any(|i| {
+            i.kind == ItemKind::CommandExec
+                && wk::exit_code_of(i) == Some(0)
+                && wk::command_of(i).is_some_and(|c| c.contains("git push"))
+        });
+        let workers = if s.orchestrator {
+            self.workers_of(&s.id)
+                .into_iter()
+                .filter(|w| !w.archived)
+                .map(|w| {
+                    let r = w.result.clone();
+                    WorkerResult {
+                        pr: self.main_pr(&w.id),
+                        session_id: w.id,
+                        title: w.title,
+                        work_state: w.work_state,
+                        files: r.as_ref().map_or(0, |r| r.files),
+                        added: r.as_ref().map_or(0, |r| r.added),
+                        deleted: r.as_ref().map_or(0, |r| r.deleted),
+                    }
+                })
+                .collect()
+        } else {
+            vec![]
+        };
+        let (duration_ms, cost_usd) = match &turn {
+            Some(t) => (
+                t.ended_at
+                    .map(|e| (e - t.started_at).num_milliseconds().max(0) as u64)
+                    .unwrap_or(0),
+                t.usage.as_ref().and_then(|u| u.total_cost_usd),
+            ),
+            None => (0, None),
+        };
+        Ok(TurnResult {
+            summary,
+            outcome: match (outcome, &delivery) {
+                (Some(i), _) => wk::clip(&wk::first_paragraph(&i.text), 1200),
+                (None, Some(d)) => wk::clip(&d.what, 1200),
+                (None, None) => String::new(),
+            },
+            outcome_item_id: outcome.map(|i| i.id.clone()),
+            duration_ms,
+            cost_usd,
+            head_before: record.head_before,
+            head_after: record.head_after,
+            commits: record.commits,
+            pushed,
+            branch: record
+                .branch
+                .or_else(|| s.worktree.as_ref().map(|w| w.branch.clone())),
+            file_stats: record.file_stats,
+            since_review,
+            tests: self.tests_of(&items),
+            prs: self.tree(&s.id).into_iter().flat_map(|m| m.prs).collect(),
+            workers,
+            delivery,
+        })
+    }
+
+    // ------------------------------------------------------------ actions
+
+    /// Accept the session's work (`work.accept`). With `force`, also when a
+    /// blocker holds it in `needs_you`; never with something open for the
+    /// user (an approval, a question, a decision, a worker's).
+    pub async fn work_accept(&self, id: &str, force: bool) -> Result<Session> {
+        let s = self.known(id)?;
+        if s.archived {
+            return Err(archived());
+        }
+        match (&s.work_state, &s.work_reason) {
+            (WorkState::NeedsYou, r) => match r {
+                WorkReason::Failed { .. }
+                | WorkReason::Crashed { .. }
+                | WorkReason::UsageLimit { .. }
+                | WorkReason::AgentStopped { .. }
+                | WorkReason::StoppedOnRestart => {
+                    if !force {
+                        return Err(WorkError::new(
+                            "needs_force",
+                            "the last turn did not finish; accept with force to accept anyway",
+                        )
+                        .into());
+                    }
+                }
+                WorkReason::PrChangesRequested { .. }
+                | WorkReason::PrChecksFailing { .. }
+                | WorkReason::PrConflict { .. }
+                | WorkReason::PrClosed { .. }
+                | WorkReason::PrReadyToMerge { .. } => {}
+                other => {
+                    return Err(WorkError::new(
+                        "pending_open",
+                        format!("answer what is open first ({})", other.kind()),
+                    )
+                    .into())
+                }
+            },
+            (WorkState::Working, _) => {
+                return Err(WorkError::new(
+                    "working",
+                    "it is still working; accept once it stops",
+                )
+                .into())
+            }
+            (WorkState::Done, _) if s.acceptance.is_some() => return Ok(s),
+            _ => {}
+        }
+        let head = match (&self.inner.worktrees, s.folderless) {
+            (Some(b), false) => {
+                let (b, cwd) = (b.clone(), s.cwd.clone());
+                tokio::task::spawn_blocking(move || b.head(&cwd))
+                    .await
+                    .ok()
+                    .flatten()
+            }
+            _ => None,
+        };
+        let stash = (s.review.clone(), s.review_base.clone());
+        let s = self.change_session_stored(id, false, |x| {
+            let turn_id = x
+                .review
+                .as_ref()
+                .map(|r| r.turn_id.clone())
+                .or_else(|| x.result.as_ref().map(|r| r.turn_id.clone()));
+            x.acceptance = Some(Acceptance {
+                by: AcceptedBy::User,
+                at: crate::now(),
+                head: head.clone(),
+                turn_id,
+            });
+            if head.is_some() {
+                x.review_base = head.clone();
+            }
+            x.review = None;
+            x.later = None;
+            if force {
+                x.blocker = None;
+            }
+            true
+        })?;
+        if let Some(rt) = self.inner.runtimes.lock().get_mut(id) {
+            rt.unaccept = Some(stash);
+        }
+        self.refresh_work(id, Cause::User);
+        self.get_session(&s.id)
+    }
+
+    /// Undo the user's Accept (`work.unaccept`): back to Ready for review.
+    pub fn work_unaccept(&self, id: &str) -> Result<Session> {
+        let s = self.known(id)?;
+        let Some(a) = s.acceptance.clone().filter(|a| a.by == AcceptedBy::User) else {
+            return Err(WorkError::new("not_accepted", "the user has not accepted it").into());
+        };
+        let stash = self
+            .inner
+            .runtimes
+            .lock()
+            .get_mut(id)
+            .and_then(|rt| rt.unaccept.take());
+        self.change_session_stored(id, false, |x| {
+            match &stash {
+                Some((review, base)) => {
+                    x.review = review.clone();
+                    x.review_base = base.clone();
+                }
+                None => {
+                    x.review = a.turn_id.clone().map(|turn_id| ReviewPending {
+                        turn_id,
+                        since: a.at,
+                    });
+                }
+            }
+            x.acceptance = None;
+            true
+        })?;
+        self.refresh_work(id, Cause::User);
+        self.get_session(id)
+    }
+
+    /// Park the session until `until`, or until brought back (`work.later`).
+    pub fn work_later(&self, id: &str, until: Option<DateTime<Utc>>) -> Result<Session> {
+        let s = self.known(id)?;
+        if s.archived {
+            return Err(archived());
+        }
+        if until.is_some_and(|u| u <= crate::now()) {
+            return Err(WorkError::new("in_past", "pick a time in the future").into());
+        }
+        self.change_session_stored(id, false, |x| {
+            x.later = Some(Later {
+                until,
+                set_at: crate::now(),
+            });
+            true
+        })?;
+        self.refresh_work(id, Cause::User);
+        self.get_session(id)
+    }
+
+    /// Bring a parked session back (`work.bring_back`).
+    pub fn work_bring_back(&self, id: &str) -> Result<Session> {
+        let s = self.known(id)?;
+        if s.later.is_none() {
+            return Err(WorkError::new("not_later", "it is not parked").into());
+        }
+        self.change_session_stored(id, false, |x| x.later.take().is_some())?;
+        self.refresh_work(id, Cause::User);
+        self.get_session(id)
+    }
+
+    /// Clear the session's blocker (`work.dismiss`).
+    pub fn work_dismiss(&self, id: &str) -> Result<Session> {
+        let s = self.known(id)?;
+        if s.blocker.is_none() {
+            return Err(WorkError::new("no_blocker", "nothing stopped it").into());
+        }
+        self.change_session_stored(id, false, |x| x.blocker.take().is_some())?;
+        self.refresh_work(id, Cause::User);
+        self.get_session(id)
     }
 
     /// What happened since `since`: leaders only, the latest change per session.
     pub fn work_recap(&self, since: DateTime<Utc>) -> Result<Recap> {
-        Ok(Recap {
-            since,
-            needs_you: 0,
-            review: 0,
-            done: 0,
-            merged: 0,
-            failed: 0,
-            entries: vec![],
-        })
+        let entries = self.inner.store.work_log_since(since)?;
+        Ok(wk::recap(since, entries, |id| {
+            self.get_session(id).ok().map(|s| s.title)
+        }))
     }
+
+    // ------------------------------------------------------------ PRs
 
     /// A mod reports a pull request's state for a session. `source` is the
-    /// mod's id; the host sets it, whatever the fact says.
-    pub fn report_pr(&self, id: &str, pr: PrFact, source: &str) -> Result<Session> {
-        let _ = (pr, source);
-        self.known(id)
+    /// mod's id; it replaces whatever the fact says. An older report than
+    /// the one kept (by `checked_at`) is ignored. A merge counts as Accept.
+    pub fn report_pr(&self, id: &str, mut pr: PrFact, source: &str) -> Result<Session> {
+        self.known(id)?;
+        if pr.url.trim().is_empty() {
+            bail!("a pull request needs its url");
+        }
+        pr.source = source.to_string();
+        let merged = pr.state == PrState::Merged;
+        let merge_commit = pr.merge_commit.clone();
+        self.change_session(id, false, |s| {
+            if let Some(old) = s.prs.iter().find(|p| p.url == pr.url) {
+                if old.checked_at > pr.checked_at || *old == pr {
+                    return false;
+                }
+            }
+            s.prs.retain(|p| p.url != pr.url);
+            s.prs.push(pr.clone());
+            if merged {
+                merge_accept(s, merge_commit.clone());
+            }
+            true
+        })?;
+        // A leader whose every pull request is merged or closed, one merged, is accepted too.
+        if merged {
+            let mut cur = self.get_session(id)?.orchestrator_id;
+            for _ in 0..MAX_DEPTH {
+                let Some(o) = cur else { break };
+                let prs: Vec<PrFact> = self.tree(&o).into_iter().flat_map(|m| m.prs).collect();
+                let all_landed = prs.iter().all(|p| matches!(p.state, PrState::Merged | PrState::Closed))
+                    && prs.iter().any(|p| p.state == PrState::Merged);
+                if all_landed {
+                    let _ = self.change_session(&o, false, |s| merge_accept(s, None));
+                }
+                cur = self.get_session(&o).ok().and_then(|s| s.orchestrator_id);
+            }
+        }
+        self.refresh_work(id, Cause::Event);
+        self.get_session(id)
     }
 
-    /// A mod forgets a pull request of a session.
+    /// A mod forgets a pull request of a session (Unlink).
     pub fn clear_pr(&self, id: &str, url: &str) -> Result<Session> {
-        let _ = url;
-        self.known(id)
+        self.known(id)?;
+        self.change_session(id, false, |s| {
+            let before = s.prs.len();
+            s.prs.retain(|p| p.url != url);
+            s.prs.len() != before
+        })?;
+        self.refresh_work(id, Cause::Event);
+        self.get_session(id)
+    }
+
+    // ------------------------------------------------------------ timers
+
+    /// Bring back sessions whose Later time came, work every state out again
+    /// (what nothing announced: a message that never started a turn, say),
+    /// archive done work that is old enough, and prune the work log. Run
+    /// from the idle sweep.
+    pub async fn work_tick(&self, now: DateTime<Utc>) {
+        for s in self.list_sessions() {
+            if s.later.as_ref().is_some_and(|l| l.until.is_some_and(|u| u <= now)) {
+                let _ = self.change_session(&s.id, false, |x| {
+                    x.later.take().is_some_and(|l| l.until.is_some_and(|u| u <= now))
+                });
+                self.refresh_work(&s.id, Cause::Timer);
+            }
+        }
+        self.refresh_all_work(Cause::Event);
+        self.archive_done(now).await;
+        let prune = {
+            let mut last = self.inner.work_log_pruned.lock();
+            let due = last.is_none_or(|l| now - l > Duration::hours(1));
+            if due {
+                *last = Some(now);
+            }
+            due
+        };
+        if prune {
+            if let Err(e) = self
+                .inner
+                .store
+                .prune_work_log(now - Duration::days(wk::WORK_LOG_DAYS))
+            {
+                tracing::warn!("prune the work log: {e:#}");
+            }
+        }
+    }
+
+    /// Days after which done work is archived; 0 never.
+    pub fn done_archive_days(&self) -> u32 {
+        match self.inner.store.get_setting(wk::DONE_ARCHIVE_DAYS_KEY) {
+            Ok(Some(v)) => v.trim().parse().unwrap_or(wk::DONE_ARCHIVE_DAYS_DEFAULT),
+            _ => wk::DONE_ARCHIVE_DAYS_DEFAULT,
+        }
+    }
+
+    /// Archive leaders done for `work.done_archive_days`, unless pinned,
+    /// with their workers.
+    async fn archive_done(&self, now: DateTime<Utc>) {
+        let days = self.done_archive_days();
+        if days == 0 {
+            return;
+        }
+        let due: Vec<Session> = self
+            .list_sessions()
+            .into_iter()
+            .filter(|s| {
+                s.orchestrator_id.is_none()
+                    && !s.archived
+                    && !s.pinned
+                    && s.work_state == WorkState::Done
+                    && s.done_at
+                        .is_some_and(|d| d + Duration::days(i64::from(days)) <= now)
+            })
+            .collect();
+        for s in due {
+            for m in self.tree(&s.id).into_iter().rev() {
+                if let Err(e) = self.set_archived(&m.id, true).await {
+                    tracing::warn!("archive done session {}: {e:#}", m.id);
+                }
+            }
+        }
+    }
+
+    // ------------------------------------------------------------ follows
+
+    /// `session.create {follows, follow_mode}`: check the followed session
+    /// and, with no folder of its own, put the new one where it says.
+    pub(super) fn resolve_follows(&self, opts: &mut CreateSessionOpts) -> Result<()> {
+        let Some(f) = opts.follows.clone().filter(|f| !f.is_empty()) else {
+            opts.follows = None;
+            return Ok(());
+        };
+        let orig = self.known(&f)?;
+        if opts.worktree.is_some() || orig.folderless {
+            return Ok(());
+        }
+        match opts.follow_mode.unwrap_or(FollowMode::SameWorktree) {
+            FollowMode::SameWorktree => {
+                if opts.cwd.trim().is_empty() {
+                    opts.cwd = orig.cwd.clone();
+                }
+            }
+            FollowMode::NewBranch => {
+                if opts.cwd.trim().is_empty() {
+                    opts.cwd = orig
+                        .worktree
+                        .as_ref()
+                        .map(|w| w.repo_root.clone())
+                        .unwrap_or_else(|| orig.cwd.clone());
+                }
+                opts.worktree = Some(WorktreeOpts {
+                    branch: fix_branch(&orig.title),
+                    base: orig
+                        .worktree
+                        .as_ref()
+                        .and_then(|w| w.base_ref.clone())
+                        .filter(|b| b != "HEAD"),
+                    path: None,
+                });
+            }
+        }
+        Ok(())
     }
 
     /// The session, or `unknown_session`.
-    fn known(&self, id: &str) -> Result<Session> {
+    pub(super) fn known(&self, id: &str) -> Result<Session> {
         self.get_session(id)
             .map_err(|_| WorkError::new("unknown_session", format!("unknown session {id}")).into())
     }
+}
+
+/// A merge counts as Accept when nothing was accepted yet.
+fn merge_accept(s: &mut Session, merge_commit: Option<String>) -> bool {
+    if s.acceptance.is_some() {
+        return false;
+    }
+    s.acceptance = Some(Acceptance {
+        by: AcceptedBy::Merge,
+        at: crate::now(),
+        head: merge_commit,
+        turn_id: s.review.as_ref().map(|r| r.turn_id.clone()),
+    });
+    s.review = None;
+    true
+}
+
+/// Files and lines changed, from a turn's `file_change` items, for a folder
+/// git cannot tell about.
+fn file_changes(items: &[Item]) -> Vec<FileStat> {
+    let mut out: Vec<FileStat> = vec![];
+    for i in items.iter().filter(|i| i.kind == ItemKind::FileChange) {
+        let Some(changes) = i.data.get("changes").and_then(|c| c.as_array()) else {
+            continue;
+        };
+        for c in changes {
+            let Some(path) = c.get("path").and_then(|p| p.as_str()) else {
+                continue;
+            };
+            let diff = c.get("diff").and_then(|d| d.as_str()).unwrap_or("");
+            let added = diff
+                .lines()
+                .filter(|l| l.starts_with('+') && !l.starts_with("+++"))
+                .count() as u32;
+            let deleted = diff
+                .lines()
+                .filter(|l| l.starts_with('-') && !l.starts_with("---"))
+                .count() as u32;
+            match out.iter_mut().find(|f| f.path == path) {
+                Some(f) => {
+                    f.added += added;
+                    f.deleted += deleted;
+                }
+                None => out.push(FileStat {
+                    path: path.to_string(),
+                    added,
+                    deleted,
+                }),
+            }
+        }
+    }
+    out
+}
+
+/// A branch for a fix of `title`: `fix/<slug>-<random>`.
+fn fix_branch(title: &str) -> String {
+    let mut slug = String::new();
+    for c in title.chars() {
+        if c.is_ascii_alphanumeric() {
+            slug.push(c.to_ascii_lowercase());
+        } else if !slug.ends_with('-') && !slug.is_empty() {
+            slug.push('-');
+        }
+        if slug.len() >= 40 {
+            break;
+        }
+    }
+    let slug = slug.trim_matches('-');
+    let tag = &crate::new_id()[..6];
+    if slug.is_empty() {
+        format!("fix/{tag}")
+    } else {
+        format!("fix/{slug}-{tag}")
+    }
+}
+
+fn no_result() -> anyhow::Error {
+    WorkError::new("no_result", "this session has no result yet").into()
+}
+
+fn archived() -> anyhow::Error {
+    WorkError::new("archived", "the session is archived").into()
 }

@@ -108,6 +108,39 @@ pub struct Git;
 
 #[async_trait::async_trait]
 impl WorktreeBackend for Git {
+    fn head(&self, cwd: &str) -> Option<String> {
+        git(cwd, &["rev-parse", "--verify", "-q", "HEAD"])
+            .ok()
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+    }
+
+    fn branch(&self, cwd: &str) -> Option<String> {
+        ops::current_branch(cwd).ok().filter(|b| b != "HEAD")
+    }
+
+    fn changes_since(&self, cwd: &str, base: &str) -> Option<Vec<aura_core::FileStat>> {
+        let stats = ops::diff_stat(cwd, Some(base)).ok()?;
+        Some(
+            stats
+                .into_iter()
+                .map(|d| aura_core::FileStat {
+                    path: d.path,
+                    added: d.added,
+                    deleted: d.deleted,
+                })
+                .collect(),
+        )
+    }
+
+    fn commits_between(&self, cwd: &str, from: &str, to: &str) -> Option<u32> {
+        git(cwd, &["rev-list", "--count", &format!("{from}..{to}")])
+            .ok()?
+            .trim()
+            .parse()
+            .ok()
+    }
+
     async fn refresh(&self, cwd: &str, worktree: Option<&WorktreeOpts>) -> Result<()> {
         freshness::refresh(cwd, worktree).await
     }

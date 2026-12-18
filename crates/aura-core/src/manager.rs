@@ -3,6 +3,7 @@ use crate::prompts::SystemPrompts;
 use crate::provider::*;
 use crate::store::*;
 use crate::types::*;
+use crate::work;
 use anyhow::{anyhow, bail, Context, Result};
 use aura_pty::{PtyHandle, PtySpec};
 use parking_lot::Mutex;
@@ -24,7 +25,7 @@ mod team;
 mod templates;
 mod usage;
 mod usage_limits;
-mod work;
+mod work_state;
 pub use usage::{DAILY_USAGE_KEY, KEEP_REPORTS};
 pub use usage_limits::{ResumeDecision, ResumePlan};
 mod workspaces;
@@ -48,6 +49,24 @@ pub trait WorktreeBackend: Send + Sync {
     /// Root of the main working tree of the repository containing `cwd`, also
     /// from inside a linked worktree. None when `cwd` is not in a repository.
     fn repo_root(&self, _cwd: &str) -> Option<String> {
+        None
+    }
+    /// The commit `cwd` has checked out. None outside a repository or
+    /// before the first commit. Blocking: call it off the async runtime.
+    fn head(&self, _cwd: &str) -> Option<String> {
+        None
+    }
+    /// The branch `cwd` has checked out; None when detached or not a repository.
+    fn branch(&self, _cwd: &str) -> Option<String> {
+        None
+    }
+    /// What changed in `cwd` (its working tree, untracked files included)
+    /// since commit `base`, per file. Blocking.
+    fn changes_since(&self, _cwd: &str, _base: &str) -> Option<Vec<FileStat>> {
+        None
+    }
+    /// How many commits `to` has that `from` has not. Blocking.
+    fn commits_between(&self, _cwd: &str, _from: &str, _to: &str) -> Option<u32> {
         None
     }
 }
@@ -93,6 +112,23 @@ struct Runtime {
     /// The session is being deleted: an agent that finishes starting
     /// meanwhile is stopped rather than kept.
     deleting: bool,
+    /// Who sent the message whose turn has not started yet.
+    next_origin: Option<work::Origin>,
+    /// Who started the running turn.
+    turn_origin: Option<work::Origin>,
+    /// The running turn changed something: a file, a push, a PR comment.
+    turn_changed: bool,
+    /// HEAD when the running turn started: (turn id, commit). Read off the
+    /// event loop, so it may come a moment after the turn started.
+    turn_head: Option<(String, Option<String>)>,
+    /// Counts turns started: work finished after a turn ended checks that no
+    /// newer turn began meanwhile.
+    turn_seq: u64,
+    /// The work state under Later at the last derivation, with its reason
+    /// kind and the pending count, to tell a new reason to need the user.
+    work_basis: Option<(WorkState, &'static str, u32)>,
+    /// What `work.unaccept` puts back: the review and baseline before Accept.
+    unaccept: Option<(Option<ReviewPending>, Option<String>)>,
 }
 
 /// An event on its way to the manager, with the driver it came from; none
@@ -181,6 +217,11 @@ struct Inner {
     orchestration: Mutex<orchestrator::State>,
     /// Where sent images are kept; see `attachments`.
     attachments_dir: Mutex<Option<std::path::PathBuf>>,
+    /// Held while work states are worked out, one session tree at a time,
+    /// so two derivations never store their results out of order.
+    work: Mutex<()>,
+    /// When the work log was last pruned.
+    work_log_pruned: Mutex<Option<chrono::DateTime<chrono::Utc>>>,
 }
 
 #[derive(Clone)]
@@ -223,6 +264,8 @@ impl Manager {
             limits: Mutex::new(Default::default()),
             orchestration: Mutex::new(Default::default()),
             attachments_dir: Mutex::new(None),
+            work: Mutex::new(()),
+            work_log_pruned: Mutex::new(None),
         });
         let m = Self { inner };
         m.spawn_event_loop(sink_rx);
@@ -838,6 +881,11 @@ impl Manager {
                     }
                 }
             }
+            // What it waited on went with the old daemon: the agent stopped
+            // while the user was to answer, and a message starts it again.
+            if s.pending_count > 0 && !s.archived {
+                s.blocker = Some(Blocker::StoppedOnRestart);
+            }
             s.pending_count = 0;
             // Its directory is Aura's; make it again if it went missing.
             if s.folderless && self.is_orchestrator_dir(&s.cwd) {
@@ -870,6 +918,8 @@ impl Manager {
         self.restore_limits()?;
         // The user's answers that went with the old daemon before their owner took them.
         self.requeue_undelivered();
+        // Nothing runs now: work states as they are after the restart.
+        self.refresh_all_work(work::Cause::Restore);
         Ok(n)
     }
 
@@ -898,6 +948,7 @@ impl Manager {
     ) -> Result<Session> {
         // A feature owner is an orchestrator with more to do.
         opts.orchestrator |= opts.feature_owner;
+        self.resolve_follows(&mut opts)?;
         let folderless = own_dir.is_some() || (opts.orchestrator && opts.cwd.trim().is_empty());
         if folderless && opts.worktree.is_some() {
             bail!("an orchestrator without a folder cannot have a worktree");
@@ -1083,12 +1134,18 @@ impl Manager {
                     .into());
                 }
                 if let Some(p) = opts.initial_prompt.filter(|p| !p.trim().is_empty()) {
-                    self.send(
+                    let origin = if session.scheduled_task_id.is_some() {
+                        work::Origin::Scheduled
+                    } else {
+                        work::Origin::User
+                    };
+                    self.send_from(
                         &session.id,
                         Input {
                             text: p,
                             ..Default::default()
                         },
+                        origin,
                     )
                     .await?;
                 }
@@ -1198,7 +1255,18 @@ impl Manager {
         Ok(forked)
     }
 
+    /// Send the user's message to a session.
     pub async fn send(&self, id: &str, input: Input) -> Result<()> {
+        self.send_from(id, input, work::Origin::User).await
+    }
+
+    /// Send a message from Aura or a mod, not the user: the turn it starts
+    /// is news only if it changes something (see [`crate::work`]).
+    pub async fn send_from_aura(&self, id: &str, input: Input) -> Result<()> {
+        self.send_from(id, input, work::Origin::Aura).await
+    }
+
+    async fn send_from(&self, id: &str, input: Input, origin: work::Origin) -> Result<()> {
         let s = self.get_session(id)?;
         match s.mode {
             SessionMode::Terminal => {
@@ -1216,8 +1284,14 @@ impl Manager {
                     // session no longer counts as quiet.
                     let _gate = self.gate(id).await;
                     self.forget_limit(id)?;
-                    self.prepare_send(id).await?
+                    let driver = self.prepare_send(id).await?;
+                    if let Some(rt) = self.inner.runtimes.lock().get_mut(id) {
+                        rt.next_origin = Some(origin);
+                    }
+                    driver
                 };
+                // On its way: the session works now.
+                self.refresh_work(id, work::Cause::Event);
                 self.dispatch_input(id, driver, input).await
             }
         }
@@ -1481,8 +1555,20 @@ impl Manager {
 
     /// The user opened the session: forget what it wanted them to see.
     /// Not activity either, and a session without attention is left alone.
+    /// Records when (`seen_at`, to the minute: seeing it again right away
+    /// tells no one); never changes the work state.
     pub fn mark_seen(&self, id: &str) -> Result<Session> {
-        self.change_session(id, false, |s| s.attention.take().is_some())
+        self.change_session(id, false, |s| {
+            let now = crate::now();
+            let stale = s
+                .seen_at
+                .is_none_or(|t| now - t > chrono::Duration::seconds(60));
+            if s.attention.take().is_none() && !stale {
+                return false;
+            }
+            s.seen_at = Some(now);
+            true
+        })
     }
 
     pub async fn set_archived(&self, id: &str, archived: bool) -> Result<Session> {
@@ -2129,7 +2215,11 @@ impl Manager {
             s.status = SessionStatus::Error;
             s.last_error = Some(msg.to_string());
             s.attention = Some(Attention::Failed);
+            s.blocker = Some(Blocker::Failed {
+                message: work::first_line(msg),
+            });
         });
+        self.refresh_work(id, work::Cause::Event);
     }
 
     /// Change a session as activity (it moves up and its age resets).
@@ -2259,6 +2349,20 @@ impl Manager {
             if let Err(e) = self.record_limit(&mut ev) {
                 tracing::warn!("could not store usage limit: {e}");
             }
+            if let Event::UsageLimitReached {
+                provider,
+                resets_at,
+                ..
+            } = &ev
+            {
+                self.set_blocker(
+                    &sid,
+                    Blocker::UsageLimit {
+                        provider: provider.as_str().to_string(),
+                        resets_at: *resets_at,
+                    },
+                );
+            }
             self.broadcast(ev);
             return;
         }
@@ -2325,6 +2429,10 @@ impl Manager {
                 Event::TurnStarted { turn, .. } => {
                     rt.current_turn = Some(turn.clone());
                     rt.awaiting_turn = None;
+                    rt.turn_origin = Some(rt.next_origin.take().unwrap_or(work::Origin::User));
+                    rt.turn_changed = false;
+                    rt.turn_head = None;
+                    rt.turn_seq += 1;
                 }
                 Event::TurnCompleted { .. } => {
                     rt.current_turn = None;
@@ -2340,6 +2448,9 @@ impl Manager {
                 }
                 Event::ItemCompleted { item, .. } => {
                     rt.live_items.remove(&item.id);
+                    if !replaying && rt.current_turn.is_some() && work::changes_something(item) {
+                        rt.turn_changed = true;
+                    }
                 }
                 Event::ApprovalRequested { approval, .. } => {
                     rt.pending_approvals
@@ -2388,6 +2499,20 @@ impl Manager {
         // So is a turn in which a worker answers a meeting or a teammate.
         let answer_turn = self.answer_turn(&ev);
         let quiet = (report_turn && self.quiet_report_turn(&ev, pending)) || answer_turn.is_some();
+        // A turn a worker report, a note or an answer starts is Aura's.
+        if matches!(ev, Event::TurnStarted { .. })
+            && (report_turn || answer_turn.is_some() || self.delivering_to(&sid))
+        {
+            if let Some(rt) = self.inner.runtimes.lock().get_mut(&sid) {
+                rt.turn_origin = Some(work::Origin::Aura);
+            }
+        }
+        let origin = self
+            .inner
+            .runtimes
+            .lock()
+            .get(&sid)
+            .and_then(|rt| rt.turn_origin);
 
         // Update the session row.
         let _ = self.update_session(&sid, |s| {
@@ -2410,6 +2535,9 @@ impl Manager {
             // ends, one that already ended (it can before the answer is recorded) is done.
             if pending == 0 && s.attention == Some(Attention::Waiting) {
                 s.attention = (!running).then_some(Attention::Done);
+            }
+            if !replaying {
+                work::event_facts(s, &ev, origin, requested);
             }
             match &ev {
                 Event::TurnStarted { .. } => s.status = SessionStatus::Running,
@@ -2470,7 +2598,11 @@ impl Manager {
                 _ => {}
             }
         });
+        let answered = answer_turn.is_some();
         self.on_orchestration_event(&ev, answer_turn);
+        if !replaying {
+            self.work_after_event(&ev, report_turn, answered);
+        }
         self.broadcast(ev);
     }
 }
@@ -2482,11 +2614,13 @@ fn attention_for(ev: &Event, mode: SessionMode, pending: u32) -> Option<Attentio
         Event::ApprovalRequested { .. } | Event::UserInputRequested { .. } => {
             Some(Attention::Waiting)
         }
-        Event::TurnCompleted { turn, .. } => Some(match turn.status {
-            TurnStatus::Failed => Attention::Failed,
-            _ if pending > 0 => Attention::Waiting,
-            _ => Attention::Done,
-        }),
+        Event::TurnCompleted { turn, .. } => match turn.status {
+            TurnStatus::Failed => Some(Attention::Failed),
+            _ if pending > 0 => Some(Attention::Waiting),
+            // The user stopped it: not news, and not finished.
+            TurnStatus::Interrupted => None,
+            _ => Some(Attention::Done),
+        },
         Event::ProcessExited {
             message: Some(_), ..
         } => Some(Attention::Failed),
