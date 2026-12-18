@@ -2076,7 +2076,10 @@ impl Manager {
             x.status = SessionStatus::Running;
             x.exit_code = None;
             x.last_error = None;
+            // Running again: an earlier exit's failure is over.
+            x.blocker = None;
         })?;
+        self.refresh_work(id, work::Cause::Event);
         let me = self.clone();
         let sid = id.to_string();
         tokio::spawn(async move {

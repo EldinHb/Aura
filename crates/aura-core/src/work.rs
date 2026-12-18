@@ -715,6 +715,9 @@ pub fn event_facts(
             Origin::Aura | Origin::Scheduled => s.blocker = None,
         },
         Event::TurnCompleted { turn, .. } => match turn.status {
+            // The usage limit that ended this turn says more than its failure
+            // (a turn's start clears blockers, so one set now is this turn's).
+            TurnStatus::Failed if matches!(s.blocker, Some(Blocker::UsageLimit { .. })) => {}
             TurnStatus::Failed => {
                 let message = turn
                     .error
