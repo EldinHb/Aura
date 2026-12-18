@@ -282,25 +282,13 @@ impl Server {
             }
             "start_session" => {
                 let mut p = json!({ "orchestrator": o, "agent": req(a, "agent")?, "prompt": req(a, "prompt")? });
-                for key in ["title", "cwd", "branch", "base", "model", "effort"] {
-                    if let Some(v) = a
-                        .get(key)
-                        .and_then(Value::as_str)
-                        .filter(|v| !v.trim().is_empty())
-                    {
-                        p[key] = json!(v);
-                    }
-                }
+                worker_args(a, &mut p)?;
                 let s: Session = serde_json::from_value(self.rpc("orchestrator.start", p).await?)?;
                 Ok(format!(
                     "Started {} (`{}`) with {} in {}{}. It is working on the task; you get a worker report when it stops, or call wait_for_sessions.",
                     s.title,
                     s.id,
-                    agent_line(
-                        s.agent.as_deref().unwrap_or(s.provider.as_str()),
-                        s.model.as_deref(),
-                        s.effort.as_deref()
-                    ),
+                    worker_settings(a, &s),
                     s.cwd,
                     s.worktree.as_ref().map(|w| format!(" on branch `{}`", w.branch)).unwrap_or_default()
                 ))
@@ -431,22 +419,14 @@ impl Server {
             }
             "hire" => {
                 let mut p = json!({ "owner": o, "specialist": req(a, "specialist")?, "prompt": req(a, "prompt")? });
-                for key in ["agent", "title", "cwd", "branch", "base", "model", "effort"] {
-                    if let Some(v) = opt(a, key) {
-                        p[key] = json!(v);
-                    }
-                }
+                worker_args(a, &mut p)?;
                 let s: Session = serde_json::from_value(self.rpc("owner.hire", p).await?)?;
                 Ok(format!(
                     "Hired {} (`{}`) as {} with {} in {}{}. It is working on the task; you get a worker report when it stops, or call wait_for_sessions.",
                     s.title,
                     s.id,
                     s.specialist_name.as_deref().unwrap_or("a specialist"),
-                    agent_line(
-                        s.agent.as_deref().unwrap_or(s.provider.as_str()),
-                        s.model.as_deref(),
-                        s.effort.as_deref()
-                    ),
+                    worker_settings(a, &s),
                     s.cwd,
                     s.worktree.as_ref().map(|w| format!(" on branch `{}`", w.branch)).unwrap_or_default()
                 ))
@@ -711,6 +691,12 @@ impl Server {
                             .map(|v| format!(" {v}"))
                             .unwrap_or_default()
                     ));
+                    if !p.capabilities.permission_modes.is_empty() {
+                        out.push_str(&format!(
+                            "  permission modes: {}\n",
+                            p.capabilities.permission_modes.join(", ")
+                        ));
+                    }
                     let models: Vec<ModelInfo> = self
                         .rpc("provider.models", json!({ "provider": p.kind }))
                         .await
@@ -722,6 +708,11 @@ impl Server {
                 ProviderKind::Acp => {
                     for agent in p.agents.iter().filter(|a| a.available) {
                         out.push_str(&format!("- `{}`: {} (ACP)\n", agent.id, agent.display_name));
+                        if let Some(modes) =
+                            agent.permission_modes.as_ref().filter(|v| !v.is_empty())
+                        {
+                            out.push_str(&format!("  permission modes: {}\n", modes.join(", ")));
+                        }
                     }
                 }
                 _ => {}
@@ -784,6 +775,72 @@ fn opt<'a>(a: &'a Value, key: &str) -> Option<&'a str> {
         .filter(|v| !v.trim().is_empty())
 }
 
+fn worker_mode_arg() -> Value {
+    json!({ "type":"string", "description":"Permission mode from list_agents. ACP choices depend on the installed agent. A more permissive mode requires the user to enable unattended workers in Settings → Orchestrators." })
+}
+
+fn worker_args(args: &Value, params: &mut Value) -> Result<()> {
+    for key in [
+        "agent",
+        "title",
+        "cwd",
+        "branch",
+        "base",
+        "model",
+        "effort",
+        "permission_mode",
+    ] {
+        if let Some(value) = args.get(key).filter(|v| !v.is_null()) {
+            let text = value
+                .as_str()
+                .ok_or_else(|| anyhow!("`{key}` must be a string"))?;
+            if !text.trim().is_empty() {
+                params[key] = json!(text);
+            }
+        }
+    }
+    Ok(())
+}
+
+fn worker_settings(args: &Value, session: &Session) -> String {
+    let agent = session
+        .agent
+        .as_deref()
+        .unwrap_or(session.provider.as_str());
+    let mut line = format!(
+        "{} · permission mode `{}`",
+        agent_line(agent, session.model.as_deref(), session.effort.as_deref()),
+        session.permission_mode.as_deref().unwrap_or("default")
+    );
+    // Also catch a late update or an older daemon that ignored an override.
+    for (field, actual) in [
+        ("agent", Some(agent)),
+        ("model", session.model.as_deref()),
+        ("effort", session.effort.as_deref()),
+        ("permission_mode", session.permission_mode.as_deref()),
+    ] {
+        if let Some(want) = opt(args, field) {
+            let matches = if field == "agent" {
+                parse_agent(want).is_ok_and(|(p, a)| p == session.provider && a == session.agent)
+            } else if field == "model"
+                && (session.provider == ProviderKind::Claude
+                    || (session.provider == ProviderKind::Codex && want == "default"))
+            {
+                true
+            } else {
+                actual == Some(want)
+            };
+            if !matches {
+                line.push_str(&format!(
+                    " [mismatch: requested {field} `{want}`, applied `{}`]",
+                    actual.unwrap_or("default")
+                ));
+            }
+        }
+    }
+    line
+}
+
 fn session_arg() -> Value {
     json!({ "type": "string", "description": "The worker's session id (a unique prefix is enough) or its exact title." })
 }
@@ -831,6 +888,7 @@ fn owner_tools() -> Value {
                     "agent": { "type": "string", "description": "Override the specialist's agent: `claude`, `codex`, or an ACP agent id from list_agents." },
                     "model": { "type": "string", "description": "Override the specialist's model." },
                     "effort": { "type": "string", "description": "Override the specialist's reasoning effort." },
+                    "permission_mode": worker_mode_arg(),
                 },
                 "required": ["specialist", "prompt"],
             },
@@ -1053,6 +1111,7 @@ fn orchestrator_tools() -> Value {
                     "base": { "type": "string", "description": "Base ref for `branch` in that repository. Defaults to its HEAD." },
                     "model": { "type": "string", "description": "Model id from list_agents. Defaults to the agent's default." },
                     "effort": { "type": "string", "description": "Reasoning effort from list_agents, for models that have it." },
+                    "permission_mode": worker_mode_arg(),
                 },
                 "required": ["agent", "prompt"],
             },
@@ -1260,6 +1319,42 @@ mod tests {
         assert_eq!(strings(&a, "one"), ["tester"]);
         assert_eq!(strings(&a, "many"), ["a", "b"]);
         assert!(strings(&a, "blank").is_empty() && strings(&a, "none").is_empty());
+    }
+
+    #[test]
+    fn both_worker_tools_forward_and_report_settings_and_flag_mismatches() {
+        for name in ["start_session", "hire"] {
+            let all = tools(true);
+            let tool = all
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|t| t["name"] == name)
+                .unwrap();
+            let args = json!({"agent":"acp:antigravity","model":"neon","effort":"high","permission_mode":"auto-approve"});
+            let mut params = json!({});
+            worker_args(&args, &mut params).unwrap();
+            assert_eq!(params, args);
+            for k in params.as_object().unwrap().keys() {
+                assert_eq!(tool["inputSchema"]["properties"][k]["type"], "string");
+            }
+            let mut session = Session::new(&CreateSessionOpts {
+                provider: ProviderKind::Acp,
+                agent: Some("antigravity".into()),
+                model: Some("neon".into()),
+                effort: Some("high".into()),
+                permission_mode: Some("auto-approve".into()),
+                ..Default::default()
+            });
+            assert_eq!(
+                worker_settings(&args, &session),
+                "antigravity · neon · high · permission mode `auto-approve`"
+            );
+            session.effort = Some("medium".into());
+            assert!(worker_settings(&args, &session)
+                .contains("mismatch: requested effort `high`, applied `medium`"));
+        }
+        assert!(worker_args(&json!({"effort":42}), &mut json!({})).is_err());
     }
 
     #[test]

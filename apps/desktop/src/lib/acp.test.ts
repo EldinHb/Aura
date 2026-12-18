@@ -59,3 +59,9 @@ describe("acp session info", () => {
     expect(acpSlashCommands(acpSessionInfo({}))).toEqual([]);
   });
 });
+
+it("offers local approval alongside native modes and a way back when none exist", () => {
+  expect(acpModes({ can_auto_approve: true, modes: [{ id: "auto", name: "Auto" }] }).map((m) => m.value)).toEqual(["auto", "auto-approve"]);
+  expect(acpModes({ can_auto_approve: true }).map((m) => m.value)).toEqual(["default", "auto-approve"]);
+  expect(acpModes(null)).toEqual([]);
+});

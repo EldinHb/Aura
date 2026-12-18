@@ -28,7 +28,7 @@ use aura_core::*;
 use base64::Engine;
 use parking_lot::Mutex;
 use serde_json::{json, Value};
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::Arc;
@@ -49,7 +49,9 @@ const STDERR_LINES: usize = 40;
 
 pub struct AcpProvider {
     config: Option<PathBuf>,
+    store: Option<Arc<dyn Store>>,
     agents: Mutex<(Vec<ResolvedAgent>, Instant)>,
+    modes: Mutex<HashMap<String, Vec<String>>>,
 }
 
 impl AcpProvider {
@@ -62,8 +64,16 @@ impl AcpProvider {
         let agents = agents::load(config.as_deref());
         Self {
             config,
+            store: None,
             agents: Mutex::new((agents, Instant::now())),
+            modes: Mutex::default(),
         }
+    }
+
+    /// Read the per-agent policy on every request, including in live sessions.
+    pub fn with_store(mut self, store: Arc<dyn Store>) -> Self {
+        self.store = Some(store);
+        self
     }
 
     pub fn agents(&self) -> Vec<ResolvedAgent> {
@@ -87,13 +97,20 @@ impl Provider for AcpProvider {
     }
 
     fn info(&self) -> ProviderInfo {
-        let agents: Vec<AgentInfo> = self
-            .agents
-            .lock()
-            .0
-            .iter()
-            .map(ResolvedAgent::info)
-            .collect();
+        let modes = self.modes.lock();
+        let agents: Vec<AgentInfo> =
+            self.agents
+                .lock()
+                .0
+                .iter()
+                .map(|agent| {
+                    let mut info = agent.info();
+                    info.permission_modes = modes.get(&info.id).cloned().or_else(|| {
+                        (info.id == "antigravity").then(|| vec!["auto-approve".into()])
+                    });
+                    info
+                })
+                .collect();
         ProviderInfo {
             kind: ProviderKind::Acp,
             display_name: "ACP agents".into(),
@@ -164,7 +181,11 @@ impl Provider for AcpProvider {
                 agent.spec.command[0]
             );
         };
-        let driver = AcpDriver::start(&agent.spec, &binary, session, sink).await?;
+        let driver =
+            AcpDriver::start(&agent.spec, &binary, session, sink, self.store.clone()).await?;
+        self.modes
+            .lock()
+            .insert(id.into(), driver.mapper.lock().mode_ids());
         Ok(Box::new(driver))
     }
 
@@ -209,6 +230,7 @@ pub(crate) struct Link {
     pub child: Option<tokio::process::Child>,
     pub group: Option<aura_core::process::ProcessGroup>,
     pub stderr: Stderr,
+    pub store: Option<Arc<dyn Store>>,
 }
 
 fn stderr_tail(buf: &Stderr) -> Option<String> {
@@ -264,6 +286,7 @@ impl AcpDriver {
         binary: &str,
         session: &Session,
         sink: EventSink,
+        store: Option<Arc<dyn Store>>,
     ) -> Result<Self> {
         let mut cmd = tokio::process::Command::new(binary);
         cmd.args(&spec.command[1..])
@@ -304,6 +327,7 @@ impl AcpDriver {
                 child: Some(child),
                 group: Some(group),
                 stderr,
+                store,
             },
             spec,
             session,
@@ -324,6 +348,7 @@ impl AcpDriver {
             child,
             group,
             stderr,
+            store,
         } = link;
         let mapper = Arc::new(Mutex::new(SessionMapper::new(&session.id)));
         let life = Arc::new(AtomicU8::new(RUNNING));
@@ -336,6 +361,8 @@ impl AcpDriver {
             stderr.clone(),
             life.clone(),
             child,
+            store,
+            spec.id.clone(),
         ));
 
         let started = Self::handshake(&conn, spec, session, &mapper, &sink).await;
@@ -364,7 +391,10 @@ impl AcpDriver {
         // ACP has no system prompt, so the first prompt of a new conversation
         // carries it; resumed conversations already have it.
         driver.spawn_turns(rx, session.instructions.clone().filter(|_| fresh));
-        driver.apply_initial_settings(session).await;
+        if let Err(e) = driver.apply_initial_settings(session).await {
+            driver.life.store(FAILED_START, Ordering::SeqCst);
+            return Err(e);
+        }
         Ok(driver)
     }
 
@@ -502,15 +532,21 @@ impl AcpDriver {
         Ok((id, caps, true))
     }
 
-    /// Model and mode chosen when the session was created. A choice the agent
-    /// does not offer is reported, not fatal: the session still works.
-    async fn apply_initial_settings(&self, session: &Session) {
+    /// A worker must not start its task with a silently substituted setting.
+    /// Interactive sessions can still recover through the picker.
+    async fn apply_initial_settings(&self, session: &Session) -> Result<()> {
         let wanted = [
             session.model.clone().map(Setting::Model),
+            session.effort.clone().map(Setting::Effort),
             session.permission_mode.clone().map(Setting::PermissionMode),
         ];
         for setting in wanted.into_iter().flatten() {
+            let required =
+                session.native_id.is_none() && session.requested_settings.contains(&setting);
             if let Err(e) = self.apply(setting).await {
+                if required {
+                    return Err(e);
+                }
                 let _ = self.sink.send(Event::Notice {
                     session_id: self.session_id.clone(),
                     level: NoticeLevel::Warn,
@@ -518,6 +554,7 @@ impl AcpDriver {
                 });
             }
         }
+        Ok(())
     }
 
     /// Prompts run one at a time: ACP has no queue of its own, and a second
@@ -583,8 +620,25 @@ impl AcpDriver {
     async fn set_config(&self, category: &str, value: &str, what: &str) -> Result<()> {
         let option = self.mapper.lock().config_option(category).cloned();
         let Some(option) = option else {
-            bail!("{} does not offer a choice of {what}", self.agent_name)
+            bail!(
+                "{} does not offer a choice of {what}; cannot select `{value}`",
+                self.agent_name
+            )
         };
+        if option["currentValue"] == value {
+            return Ok(());
+        }
+        let offered = option["options"].as_array().is_some_and(|options| {
+            options.iter().any(|o| {
+                o["value"] == value
+                    || o["options"]
+                        .as_array()
+                        .is_some_and(|group| group.iter().any(|v| v["value"] == value))
+            })
+        });
+        if !offered {
+            bail!("{} does not offer {what} `{value}`", self.agent_name);
+        }
         let config_id = option
             .get("id")
             .and_then(Value::as_str)
@@ -598,10 +652,25 @@ impl AcpDriver {
             )
             .await
             .map_err(|e| anyhow!("could not set {what} to `{value}`: {e:#}"))?;
-        if let Some(opts) = res.get("configOptions").and_then(Value::as_array) {
-            for ev in self.mapper.lock().set_config_options(opts.clone()) {
+        let mut mapper = self.mapper.lock();
+        let Some(opts) = res.get("configOptions").and_then(Value::as_array) else {
+            for ev in mapper.confirm_config(&config_id, value) {
                 let _ = self.sink.send(ev);
             }
+            return Ok(());
+        };
+        for ev in mapper.set_config_options(opts.clone()) {
+            let _ = self.sink.send(ev);
+        }
+        let actual = mapper
+            .config_option(category)
+            .and_then(|o| o["currentValue"].as_str());
+        if actual != Some(value) {
+            bail!(
+                "{} {what} mismatch: requested `{value}`, reported `{}`",
+                self.agent_name,
+                actual.unwrap_or("unknown")
+            );
         }
         Ok(())
     }
@@ -611,8 +680,21 @@ impl AcpDriver {
             Setting::Model(m) => self.set_config("model", &m, "model").await,
             Setting::Effort(e) => self.set_config("thought_level", &e, "effort").await,
             Setting::PermissionMode(mode) => {
+                let (local, events) = self.mapper.lock().select_mode(&mode);
+                for ev in events {
+                    let _ = self.sink.send(ev);
+                }
+                if local {
+                    return Ok(());
+                }
                 if !self.mapper.lock().has_modes() {
                     return self.set_config("mode", &mode, "mode").await;
+                }
+                if !self.mapper.lock().offers_mode(&mode) {
+                    bail!(
+                        "{} does not offer permission mode `{mode}`",
+                        self.agent_name
+                    );
                 }
                 self.conn
                     .request(
@@ -719,6 +801,8 @@ async fn process_incoming(
     stderr: Stderr,
     life: Arc<AtomicU8>,
     child: Option<tokio::process::Child>,
+    store: Option<Arc<dyn Store>>,
+    agent: String,
 ) {
     while let Some(msg) = rx.recv().await {
         let str_param = |k: &str| {
@@ -730,7 +814,25 @@ async fn process_incoming(
         let events = match (msg.method.as_str(), &msg.id) {
             ("session/update", None) => mapper.lock().handle_update(&msg.params["update"]),
             ("session/request_permission", Some(id)) => {
-                mapper.lock().permission_request(id.clone(), &msg.params)
+                let policy = store
+                    .as_deref()
+                    .map(|s| acp_policy::ApprovalPolicy::load(s, &agent))
+                    .unwrap_or_default();
+                let (mut events, reply) =
+                    mapper
+                        .lock()
+                        .handle_permission(id.clone(), &msg.params, &policy);
+                if let Some((result, message)) = reply {
+                    match conn.reply(id.clone(), result).await {
+                        Ok(()) => events.push(Event::Notice {
+                            session_id: session_id.clone(),
+                            level: NoticeLevel::Info,
+                            message,
+                        }),
+                        Err(e) => tracing::warn!("ACP permission reply failed: {e}"),
+                    }
+                }
+                events
             }
             ("__turn_start", _) => {
                 let images = msg

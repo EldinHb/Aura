@@ -80,9 +80,12 @@ struct Runtime {
 
 /// An event on its way to the manager, with the driver it came from; none
 /// for the events the manager publishes itself.
-struct Sourced {
-    driver: Option<u64>,
-    event: Event,
+// Almost every message is an event. Boxing each streamed delta to save
+// space for the occasional flush would add an allocation on the hot path.
+#[allow(clippy::large_enum_variant)]
+enum Sourced {
+    Event { driver: Option<u64>, event: Event },
+    Flush(tokio::sync::oneshot::Sender<()>),
 }
 
 /// See [`Manager::on_scheduled_task_changed`].
@@ -348,6 +351,13 @@ impl Manager {
     }
 
     pub fn set_setting(&self, key: &str, value: &str) -> Result<()> {
+        if key == orchestrator::ALLOW_UNATTENDED_WORKERS && !matches!(value, "true" | "false") {
+            bail!("expected true or false for {key}");
+        }
+        if key.starts_with(crate::acp_policy::PREFIX) {
+            serde_json::from_str::<crate::acp_policy::ApprovalPolicy>(value)
+                .map_err(|e| anyhow!("invalid ACP approval policy: {e}"))?;
+        }
         self.inner.store.set_setting(key, value)
     }
 
@@ -590,7 +600,7 @@ impl Manager {
     /// Create a session. An orchestrator with an empty `cwd` belongs to no
     /// folder: Aura makes it a directory of its own.
     pub async fn create_session(&self, opts: CreateSessionOpts) -> Result<Session> {
-        self.create(opts, None).await
+        self.create(opts, None, &[]).await
     }
 
     /// `own_dir`: the directory of the orchestrator without a folder that a
@@ -599,6 +609,7 @@ impl Manager {
         &self,
         mut opts: CreateSessionOpts,
         own_dir: Option<String>,
+        requested: &[Setting],
     ) -> Result<Session> {
         // A feature owner is an orchestrator with more to do.
         opts.orchestrator |= opts.feature_owner;
@@ -719,6 +730,11 @@ impl Manager {
         if let Err(e) = stored {
             drop(gate);
             self.inner.gates.lock().remove(&session.id);
+            if let (Some(wt), Some(backend)) = (&session.worktree, &self.inner.worktrees) {
+                if let Err(err) = backend.remove(wt) {
+                    tracing::warn!("remove unstored session worktree failed: {err}");
+                }
+            }
             return Err(e);
         }
         // Its prompt carries the goal, so the record is there before it starts.
@@ -749,7 +765,7 @@ impl Manager {
             SessionMode::Structured => {
                 // A delete meanwhile waits for the gate; the agent sees the
                 // session is being deleted when it is kept, and stops.
-                let started = self.ensure_driver(&session.id, opts.fork).await;
+                let started = self.ensure_driver(&session.id, opts.fork, requested).await;
                 drop(gate);
                 if let Err(e) = started {
                     self.set_error(&session.id, &e.to_string());
@@ -829,6 +845,7 @@ impl Manager {
                     scheduled_task: None,
                 },
                 own_dir,
+                &[],
             )
             .await?;
         if let Some(mut f) = feature {
@@ -891,7 +908,7 @@ impl Manager {
                     // stopped under it: once `awaiting_turn` is set the
                     // session no longer counts as quiet.
                     let _gate = self.gate(id).await;
-                    let driver = self.ensure_driver(id, false).await?;
+                    let driver = self.ensure_driver(id, false, &[]).await?;
                     if let Some(rt) = self.inner.runtimes.lock().get_mut(id) {
                         rt.awaiting_turn = Some(std::time::Instant::now());
                     }
@@ -995,7 +1012,7 @@ impl Manager {
     ) -> Result<serde_json::Value> {
         let driver = {
             let _gate = self.gate(id).await;
-            self.ensure_driver(id, false).await?
+            self.ensure_driver(id, false, &[]).await?
         };
         driver.action(name, params).await
     }
@@ -1511,7 +1528,7 @@ impl Manager {
                     x.mode = SessionMode::Structured;
                     x.status = SessionStatus::Idle;
                 })?;
-                if let Err(e) = self.ensure_driver(id, false).await {
+                if let Err(e) = self.ensure_driver(id, false, &[]).await {
                     self.set_error(id, &e.to_string());
                     return Err(e);
                 }
@@ -1629,7 +1646,12 @@ impl Manager {
 
     /// The session's driver, started when it has none. The caller holds the
     /// session's gate, unless it just created the session.
-    async fn ensure_driver(&self, id: &str, fork: bool) -> Result<Arc<dyn Driver>> {
+    async fn ensure_driver(
+        &self,
+        id: &str,
+        fork: bool,
+        requested: &[Setting],
+    ) -> Result<Arc<dyn Driver>> {
         if let Some(d) = self.driver(id) {
             return Ok(d);
         }
@@ -1680,10 +1702,11 @@ impl Manager {
                 changed
             });
         }
-        let s = self.with_instructions(&s)?;
+        let mut s = self.with_instructions(&s)?;
+        s.requested_settings = requested.to_vec();
         let tx = self.inner.sink.clone();
         let sink = EventSink::new(move |event| {
-            tx.send(Sourced {
+            tx.send(Sourced::Event {
                 driver: Some(generation),
                 event,
             })
@@ -1733,7 +1756,7 @@ impl Manager {
 
     /// Route an event through the same path drivers use (persist + state + broadcast).
     fn publish(&self, event: Event) {
-        let _ = self.inner.sink.send(Sourced {
+        let _ = self.inner.sink.send(Sourced::Event {
             driver: None,
             event,
         });
@@ -1822,11 +1845,28 @@ impl Manager {
         stored.map(|()| updated)
     }
 
+    /// Wait for settings already reported by a driver without guessing how
+    /// long the event loop needs to persist them.
+    async fn flush_events(&self) -> Result<()> {
+        let (done, ready) = tokio::sync::oneshot::channel();
+        self.inner
+            .sink
+            .send(Sourced::Flush(done))
+            .map_err(|_| anyhow!("event loop stopped"))?;
+        ready.await?;
+        Ok(())
+    }
+
     fn spawn_event_loop(&self, mut rx: mpsc::UnboundedReceiver<Sourced>) {
         let me = self.clone();
         tokio::spawn(async move {
-            while let Some(Sourced { driver, event }) = rx.recv().await {
-                me.handle_event(event, driver);
+            while let Some(msg) = rx.recv().await {
+                match msg {
+                    Sourced::Event { driver, event } => me.handle_event(event, driver),
+                    Sourced::Flush(done) => {
+                        let _ = done.send(());
+                    }
+                }
             }
         });
     }

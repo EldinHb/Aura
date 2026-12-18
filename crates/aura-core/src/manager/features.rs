@@ -374,19 +374,6 @@ impl Manager {
         if w.agent.trim().is_empty() {
             w.agent = specialist.agent.clone().unwrap_or_else(|| agent_label(&o));
         }
-        let bare = |a: &str| a.trim().trim_start_matches("acp:").to_ascii_lowercase();
-        let its_agent = specialist
-            .agent
-            .as_deref()
-            .is_none_or(|a| bare(a) == bare(&w.agent));
-        if its_agent {
-            if w.model.as_deref().is_none_or(|m| m.trim().is_empty()) {
-                w.model = specialist.model.clone();
-            }
-            if w.effort.as_deref().is_none_or(|e| e.trim().is_empty()) {
-                w.effort = specialist.effort.clone();
-            }
-        }
         if w.title.as_deref().is_none_or(|t| t.trim().is_empty()) {
             w.title = Some(specialist.name.clone());
         }

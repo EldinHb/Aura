@@ -3,7 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { CapabilitySet, ProviderInfo, Session } from "../gen";
 import type { DraftImage } from "../lib/images";
 import type { RpcClient } from "../lib/rpc";
-import { defaultSettings, useStore } from "../state/store";
+import { defaultSettings, emptyTranscript, useStore } from "../state/store";
 import { updateDraft, useComposerDrafts } from "../state/composerDrafts";
 import { Composer, richInputReady } from "./Composer";
 
@@ -580,4 +580,17 @@ it.each([true, false])("does not send on the Enter that ends an input method com
   updateDraft("a", () => ({ text: "かな" }));
   fireEvent.keyDown(screen.getByRole("textbox"), { key: "Enter", isComposing: true });
   expect(send).not.toHaveBeenCalled();
+});
+
+it("opens Antigravity's session modes when the ACP provider has no static modes", () => {
+  const agy = { ...session("agy"), provider: "acp" as const, agent: "antigravity", permission_mode: "default" };
+  const acp_session = { modes: [{ id: "default", name: "Default" }], can_auto_approve: true };
+  useStore.setState({
+    sessions: { agy }, providers: [{ ...provider(true), kind: "acp" }],
+    transcripts: { agy: { ...emptyTranscript(), providerInfo: { acp_session } } },
+  });
+  const open = vi.spyOn(useStore.getState(), "openDialog").mockImplementation(() => {});
+  render(<Composer sessionId="agy" />);
+  fireEvent.click(screen.getByTitle("Change permission mode"));
+  expect(open).toHaveBeenCalledWith({ kind: "permission", sessionId: "agy" });
 });

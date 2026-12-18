@@ -184,3 +184,18 @@ it("creates a feature owner with its goal as the first message and its own auton
     })),
   );
 });
+
+it("starts Antigravity with auto-approval only when selected", async () => {
+  const createSession = vi.fn(async () => ({ id: "agy" }));
+  const agent = { id: "antigravity", display_name: "Antigravity", available: true, binary: null, command: ["agy", "acp"], source: "builtin", permission_modes: ["auto-approve"] };
+  useStore.setState({
+    providers: [{ ...claude, kind: "acp", agents: [agent] }],
+    client: { ...useStore.getState().client, providers: async () => useStore.getState().providers, createSession } as unknown as RpcClient,
+  });
+  await openAt("/work/");
+  const mode = screen.getByLabelText("Permission mode") as HTMLSelectElement;
+  expect(mode.value).toBe("");
+  fireEvent.change(mode, { target: { value: "auto-approve" } });
+  await act(async () => { fireEvent.click(screen.getByText(/^Create/)); });
+  expect(createSession).toHaveBeenCalledWith(expect.objectContaining({ agent: "antigravity", permission_mode: "auto-approve" }));
+});

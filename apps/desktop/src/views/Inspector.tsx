@@ -6,7 +6,7 @@ import { setFocus } from "../commands/core";
 import { runCommand } from "../lib/commands";
 import { fmtTokens, fmtUsd, relTime, truncate } from "./transcript/format";
 import { PlanSection } from "./PlanSection";
-import { acpSessionInfo } from "../lib/acp";
+import { acpModes, acpSessionInfo } from "../lib/acp";
 import { useMemo } from "react";
 import { statusClass } from "../lib/sessionStatus";
 import { openWorkerThread } from "../state/workerThreads";
@@ -188,6 +188,7 @@ export function Inspector({ sessionId }: { sessionId: string | null }) {
   const t = useStore((st) => (sessionId ? st.transcripts[sessionId] : null));
   const focus = useStore((st) => st.focus);
   const caps = useStore((st) => st.providers.find((p) => p.kind === s?.provider)?.capabilities);
+  const hasModes = s?.provider === "acp" ? acpModes(acpSessionInfo(t?.providerInfo)).length > 0 : !!caps?.permission_modes.length;
   const openDialog = useStore((st) => st.openDialog);
   const setCursorItem = useStore((st) => st.setCursorItem);
 
@@ -236,13 +237,13 @@ export function Inspector({ sessionId }: { sessionId: string | null }) {
               {s.last_error && <KV k="error" v={<span className="err-text">{s.last_error}</span>} title={s.last_error} />}
             </div>
           </div>
-          {s.mode === "structured" && caps && (caps.models || caps.effort || caps.permission_modes.length > 0 || caps.sandbox_modes.length > 0) && (
+          {s.mode === "structured" && caps && (caps.models || caps.effort || hasModes || caps.sandbox_modes.length > 0) && (
             <div className="inspector-section">
               <h4>Model</h4>
               <div className="kv">
                 {caps.models && <KV k="model" v={<button className="linkish" data-command="session.pick-model" onClick={() => openDialog({ kind: "models", sessionId: s.id })}>{s.model ?? "default"} ›</button>} />}
                 {caps.effort && <KV k="effort" v={<button className="linkish" data-command="session.pick-effort" onClick={() => openDialog({ kind: "effort", sessionId: s.id })}>{s.effort ?? "default"} ›</button>} />}
-                {caps.permission_modes.length > 0 && <KV k="permissions" v={<button className="linkish" data-command="session.pick-permission" onClick={() => openDialog({ kind: "permission", sessionId: s.id })}>{s.permission_mode ?? "default"} ›</button>} />}
+                {hasModes && <KV k="permissions" v={<button className="linkish" data-command="session.pick-permission" onClick={() => openDialog({ kind: "permission", sessionId: s.id })}>{s.permission_mode ?? "default"} ›</button>} />}
                 {caps.sandbox_modes.length > 0 && <KV k="sandbox" v={<button className="linkish" data-command="session.pick-sandbox" onClick={() => openDialog({ kind: "sandbox", sessionId: s.id })}>{s.sandbox_mode ?? "default"} ›</button>} />}
               </div>
             </div>

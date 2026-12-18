@@ -51,6 +51,7 @@ fn link() -> (Link, FakeAgent) {
             conn,
             incoming,
             child: None,
+            store: None,
             group: None,
             stderr: Arc::new(Mutex::new(VecDeque::new())),
         },
@@ -647,7 +648,10 @@ async fn loading_a_session_does_not_replay_its_history_into_the_transcript() {
 #[tokio::test]
 async fn resume_is_preferred_and_agents_without_either_start_fresh_with_a_notice() {
     let (pipe, mut agent) = link();
-    let (handle, _rx) = connect(pipe, session(Some("old"), None));
+    let mut resumed = session(Some("old"), Some("fast"));
+    resumed.orchestrator_id = Some("owner".into());
+    resumed.effort = Some("stale".into());
+    let (handle, mut rx) = connect(pipe, resumed);
     let (id, _) = agent.expect("initialize").await;
     agent
         .respond(
@@ -656,8 +660,15 @@ async fn resume_is_preferred_and_agents_without_either_start_fresh_with_a_notice
         )
         .await;
     let (id, _) = agent.expect("session/resume").await;
-    agent.respond(id, json!({})).await;
-    handle.await.unwrap().unwrap();
+    agent
+        .respond(id, json!({"configOptions":[model_option("smart")]}))
+        .await;
+    let (id, _) = agent.expect("session/set_config_option").await;
+    agent
+        .respond(id, json!({"configOptions":[model_option("fast")]}))
+        .await;
+    let _resumed = handle.await.unwrap().unwrap();
+    until(&mut rx, |ev| matches!(ev, Event::Notice { level: NoticeLevel::Warn, message, .. } if message.contains("stale"))).await;
 
     let (pipe, mut agent) = link();
     let (handle, mut rx) = connect(pipe, session(Some("old"), None));
@@ -1025,4 +1036,175 @@ async fn new_sessions_get_the_mcp_servers() {
         params["mcpServers"],
         json!([{ "name": "aura", "command": "/bin/aura", "args": ["mcp"], "env": [] }])
     );
+}
+
+#[tokio::test]
+async fn antigravity_auto_approval_switches_back_to_the_live_agent_policy() {
+    let (mut link, mut agent) = link();
+    let store = Arc::new(MemoryStore::default());
+    link.store = Some(store.clone());
+    let mut s = session(None, None);
+    s.agent = Some("antigravity".into());
+    s.orchestrator_id = Some("owner".into());
+    s.permission_mode = Some("auto-approve".into());
+    let (handle, mut rx) = connect_spec(
+        link,
+        AgentSpec {
+            id: "antigravity".into(),
+            ..spec()
+        },
+        s,
+    );
+    let (id, _) = agent.expect("initialize").await;
+    agent.respond(id, init_result(json!({}))).await;
+    let (id, _) = agent.expect("session/new").await;
+    agent
+        .respond(
+            id,
+            json!({"sessionId":"acp-1", "modes":{"currentModeId":"default",
+        "availableModes":[{"id":"default","name":"Default"},{"id":"auto","name":"Auto"}]}}),
+        )
+        .await;
+    let driver = Arc::new(handle.await.unwrap().unwrap());
+    until(&mut rx, |ev| matches!(ev, Event::ProviderInfo { info, .. } if info["can_auto_approve"] == true && info["current_mode"] == "auto-approve")).await;
+    let request = |id: u64, tool: Value| {
+        json!({"jsonrpc":"2.0","id":id,"method":"session/request_permission","params":{
+        "sessionId":"acp-1","toolCall":tool, "options":[
+        {"kind":"allow_always","optionId":"forever"},{"kind":"allow_once","optionId":"once"},{"kind":"reject_once","optionId":"no"}]}})
+    };
+    agent
+        .send(request(10, json!({"toolCallId":"a","kind":"execute"})))
+        .await;
+    let reply = agent.recv().await;
+    assert_eq!(reply["id"], 10);
+    assert_eq!(reply["result"]["outcome"]["optionId"], "once");
+    let d = driver.clone();
+    let change =
+        tokio::spawn(async move { d.set(Setting::PermissionMode("default".into())).await });
+    let (id, params) = agent.expect("session/set_mode").await;
+    assert_eq!(params["modeId"], "default");
+    agent.respond(id, json!({})).await;
+    change.await.unwrap().unwrap();
+
+    store
+        .set_setting(
+            "acp.approvals.antigravity",
+            r#"{"read":"allow","edit":"allow"}"#,
+        )
+        .unwrap();
+    // An incremental request inherits the kind from the earlier tool_call.
+    agent
+        .update(json!({"sessionUpdate":"tool_call","toolCallId":"b","kind":"read","title":"Read"}))
+        .await;
+    agent.send(request(11, json!({"toolCallId":"b"}))).await;
+    assert_eq!(agent.recv().await["id"], 11);
+    agent
+        .send(request(12, json!({"toolCallId":"c","kind":"edit"})))
+        .await;
+    assert_eq!(agent.recv().await["id"], 12);
+    agent
+        .send(request(13, json!({"toolCallId":"d","kind":"execute"})))
+        .await;
+    let events = until(&mut rx, |ev| matches!(ev, Event::ApprovalRequested { .. })).await;
+    assert!(
+        matches!(events.last(),Some(Event::ApprovalRequested{approval,..}) if approval.item_id.as_deref()==Some("d"))
+    );
+    assert_eq!(driver.mapper.lock().take_approvals().len(), 1);
+}
+
+#[test]
+fn modeless_agents_can_turn_off_auto_approval_and_never_guess_unknown_options() {
+    let mut m = SessionMapper::new("s");
+    m.session_state(&json!({"modes":{"availableModes":[]}}));
+    let params = json!({"toolCall":{"toolCallId":"a","kind":"shell"},"options":[{"optionId":"yes","kind":"allow_always"}]});
+    let ask = acp_policy::ApprovalPolicy::default();
+    assert!(m.handle_permission(json!(1), &params, &ask).1.is_none());
+    assert!(m.select_mode("auto-approve").0);
+    let (events, reply) = m.handle_permission(json!(2), &params, &ask);
+    assert!(reply.is_none());
+    assert!(matches!(
+        events.last(),
+        Some(Event::ApprovalRequested { .. })
+    ));
+    assert!(m.select_mode("default").0);
+    let policy = serde_json::from_value(json!({"other":"allow","execute":"allow"})).unwrap();
+    assert!(m.handle_permission(json!(3), &params, &policy).1.is_none());
+    let (events, reply) = m.handle_permission(
+        json!(4),
+        &json!({"options":[{"optionId":"yes","kind":"reject_once"}]}),
+        &policy,
+    );
+    assert!(reply.is_none());
+    assert!(matches!(
+        events.last(),
+        Some(Event::ApprovalRequested { .. })
+    ));
+    assert!(m.select_mode("default").0);
+    assert!(m.handle_permission(json!(4), &params, &ask).1.is_none());
+}
+
+#[tokio::test]
+async fn workers_apply_effort_and_reject_unavailable_or_substituted_settings() {
+    for case in ["success", "substituted", "unsupported", "bad-mode"] {
+        let (link, mut agent) = link();
+        let mut s = session(None, Some("fast"));
+        s.orchestrator_id = Some("owner".into());
+        s.effort = Some(
+            if case == "unsupported" {
+                "unknown"
+            } else {
+                "high"
+            }
+            .into(),
+        );
+        if case == "bad-mode" {
+            s.permission_mode = Some("bogus".into());
+        }
+        s.requested_settings
+            .push(Setting::Effort(s.effort.clone().unwrap()));
+        if let Some(mode) = &s.permission_mode {
+            s.requested_settings
+                .push(Setting::PermissionMode(mode.clone()));
+        }
+        let (handle, mut rx) = connect(link, s);
+        let (id, _) = agent.expect("initialize").await;
+        agent.respond(id, init_result(json!({}))).await;
+        let (id, _) = agent.expect("session/new").await;
+        let option = |v: &str| json!({"id":"level","type":"select","category":"thought_level","currentValue":v,"options":[{"value":"low"},{"value":"high"}]});
+        agent
+            .respond(
+                id,
+                json!({"sessionId":"acp-1","configOptions":[model_option("smart"),option("low")]}),
+            )
+            .await;
+        let (id, params) = agent.expect("session/set_config_option").await;
+        assert_eq!(params["configId"], "model");
+        assert_eq!(params["value"], "fast");
+        agent.respond(id, json!({})).await;
+        if case != "unsupported" {
+            let (id, params) = agent.expect("session/set_config_option").await;
+            assert_eq!(params["configId"], "level");
+            assert_eq!(params["value"], "high");
+            agent.respond(id,json!({"configOptions":[option(if case == "substituted" {"low"} else {"high"})]})).await;
+        }
+        let result = handle.await.unwrap();
+        if case == "success" {
+            let _driver = result.unwrap();
+            until(
+                &mut rx,
+                |e| matches!(e,Event::SettingChanged{setting:Setting::Effort(v),..} if v=="high"),
+            )
+            .await;
+        } else {
+            let err = result.err().unwrap().to_string();
+            assert!(
+                err.contains(match case {
+                    "substituted" => "mismatch",
+                    "unsupported" => "unknown",
+                    _ => "mode",
+                }),
+                "{err}"
+            );
+        }
+    }
 }

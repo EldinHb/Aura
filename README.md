@@ -603,6 +603,27 @@ Antigravity signs in with `agy login`; its models and thinking levels (the effor
 separate choice, not part of the model name) are switched in the session like any other
 ACP agent's.
 
+**Permissions.** In Settings → Providers, choose an ACP agent and set Read, Edit,
+Execute / shell, Fetch / network and Other to Ask or Allow. Save the policy to
+apply it to future requests in all sessions of that agent. Aura asks by default.
+The policy uses the tool kind reported by the agent. Actions the agent performs
+without sending a permission request stay under its own control.
+
+Antigravity's **Auto** mode can still ask before irreversible actions. To allow
+single-use tool requests for one session, choose **Auto-approve** at creation or
+in the permission picker. This overrides the saved policy, including for commands
+and network access. Aura always asks if the agent offers no single-use grant.
+Automatic approvals appear in the transcript. Select a native mode to return to the policy. ACP agents
+without native modes offer **Use agent policy** and **Auto-approve**.
+
+Orchestrators can pass `permission_mode` to `start_session` and `hire`, for
+example `"auto-approve"` for Antigravity. Both tools report the worker's agent,
+model, effort and permission mode. Use `list_agents` for the supported model
+and effort combinations. Aura checks ACP choices when the agent connects.
+Explicit modes more permissive than the orchestrator's own mode require
+**Settings → Orchestrators → Let orchestrators start workers that skip approvals**.
+This is off by default. Omitting the mode preserves same-agent inheritance.
+
 **Other agents** go in `acp-agents.json` in Aura's data directory (`~/.aura`, or
 `$AURA_DATA_DIR`). An entry with the id of a built-in agent replaces it, for example to
 use a different path. Aura re-reads the file whenever its window regains focus, and

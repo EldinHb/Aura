@@ -181,6 +181,29 @@ enum Delivery {
     Note(Note),
 }
 
+pub(super) const ALLOW_UNATTENDED_WORKERS: &str = "orchestrators.allow_unattended_workers";
+
+/// Unknown ACP modes must not grant an orchestrator more authority or let
+/// it bypass the check by requesting an unfamiliar mode.
+fn permission_rank(mode: &str, provider: ProviderKind, sandbox: Option<&str>) -> Option<u8> {
+    match mode {
+        "plan" | "read-only" | "dontAsk" => Some(0),
+        "untrusted" => Some(1),
+        "default" | "ask" | "on-request" => Some(2),
+        "accept-edits" | "acceptEdits" => Some(3),
+        "auto" => Some(4),
+        "never" if provider == ProviderKind::Codex => {
+            Some(if sandbox == Some("danger-full-access") {
+                5
+            } else {
+                4
+            })
+        }
+        "bypass" | "bypassPermissions" | "auto-approve" => Some(5),
+        _ => None,
+    }
+}
+
 /// What an orchestrator asks for when it starts a worker.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(default)]
@@ -200,6 +223,7 @@ pub struct WorkerSpec {
     pub base: Option<String>,
     pub model: Option<String>,
     pub effort: Option<String>,
+    pub permission_mode: Option<String>,
 }
 
 /// A worker as the orchestrator sees it.
@@ -620,6 +644,80 @@ impl Manager {
         Ok(cwd)
     }
 
+    fn check_worker_permission(
+        &self,
+        orch: &Session,
+        requested: &str,
+        provider: ProviderKind,
+        sandbox: Option<&str>,
+    ) -> Result<()> {
+        let own = if orch.sandbox_mode.as_deref() == Some("read-only") {
+            "read-only"
+        } else {
+            orch.permission_mode.as_deref().unwrap_or("default")
+        };
+        if permission_rank(requested, provider, sandbox).unwrap_or(5)
+            > permission_rank(own, orch.provider, orch.sandbox_mode.as_deref()).unwrap_or(0)
+            && self.get_setting(ALLOW_UNATTENDED_WORKERS)?.as_deref() != Some("true")
+        {
+            bail!("worker permission_mode `{requested}` is more permissive than the orchestrator's `{own}`. Choose a less permissive mode or enable “Let orchestrators start workers that skip approvals” in Settings → Orchestrators ({ALLOW_UNATTENDED_WORKERS}).");
+        }
+        Ok(())
+    }
+
+    /// The catalog can omit custom models. Only a known model's effort
+    /// choices are authoritative. ACP publishes its choices after connecting.
+    async fn validate_worker_settings(
+        &self,
+        provider: ProviderKind,
+        model: Option<&str>,
+        effort: Option<&str>,
+        mode: Option<&str>,
+    ) -> Result<Option<String>> {
+        if provider == ProviderKind::Acp {
+            return Ok(None);
+        }
+        let caps = self.provider(provider)?.capabilities();
+        if let Some(mode) = mode {
+            if !caps.permission_modes.iter().any(|m| m == mode) {
+                bail!(
+                    "{} does not support permission_mode `{mode}`; choose from {}",
+                    provider.as_str(),
+                    caps.permission_modes.join(", ")
+                );
+            }
+        }
+        if !caps.models || (model.is_none() && effort.is_none()) {
+            return Ok(None);
+        }
+        let Ok(models) = self.list_models(provider).await else {
+            return Ok(Some(format!(
+                "Could not list {} models. Passing the settings to the agent without validation.",
+                provider.as_str()
+            )));
+        };
+        let Some(selected) = models
+            .iter()
+            .find(|m| model.map_or(m.is_default, |id| m.id == id))
+        else {
+            return Ok(Some(format!("{} model `{}` is not listed. Passing the settings to the agent without validation.", provider.as_str(), model.unwrap_or("default"))));
+        };
+        if let Some(e) = effort {
+            if !selected.efforts.iter().any(|v| v == e) {
+                let choices = if selected.efforts.is_empty() {
+                    "omit effort".into()
+                } else {
+                    format!("choose from {}", selected.efforts.join(", "))
+                };
+                bail!(
+                    "model `{}` does not support effort `{e}`; {choices}",
+                    selected.id
+                );
+            }
+        }
+        Ok(None)
+    }
+
     /// Start a worker, hired as `specialist` if given. A feature owner's
     /// workers join its team. A guest of a meeting is sent no brief: the
     /// meeting's agenda is its first message.
@@ -630,6 +728,9 @@ impl Manager {
         specialist: Option<&crate::specialists::Specialist>,
         guest_of: Option<&str>,
     ) -> Result<Session> {
+        if spec.permission_mode.is_some() {
+            self.flush_events().await?;
+        }
         let orch = self.orchestrator(orchestrator)?;
         if guest_of.is_none() && spec.prompt.trim().is_empty() {
             bail!("a worker needs a prompt");
@@ -638,7 +739,34 @@ impl Manager {
             self.may_staff(&orch.id)?;
         }
         let (provider, agent) = parse_agent(&spec.agent)?;
-        let model = spec.model.filter(|m| !m.is_empty());
+        // Rank the worker using the sandbox it will actually inherit.
+        let same_agent = provider == orch.provider && agent == orch.agent;
+        let sandbox = orch.sandbox_mode.clone().filter(|_| same_agent);
+        let mode = spec.permission_mode.filter(|m| !m.is_empty());
+        if let Some(m) = &mode {
+            self.check_worker_permission(&orch, m, provider, sandbox.as_deref())?;
+        }
+        let bare = |a: &str| a.trim().trim_start_matches("acp:").to_ascii_lowercase();
+        let preferences = specialist.filter(|s| {
+            s.agent
+                .as_deref()
+                .is_none_or(|a| bare(a) == bare(&spec.agent))
+        });
+        let requested_model = spec.model.filter(|m| !m.trim().is_empty());
+        let requested_effort = spec.effort.filter(|e| !e.trim().is_empty());
+        let model = requested_model
+            .clone()
+            .or_else(|| preferences.and_then(|s| s.model.clone()))
+            .filter(|m| provider != ProviderKind::Codex || m != "default");
+        let effort = requested_effort
+            .clone()
+            .or_else(|| preferences.and_then(|s| s.effort.clone()));
+        let mut requested = Vec::new();
+        if requested_model.is_some() && provider != ProviderKind::Claude {
+            requested.extend(model.clone().map(Setting::Model));
+        }
+        requested.extend(requested_effort.clone().map(Setting::Effort));
+        requested.extend(mode.clone().map(Setting::PermissionMode));
         let key = agent.as_deref().unwrap_or(provider.as_str());
         if let Some(entry) = self
             .stored_load_balancer()?
@@ -646,40 +774,106 @@ impl Manager {
         {
             bail!("the user's load balancer settings forbid `{entry}`; pick another agent or model from list_agents");
         }
-        let cwd = self.worker_cwd(&orch, spec.cwd.as_deref())?;
-        // Permission and sandbox modes only mean something to the same agent.
-        let same_agent = provider == orch.provider && agent == orch.agent;
-        let session = self
-            .create_session(CreateSessionOpts {
+        let warning = self
+            .validate_worker_settings(
                 provider,
-                agent,
-                cwd,
-                title: spec.title.filter(|t| !t.trim().is_empty()),
-                group: orch.group.clone(),
-                // An orchestra never spans two workspaces.
-                workspace: Some(orch.workspace.clone()),
-                model,
-                effort: spec.effort.filter(|e| !e.is_empty()),
-                permission_mode: orch.permission_mode.clone().filter(|_| same_agent),
-                sandbox_mode: orch.sandbox_mode.clone().filter(|_| same_agent),
-                worktree: spec
-                    .branch
-                    .filter(|b| !b.trim().is_empty())
-                    .map(|branch| WorktreeOpts {
-                        branch,
-                        base: spec.base,
-                        path: None,
-                    }),
-                orchestrator_id: Some(orch.id.clone()),
-                specialist: specialist.map(|s| (s.id.clone(), s.name.clone())),
-                ..Default::default()
-            })
+                model.as_deref(),
+                requested_effort.as_deref(),
+                mode.as_deref(),
+            )
             .await?;
+        let cwd = self.worker_cwd(&orch, spec.cwd.as_deref())?;
+        let started = self
+            .create(
+                CreateSessionOpts {
+                    provider,
+                    agent,
+                    cwd,
+                    title: spec.title.filter(|t| !t.trim().is_empty()),
+                    group: orch.group.clone(),
+                    // An orchestra never spans two workspaces.
+                    workspace: Some(orch.workspace.clone()),
+                    model,
+                    effort,
+                    permission_mode: mode
+                        .clone()
+                        .or_else(|| orch.permission_mode.clone().filter(|_| same_agent)),
+                    sandbox_mode: sandbox,
+                    worktree: spec.branch.filter(|b| !b.trim().is_empty()).map(|branch| {
+                        WorktreeOpts {
+                            branch,
+                            base: spec.base,
+                            path: None,
+                        }
+                    }),
+                    orchestrator_id: Some(orch.id.clone()),
+                    specialist: specialist.map(|s| (s.id.clone(), s.name.clone())),
+                    ..Default::default()
+                },
+                None,
+                &requested,
+            )
+            .await;
+        let session = match started {
+            Ok(s) => s,
+            Err(e) => {
+                if let Some(failed) = e.downcast_ref::<super::SessionStartFailed>() {
+                    if self
+                        .get_session(&failed.session_id)
+                        .is_ok_and(|s| s.worktree.is_some())
+                    {
+                        let _ = self.delete(&failed.session_id, true).await;
+                    }
+                }
+                return Err(e);
+            }
+        };
+        if let Some(message) = warning {
+            self.publish(Event::Notice {
+                session_id: session.id.clone(),
+                level: NoticeLevel::Warn,
+                message,
+            });
+        }
+        // Startup emits settings through the same queue as later changes.
+        // Compare before joining the team or dispatching a first prompt.
+        self.flush_events().await?;
+        let session = self.get_session(&session.id)?;
+        for setting in &requested {
+            let (field, want, actual) = match setting {
+                Setting::Model(v) => ("model", v, &session.model),
+                Setting::Effort(v) => ("effort", v, &session.effort),
+                Setting::PermissionMode(v) => ("permission_mode", v, &session.permission_mode),
+                Setting::SandboxMode(v) => ("sandbox_mode", v, &session.sandbox_mode),
+            };
+            if actual.as_ref() != Some(want) {
+                let _ = self.delete(&session.id, true).await;
+                bail!(
+                    "{} {field} mismatch: requested `{want}`, applied `{}`; task not sent",
+                    label(&session),
+                    actual.as_deref().unwrap_or("default")
+                );
+            }
+        }
         // Deleted while the worker started: it goes too, rather than be left
         // pointing at an orchestrator that is gone.
-        match self.get_session(orchestrator) {
+        let current = self.get_session(orchestrator);
+        // Startup can include an agent handshake. Respect a restriction the
+        // user applied while it was in progress, before sending the prompt.
+        if let (Ok(parent), Some(mode)) = (&current, &mode) {
+            if let Err(e) = self.check_worker_permission(
+                parent,
+                mode,
+                session.provider,
+                session.sandbox_mode.as_deref(),
+            ) {
+                let _ = self.delete(&session.id, true).await;
+                return Err(e);
+            }
+        }
+        match current {
             Err(_) => {
-                let _ = self.delete(&session.id, false).await;
+                let _ = self.delete(&session.id, true).await;
                 bail!("the orchestrator was deleted while the worker started");
             }
             // Made a regular session meanwhile: like its other workers, this
@@ -707,7 +901,7 @@ impl Manager {
                 let brief = Some((spec.prompt.as_str(), project.as_str()));
                 if let Err(e) = self.join_team(orchestrator, &session, specialist, guest_of, brief)
                 {
-                    let _ = self.delete(&session.id, false).await;
+                    let _ = self.delete(&session.id, true).await;
                     return Err(e);
                 }
             }
@@ -716,6 +910,7 @@ impl Manager {
         if guest_of.is_none() {
             self.dispatch(orchestrator, &session.id, spec.prompt)
                 .await?;
+            self.flush_events().await?;
         }
         self.get_session(&session.id)
     }

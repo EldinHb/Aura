@@ -134,7 +134,9 @@ async fn main() -> Result<()> {
         providers.push(Arc::new(aura_provider_codex::CodexProvider::new()));
     }
     if enabled.iter().any(|p| p == "acp") {
-        providers.push(Arc::new(aura_provider_acp::AcpProvider::new(&data_dir)));
+        providers.push(Arc::new(
+            aura_provider_acp::AcpProvider::new(&data_dir).with_store(store.clone()),
+        ));
     }
 
     let manager = Manager::new(store.clone(), providers, Some(Arc::new(aura_git::Git)));

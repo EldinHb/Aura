@@ -63,6 +63,7 @@ impl ResolvedAgent {
             available: self.binary.is_some(),
             binary: self.binary.clone(),
             source: self.spec.source.to_string(),
+            permission_modes: None,
         }
     }
 }

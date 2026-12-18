@@ -25,6 +25,7 @@ type ConfigOption = {
 export type AcpSessionInfo = {
   agent?: { id?: string; name?: string; info?: { name?: string; title?: string | null; version?: string } | null; images?: boolean };
   current_mode?: string | null;
+  can_auto_approve?: boolean;
   modes?: Named[];
   config_options?: ConfigOption[];
   commands?: { name: string; description?: string | null; hint?: string | null }[];
@@ -72,8 +73,16 @@ export function acpChoices(info: AcpSessionInfo | null, category: string): Selec
 
 /** Modes for the permission picker: session modes, else a `mode` config option. */
 export function acpModes(info: AcpSessionInfo | null): SelectValue[] {
-  if (info?.modes?.length) return info.modes.map((m) => ({ value: m.id, name: m.name, description: m.description }));
-  return acpChoices(info, "mode");
+  const modes: SelectValue[] = info?.modes?.length
+    ? info.modes.map((m) => ({ value: m.id, name: m.name, description: m.description }))
+    : acpChoices(info, "mode");
+  if (info?.can_auto_approve) {
+    if (!modes.length) modes.push({ value: "default", name: "Use agent policy" });
+    if (!modes.some((m) => m.value === "auto-approve")) {
+      modes.push({ value: "auto-approve", name: "Auto-approve", description: "Approve single-use tool requests, including shell commands and network access. Lasting grants still require approval." });
+    }
+  }
+  return modes;
 }
 
 export function acpSlashCommands(info: AcpSessionInfo | null): SlashCommand[] {

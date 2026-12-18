@@ -12,6 +12,7 @@ import { providerChoices } from "../../lib/acp";
 import { useGroups } from "../../state/groups";
 import { ModSettingsTab, ModsSettings, useModSettingsTabs } from "../../mods/ModsSettings";
 import { MAX_SOUND_FILE, SOUND_CHOICES, playSound } from "../../lib/sound";
+import { AcpApprovals } from "./AcpApprovals";
 import { SpecialistsTab } from "./SpecialistsTab";
 import { RemoteTab } from "./RemoteTab";
 import { AutonomyPicker } from "../AutonomyPicker";
@@ -578,6 +579,7 @@ function ProvidersTab() {
                   <span className="dim">{a.available ? "found" : "not installed"}</span>
                 </div>
               ))}
+              {client && p.agents.length > 0 && <AcpApprovals client={client} agents={p.agents} />}
               <div className="dim" style={{ fontSize: 11, marginTop: 4 }}>
                 Add other agents, or ACP bridges for CLIs that do not speak ACP themselves, in <span className="mono">acp-agents.json</span> in Aura's data directory (<span className="mono">~/.aura</span>). See the README.
               </div>
@@ -691,16 +693,39 @@ function PromptEditor({ label, initial, placeholder, autofocus, rows, onSave, ex
 /** Agents or models typed one per line or separated by commas. */
 const splitList = (v: string) => v.split(/[,\n]/).map((e) => e.trim()).filter(Boolean);
 
+const UNATTENDED_WORKERS = "orchestrators.allow_unattended_workers";
+
 function OrchestratorsTab() {
   const client = useStore(selectLocalClient);
   const toast = useStore((s) => s.toast);
   const [lb, setLb] = useState<LoadBalancer | null>(null);
+  const [unattended, setUnattended] = useState<boolean | null>(null);
+  const [savingMode, setSavingMode] = useState(false);
+  useEffect(() => {
+    let active = true;
+    client?.getSetting(UNATTENDED_WORKERS).then(
+      (value) => { if (active) setUnattended(value === "true"); },
+      (e) => { if (active) toast(String(e), "error"); },
+    );
+    return () => { active = false; };
+  }, [client, toast]);
   const [error, setError] = useState<string | null>(null);
   useEffect(() => {
     client?.loadBalancer().then(setLb, (e) => setError(e instanceof Error ? e.message : String(e)));
   }, [client]);
   if (error) return <div className="err-text">{error}</div>;
   if (!lb || !client) return <div className="dim">Loading…</div>;
+  const saveUnattended = async (value: boolean) => {
+    setSavingMode(true);
+    try {
+      await client.setSetting(UNATTENDED_WORKERS, String(value));
+      setUnattended(value);
+    } catch (e) {
+      toast(e instanceof Error ? e.message : String(e), "error");
+    } finally {
+      setSavingMode(false);
+    }
+  };
   // The daemon replaces the whole setting, so every save sends the rest as it is.
   const save = async (patch: Partial<LoadBalancerUpdate>, done: string) => {
     const update: LoadBalancerUpdate = { enabled: lb.enabled, policy: lb.policy_is_default ? null : lb.policy, rules: lb.rules, prefer: lb.prefer, avoid: lb.avoid, ...patch };
@@ -713,6 +738,10 @@ function OrchestratorsTab() {
   };
   return (
     <div className="prompts-tab">
+      <label className="check-row">
+        <input type="checkbox" checked={unattended === true} disabled={unattended === null || savingMode} onChange={(e) => void saveUnattended(e.target.checked)} /> Let orchestrators start workers that skip approvals
+      </label>
+      <p className="dim prompt-help">Allows a worker to use a more permissive mode than its orchestrator, including for edits and shell commands.</p>
       <label className="check-row">
         <input type="checkbox" data-autofocus checked={lb.enabled} onChange={(e) => void save({ enabled: e.target.checked }, e.target.checked ? "Load balancer on" : "Load balancer off")} /> Load balancer: orchestrators choose the agent, model and effort of each worker
       </label>

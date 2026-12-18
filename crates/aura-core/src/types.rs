@@ -223,6 +223,11 @@ pub struct Session {
     #[serde(skip)]
     #[ts(skip)]
     pub mcp_servers: Vec<McpServer>,
+    /// Explicit worker overrides for this initial start only. Preferences and
+    /// settings restored on a later start are best effort.
+    #[serde(skip)]
+    #[ts(skip)]
+    pub requested_settings: Vec<Setting>,
 }
 
 /// A stdio MCP server an agent is started with.
@@ -575,6 +580,10 @@ pub struct AgentInfo {
     pub binary: Option<String>,
     /// `builtin` for agents Aura knows about, `custom` for ones from `acp-agents.json`.
     pub source: String,
+    // Modes learned from this agent's latest ACP session, plus local choices.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub permission_modes: Option<Vec<String>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
@@ -758,6 +767,7 @@ impl Session {
             scheduled_run: opts.scheduled_task.as_ref().map(|(id, _)| id.clone()),
             instructions: None,
             mcp_servers: vec![],
+            requested_settings: vec![],
         }
     }
 }

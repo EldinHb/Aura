@@ -23,4 +23,4 @@ binary: string | null,
 /**
  * `builtin` for agents Aura knows about, `custom` for ones from `acp-agents.json`.
  */
-source: string, };
+source: string, permission_modes?: Array<string>, };
