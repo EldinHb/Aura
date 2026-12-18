@@ -45,6 +45,8 @@ import { LOCAL, computerName, useComputers, configureSync, follow, setBackground
 import { registerComputerCommands } from "./commands/computers";
 import { registerWorkCommands } from "./commands/work";
 import { QueuePill } from "./views/work/QueuePill";
+import { Desk, deskHasItems, openDesk } from "./views/work/Desk";
+import { Handover } from "./views/work/Handover";
 import { useWorkSettingsSync } from "./state/workSettings";
 import { useWorkViewsSync } from "./state/workViews";
 import { useComeback } from "./state/recap";
@@ -89,6 +91,7 @@ export default function App() {
   const sidebarCollapsed = useStore((s) => s.sidebarCollapsed) || windowMode === "session";
   const inspectorOpen = useStore((s) => s.inspectorOpen) && windowMode !== "session" && !modViewOpen;
   const focus = useStore((s) => s.focus);
+  const deskOpen = useStore((s) => s.deskOpen);
   const fontSize = useStore((s) => s.settings.fontSize);
 
   useThemeLoader();
@@ -173,8 +176,15 @@ export default function App() {
     };
   }, []);
 
+  // The Desk is home: at start, when something needs the user and the setting says so.
+  const sessionsLoaded = useStore((s) => s.connection === "open" && s.sessionOrder.length > 0);
+  useEffect(() => {
+    if (windowMode === "session" || !sessionsLoaded) return;
+    if (useStore.getState().settings.deskHome && deskHasItems()) openDesk();
+  }, [sessionsLoaded]);
+
   // Work changes: OS notifications with a click target, sounds, the cleanup offer after a merge (main window only).
-  useEffect(() => (windowMode === "session" ? undefined : startWorkNotifications()), []);
+  useEffect(() => (windowMode === "session" ? undefined : startWorkNotifications(openDesk)), []);
 
   // Remote computers: connected in the background, shown on switching (main window only).
   useEffect(() => {
@@ -250,6 +260,8 @@ export default function App() {
           {windowMode !== "session" && <MainTabs />}
           {windowMode !== "session" && <ResumeBanner />}
           {windowMode !== "session" && <QueuePill />}
+          {deskOpen && windowMode !== "session" && <Desk />}
+          {windowMode !== "session" && <Handover />}
           {shownTabs.map((tab) => (
             <TabPane key={tab.key} tabKey={tab.key} active={tab.key === activeTab}>
               <TabContent tab={tab} active={tab.key === activeTab} />

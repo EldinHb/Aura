@@ -55,6 +55,7 @@ export const defaultBindings: Binding[] = [
   { keys: "mod+shift+c", command: "session.interrupt" },
   // Next needing me. ctrl+j is focus.composer, so off macOS (mod = Ctrl) it is Ctrl+Shift+J.
   { keys: isMac ? "mod+j" : "ctrl+shift+j", command: "work.next" },
+  { keys: "mod+0", command: "desk.open" },
   // mod+shift+t reopens a closed tab, as in browsers; terminal mode stays on mod+t / shift+t (toggle) and leader s m.
   { keys: "mod+shift+s", command: "session.mode-structured" },
   { keys: "mod+shift+o", command: "session.open-window" },
@@ -102,6 +103,7 @@ export const defaultBindings: Binding[] = [
   { keys: "leader s u", command: "work.unaccept", label: "Back to Ready for review" },
   { keys: "leader s z", command: "work.later", label: "Later…" },
   { keys: "leader n", command: "work.next", label: "Next needing me" },
+  { keys: "leader d", command: "desk.open", label: "Desk" },
   { keys: "leader k k", command: "workspace.switch", label: "Switch" },
   { keys: "leader k n", command: "workspace.new", label: "New" },
   { keys: "leader k r", command: "workspace.rename", label: "Rename" },

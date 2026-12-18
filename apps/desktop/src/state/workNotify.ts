@@ -6,7 +6,7 @@
  * focused window; three or more results within a minute come as one. A
  * merge always offers to clean up the worktree, in the app.
  */
-import type { Event, Session, WorkCard, WorkTarget } from "../gen";
+import type { AirlockAction, Event, Session, WorkCard, WorkTarget } from "../gen";
 import { desktopNotify, onNotificationClick } from "../lib/notify";
 import { playSound } from "../lib/sound";
 import { selectCovered } from "./attention";
@@ -111,13 +111,29 @@ export function handleWorkChanged(ev: WorkChanged, now = Date.now()) {
   reviewTimes.push(now);
 }
 
+/** Staged actions already told about: an action changes status several times. */
+const toldStaged = new Set<string>();
+
+/** A newly staged external action: "Staged: {summary}", opening the Desk at it (`notify.airlock`). */
+export function handleStaged(a: AirlockAction) {
+  if (a.status !== "staged" || toldStaged.has(a.id)) return;
+  toldStaged.add(a.id);
+  const st = useStore.getState();
+  if (!useWorkSettings.getState()["notify.airlock"] || !st.settings.notifications) return;
+  play("attention", a.session_id);
+  void desktopNotify(st.sessions[a.session_id]?.title ?? "Aura", `Staged: ${a.summary}`, { kind: "airlock", id: a.id });
+}
+
 /** Follow work changes and notification clicks; the main window does, once. */
-export function startWorkNotifications(): () => void {
+export function startWorkNotifications(openDesk: (key: string) => void): () => void {
+  openDeskAt = openDesk;
   const off = onWorkEvent((ev) => {
     if (ev.type === "work_changed") handleWorkChanged(ev);
+    else if (ev.type === "airlock_changed") handleStaged(ev.action);
   });
   const offClick = onNotificationClick((target) => {
     if (target.kind === "session" && typeof target.session_id === "string") openAtCard(target.session_id, target.card as WorkCard | undefined);
+    else if (target.kind === "airlock" && typeof target.id === "string") openDeskAt(`a:${target.id}`);
   });
   return () => {
     off();
@@ -125,10 +141,14 @@ export function startWorkNotifications(): () => void {
   };
 }
 
+/** Opens the Desk at an item; App passes it (the Desk is a view this module does not import). */
+let openDeskAt: (key: string) => void = () => {};
+
 /** Clears the review throttle (tests). */
 export function resetWorkNotifyForTests() {
   reviewTimes = [];
   held = [];
+  toldStaged.clear();
   if (heldTimer) clearTimeout(heldTimer);
   heldTimer = null;
 }

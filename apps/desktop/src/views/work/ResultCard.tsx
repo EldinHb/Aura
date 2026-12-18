@@ -161,7 +161,7 @@ function Workers({ result }: { result: TurnResult }) {
  * The Result card of `session`'s latest result. `place` says where it is:
  * the transcript, the Inspector's Result section, or the Desk.
  */
-export function ResultCard({ session, place }: { session: Session; place: "transcript" | "inspector" | "desk" }) {
+export function ResultCard({ session, place, onAsk }: { session: Session; place: "transcript" | "inspector" | "desk"; onAsk?: () => void }) {
   const summary = session.result;
   const entry = useTurnResult(session.id, summary?.turn_id);
   const state = useStore((s) => rollupOf(session, s.sessions));
@@ -202,6 +202,7 @@ export function ResultCard({ session, place }: { session: Session; place: "trans
             type="button"
             className="btn small primary"
             data-command="work.accept"
+            data-primary
             disabled={session.pending_count > 0}
             title={session.pending_count > 0 ? `Answer the open ${pendingWord} first.` : "Accept the result"}
             onClick={() => void acceptWork(session.id)}
@@ -210,6 +211,7 @@ export function ResultCard({ session, place }: { session: Session; place: "trans
           </button>
         )}
         <button type="button" className="btn small" data-command="focus.composer" title="Ask a follow-up question; the next result replaces this one" onClick={() => {
+          if (onAsk) return onAsk();
           if (useStore.getState().selectedId !== session.id) useStore.getState().select(session.id);
           setFocus("composer");
         }}>

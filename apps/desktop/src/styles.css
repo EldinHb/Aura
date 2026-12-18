@@ -1274,3 +1274,77 @@ input[type=checkbox], input[type=radio] { accent-color: var(--md-primary); }
 .recap-strip .recap-since { font-weight: 600; }
 .recap-strip .chip[aria-pressed="true"] { border-color: currentColor; font-weight: 600; }
 .recap-strip .spacer { flex: 1; }
+
+/* ---- the Airlock: staged external actions (addendum §3.5) */
+.airlock-card { display: flex; flex-direction: column; gap: 8px; border-color: var(--warn); }
+.airlock-card.done { border-color: var(--ok); }
+.airlock-card.failed, .airlock-card.stale { border-color: var(--err); }
+.airlock-card.declined, .airlock-card.expired { border-color: var(--md-outline-variant); }
+.airlock-card .card-head { display: flex; align-items: center; gap: 8px; }
+.airlock-card .airlock-icon { font-size: 16px; }
+.airlock-card pre { margin: 0; padding: 6px 8px; border-radius: var(--shape-sm, 6px); background: var(--bg-elev); font-size: 12px; white-space: pre-wrap; overflow-wrap: anywhere; max-height: 240px; overflow: auto; }
+.airlock-card .airlock-argv { font-family: var(--font-mono, monospace); }
+.airlock-card .airlock-rows { display: grid; gap: 3px; font-size: var(--fs-label-m); }
+.airlock-card .airlock-rows .k { display: inline-block; min-width: 64px; color: var(--fg-dim); }
+.airlock-card .airlock-warnings { margin: 0; padding: 0; list-style: none; color: var(--warn); font-weight: 600; }
+.airlock-card .airlock-receipt.ok { color: var(--ok); }
+.airlock-card .airlock-receipt.failed { color: var(--err); }
+.airlock-card .airlock-receipt { display: grid; gap: 4px; }
+.airlock-card .row-controls { display: flex; flex-wrap: wrap; gap: 6px; }
+.airlock-card .airlock-decline { display: grid; gap: 6px; }
+.hold-btn { position: relative; overflow: hidden; }
+.hold-btn .hold-fill { position: absolute; inset: 0 auto 0 0; width: 0; background: color-mix(in srgb, var(--md-on-primary) 28%, transparent); }
+.hold-btn.holding .hold-fill { width: 100%; transition: width var(--hold-ms, 800ms) linear; }
+.hold-btn .hold-label { position: relative; }
+@media (prefers-reduced-motion: reduce) { .hold-btn.holding .hold-fill { transition: none; width: 100%; opacity: 0.6; } }
+
+/* ---- the Desk (addendum §1) */
+.desk { position: absolute; inset: 0; z-index: 4; display: flex; flex-direction: column; background: var(--panel); }
+.desk-head { display: flex; align-items: center; gap: 12px; padding: 12px 16px; border-bottom: 1px solid var(--border); }
+.desk-head h2 { margin: 0; font-size: var(--fs-title-m, 16px); font-weight: 500; }
+.desk-head .spacer { flex: 1; }
+.desk-collisions { padding: 8px 16px; border-bottom: 1px solid var(--border); }
+.desk-body { flex: 1; min-height: 0; display: grid; grid-template-columns: minmax(220px, 300px) minmax(0, 1fr) minmax(180px, 240px); }
+.desk-queue { overflow: auto; padding: 8px; border-right: 1px solid var(--border); }
+.desk-group { padding: 10px 8px 4px; font-size: var(--fs-label-s); font-weight: 600; text-transform: uppercase; letter-spacing: 0.04em; color: var(--fg-muted); }
+.desk-row { display: grid; grid-template-columns: 14px 1fr; gap: 8px; width: 100%; padding: 6px 8px; border: 0; border-radius: var(--shape-md); background: none; color: var(--fg); text-align: left; cursor: pointer; }
+.desk-row:hover { background: var(--hover-layer); }
+.desk-row.on { background: var(--md-secondary-container); color: var(--md-on-secondary-container); }
+.desk-row:focus-visible { outline: 2px solid var(--md-primary); outline-offset: -2px; }
+.desk-row .work-icon { font-weight: 700; text-align: center; }
+.desk-row-text { display: flex; flex-direction: column; min-width: 0; }
+.desk-row-text > * { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.desk-row-title { font-weight: 500; }
+.desk-card { overflow: auto; padding: 12px 16px; display: flex; flex-direction: column; gap: 8px; }
+.desk-resolved { color: var(--ok); font-weight: 600; }
+.desk-keys { font-size: var(--fs-label-s); }
+.desk-reason p { margin: 0 0 8px; }
+.desk-ask { display: grid; gap: 6px; }
+.desk-ask .row-controls { display: flex; gap: 6px; }
+.desk-context { overflow: auto; padding: 12px; border-left: 1px solid var(--border); display: flex; flex-direction: column; gap: 6px; font-size: var(--fs-label-m); }
+.desk-context h3 { margin: 0; font-size: var(--fs-label-l, 14px); font-weight: 600; }
+.desk-upcoming { margin-top: 12px; display: grid; gap: 2px; font-size: var(--fs-label-s); list-style: none; padding: 0; }
+.desk-empty { flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 8px; color: var(--fg-dim); }
+.desk-empty h3 { margin: 0; color: var(--fg); font-weight: 400; font-size: var(--fs-headline-s); }
+.envelope-meter { display: grid; gap: 2px; }
+.envelope-meter meter { width: 100%; }
+.envelope-meter.wrap_up span, .envelope-meter.paused span { color: var(--warn); }
+.envelope-meter.reached span { color: var(--err); }
+.envelope-editor { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.envelope-editor input { width: 80px; }
+.envelope-options form { display: inline-flex; gap: 4px; }
+.collision-list { margin: 0; padding: 0; list-style: none; display: grid; gap: 6px; font-size: var(--fs-label-m); }
+.collision-list li.conflict { color: var(--err); }
+.chip.collision { color: var(--warn); border-color: var(--warn); }
+
+/* ---- the Handover screen (addendum §6) */
+.handover { position: absolute; inset: 0; z-index: 6; display: flex; flex-direction: column; background: var(--panel); overflow: auto; }
+.handover-head { display: flex; align-items: center; gap: 8px; padding: 16px 20px; border-bottom: 1px solid var(--border); }
+.handover-head h2 { margin: 0; font-weight: 400; font-size: var(--fs-headline-s); }
+.handover-head .spacer { flex: 1; }
+.handover-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 16px; padding: 20px; }
+.handover-grid section { padding: 12px 14px; border: 1px solid var(--md-outline-variant); border-radius: var(--shape-lg); }
+.handover-grid h3 { margin: 0 0 8px; font-size: var(--fs-label-l, 14px); font-weight: 600; }
+.handover-grid ul { margin: 0; padding: 0; list-style: none; display: grid; gap: 4px; }
+.handover-grid p { margin: 0 0 4px; }
+.handover-big { font-size: 24px; }

@@ -1,0 +1,131 @@
+/**
+ * The Handover screen (addendum §6): after hours away, what happened, in
+ * five blocks: spend, what needs the user's judgement, what is ready, what
+ * still runs, what shipped. Its counts stay as they were when it opened.
+ * Enter starts at the Desk; Esc dismisses it; either moves the marker.
+ */
+import { useEffect, useRef } from "react";
+import type { Recap, RecapEntry } from "../../gen";
+import { fmtUsd } from "../transcript/format";
+import { dismissComeback, useRecap } from "../../state/recap";
+import { useStore } from "../../state/store";
+import { isFailure, reasonText, sinceText, whenText } from "../../state/work";
+import { envelopeOf, useWorkViews } from "../../state/workViews";
+import { openDesk } from "./Desk";
+import { EnvelopeMeter, envelopeShare } from "./WorkContext";
+
+/** "Since Tue 17:40 · 15 h away". */
+export function handoverTitle(since: string, now = Date.now()): string {
+  const hours = Math.round((now - Date.parse(since)) / 3_600_000);
+  const day = new Date(since).toLocaleDateString(undefined, { weekday: "short" });
+  return `Since ${day} ${new Date(since).toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit" })} · ${hours} h away`;
+}
+
+/** The blocks' lists, from the recap. */
+export function handoverBlocks(r: Recap) {
+  const by = (pick: (e: RecapEntry) => boolean) => r.entries.filter(pick);
+  return {
+    judgement: by((e) => e.to === "needs_you"),
+    ready: by((e) => e.to === "review"),
+    merged: by((e) => e.reason.kind === "merged"),
+    failed: by((e) => e.to === "needs_you" && isFailure(e.reason)),
+  };
+}
+
+function Row({ e }: { e: RecapEntry }) {
+  const s = useStore((st) => st.sessions[e.session_id]);
+  const text = s ? reasonText({ ...s, work_state: e.to, work_reason: e.reason }) : "";
+  return (
+    <li>
+      <button type="button" className="linkish" data-hint onClick={() => { dismissComeback(); openDesk(`s:${e.session_id}`); }}>
+        {e.title}
+      </button>
+      {text && <span className="dim"> · {text}</span>}
+    </li>
+  );
+}
+
+export function Handover() {
+  const shown = useRecap((s) => s.shown);
+  const sessions = useStore((s) => s.sessions);
+  const envelopes = useWorkViews((s) => s.envelopes);
+  const root = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (shown?.kind === "handover") root.current?.querySelector<HTMLElement>("[data-primary]")?.focus();
+  }, [shown]);
+  if (shown?.kind !== "handover") return null;
+  const r = shown.recap;
+  const b = handoverBlocks(r);
+  const start = () => {
+    dismissComeback();
+    openDesk();
+  };
+  const warned = (r.envelopes_warned ?? []).map((scope) => envelopeOf(envelopes, scope)).filter((e) => e && envelopeShare(e) >= 0.8);
+  return (
+    <div
+      className="handover"
+      ref={root}
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="handover-title"
+      data-keynav
+      data-own-escape
+      onKeyDown={(e) => {
+        if (e.key === "Escape") {
+          e.preventDefault();
+          e.stopPropagation();
+          dismissComeback();
+        } else if (e.key === "Enter" && !(e.target as HTMLElement).closest("button, a")) {
+          e.preventDefault();
+          start();
+        } else if (e.key === "Tab") {
+          // Keep the keyboard inside the screen.
+          const all = [...(root.current?.querySelectorAll<HTMLElement>("button, a[href]") ?? [])];
+          const i = all.indexOf(document.activeElement as HTMLElement);
+          if (e.shiftKey && i <= 0) { e.preventDefault(); all[all.length - 1]?.focus(); }
+          else if (!e.shiftKey && i === all.length - 1) { e.preventDefault(); all[0]?.focus(); }
+        }
+      }}
+    >
+      <header className="handover-head">
+        <h2 id="handover-title">{handoverTitle(r.since)}</h2>
+        <span className="spacer" />
+        <button type="button" className="btn primary" data-hint data-primary onClick={start}>Start at Desk <kbd>↩</kbd></button>
+        <button type="button" className="btn" data-hint onClick={dismissComeback}>Dismiss <kbd>Esc</kbd></button>
+      </header>
+      <div className="handover-grid">
+        <section aria-labelledby="ho-spend">
+          <h3 id="ho-spend">Spend</h3>
+          <p className="handover-big">{r.spend_usd === null || r.spend_usd === undefined ? "Cost unknown" : fmtUsd(r.spend_usd)}</p>
+          <p className="dim">{Math.round(r.active_minutes ?? 0)} active minutes</p>
+          {warned.length > 0 && <p className="warn-text">{warned.length} {warned.length === 1 ? "envelope" : "envelopes"} at 80 % or more</p>}
+        </section>
+        <section aria-labelledby="ho-judgement">
+          <h3 id="ho-judgement">Needs your judgement <span className="dim">{b.judgement.length + (r.airlock_staged ?? 0)}</span></h3>
+          {(r.airlock_staged ?? 0) > 0 && <p>{r.airlock_staged} staged {r.airlock_staged === 1 ? "action" : "actions"} to confirm</p>}
+          <ul>{b.judgement.slice(0, 5).map((e) => <Row key={e.session_id} e={e} />)}</ul>
+        </section>
+        <section aria-labelledby="ho-ready">
+          <h3 id="ho-ready">Ready for review <span className="dim">{b.ready.length}</span></h3>
+          <ul>{b.ready.slice(0, 5).map((e) => <Row key={e.session_id} e={e} />)}</ul>
+        </section>
+        <section aria-labelledby="ho-running">
+          <h3 id="ho-running">Still running <span className="dim">{r.running?.length ?? 0}</span></h3>
+          <ul>
+            {(r.running ?? []).map((id) => sessions[id]).filter(Boolean).map((s) => (
+              <li key={s.id}>
+                {s.title} <span className="dim">· {sinceText(s.work_since ?? s.last_activity)}</span>
+                <EnvelopeMeter scope={s.feature_owner ? { kind: "feature", owner_id: s.id } : { kind: "session", session_id: s.id }} />
+              </li>
+            ))}
+          </ul>
+        </section>
+        <section aria-labelledby="ho-shipped">
+          <h3 id="ho-shipped">Shipped and finished</h3>
+          <p>{b.merged.length > 0 ? `Merged ${b.merged.map((e) => (e.reason.kind === "merged" ? `#${e.reason.pr.number}` : "")).join(", ")}` : "Nothing merged"}</p>
+          <p className="dim">{r.done} done · {b.failed.length} failed · since {whenText(r.since)}</p>
+        </section>
+      </div>
+    </div>
+  );
+}

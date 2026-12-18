@@ -10,6 +10,9 @@ import type { Session } from "../gen";
 import { selectSelected, useStore } from "../state/store";
 import { acceptWork, bringBackWork, dismissBlocker, goNext, unacceptWork } from "../state/workQueue";
 import { startFix } from "../views/work/fix";
+import { openDesk } from "../views/work/Desk";
+
+
 
 function st() {
   return useStore.getState();
@@ -42,7 +45,9 @@ async function toggleUnread() {
 
 export function registerWorkCommands() {
   return registerCommands([
-    { id: "work.next", title: "Next needing me (Needs you, then Ready for review)", group: "Work", keywords: ["queue", "review", "next", "inbox", "triage"], run: () => goNext() },
+    { id: "work.next", title: "Next needing me: the Desk at its first item", group: "Work", keywords: ["queue", "review", "next", "inbox", "triage", "desk"], run: () => openDesk() },
+    { id: "desk.open", title: "Desk: what needs me", group: "Work", keywords: ["desk", "home", "queue", "triage"], run: () => openDesk() },
+    { id: "desk.close", title: "Leave the Desk", group: "Work", hidden: true, run: () => st().setDeskOpen(false) },
     { id: "work.queue-prev", title: "Previous in this queue", group: "Work", when: "queue", hidden: true, run: () => goNext(-1) },
     { id: "work.queue-next", title: "Next in this queue", group: "Work", when: "queue", hidden: true, run: () => goNext(1) },
     { id: "work.accept", title: "Accept the result", group: "Work", keywords: ["approve", "done", "review"], when: "hasSelection", run: () => acceptWork(workTarget().id) },

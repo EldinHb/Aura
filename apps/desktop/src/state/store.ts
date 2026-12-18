@@ -160,6 +160,8 @@ export type AppState = {
   inspectorOpen: boolean;
   sidebarCollapsed: boolean;
   sidebarFilter: string;
+  /** The Desk covers the main area: the queue of what needs the user (views/work/Desk.tsx). */
+  deskOpen: boolean;
   /** The recap strip's count the user clicked: the Sessions tab lists only these leaders until cleared. */
   sidebarOnly: { label: string; ids: string[] } | null;
   showArchived: boolean;
@@ -241,6 +243,7 @@ export type AppState = {
   setSidebarCollapsed: (c: boolean) => void;
   setSidebarFilter: (q: string) => void;
   setSidebarOnly: (only: AppState["sidebarOnly"]) => void;
+  setDeskOpen: (open: boolean) => void;
   setShowArchived: (v: boolean) => void;
   setCursorItem: (id: string | null) => void;
   setSidebarCursor: (id: string | null) => void;
@@ -524,6 +527,7 @@ export const useStore = create<AppState>((set, get) => ({
   sidebarCollapsed: false,
   sidebarFilter: "",
   sidebarOnly: null,
+  deskOpen: false,
   showArchived: false,
   cursorItemId: null,
   sidebarCursor: null,
@@ -617,7 +621,7 @@ export const useStore = create<AppState>((set, get) => ({
     const ws = s && st.workspaces.length ? s.workspace : null;
     set({
       ...tabsPatch(st, tabs),
-      modView: null, selectedId: id, cursorItemId: null, sidebarCursor: id,
+      modView: null, selectedId: id, cursorItemId: null, sidebarCursor: id, deskOpen: false,
       ...revealIn(st, id), collapsedGroups: groups, ...(tab === st.sidebarTab ? {} : saveTab(tab, st.sidebarModTab)),
       ...(ws && id && st.lastSelectedByWorkspace[ws] !== id ? { lastSelectedByWorkspace: saveLastSelected({ ...st.lastSelectedByWorkspace, [ws]: id }) } : {}),
     });
@@ -633,7 +637,7 @@ export const useStore = create<AppState>((set, get) => ({
     const tab = st.tabs.find((t) => t.key === key);
     // A session tab shows the way `select` shows it, unfolding its place in the sidebar.
     if (tab?.kind === "session") return get().select(tab.sessionId);
-    set(tabsPatch(st, T.activateTab(tabsOf(st), key)));
+    set({ ...tabsPatch(st, T.activateTab(tabsOf(st), key)), deskOpen: false });
   },
   closeTab: (key) => {
     const st = get();
@@ -796,6 +800,7 @@ export const useStore = create<AppState>((set, get) => ({
   setSidebarCollapsed: (sidebarCollapsed) => set({ sidebarCollapsed }),
   setSidebarFilter: (sidebarFilter) => set({ sidebarFilter }),
   setSidebarOnly: (sidebarOnly) => set({ sidebarOnly }),
+  setDeskOpen: (deskOpen) => set({ deskOpen }),
   setShowArchived: (showArchived) => set({ showArchived }),
   setCursorItem: (cursorItemId) => set({ cursorItemId }),
   setSidebarCursor: (sidebarCursor) => set({ sidebarCursor }),

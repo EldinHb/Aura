@@ -26,6 +26,10 @@ export type WorkSettings = {
   "collision.enabled": boolean;
   /** Notify when an agent's push, PR or comment is staged for the user. */
   "notify.airlock": boolean;
+  /** How long a staged action's confirm is held. */
+  "airlock.hold_ms": number;
+  /** `hold`, or `dialog` for a confirmation dialog instead (accessibility). */
+  "airlock.confirm_style": "hold" | "dialog";
 };
 
 export const TEST_PATTERNS_DEFAULT = ["test", "pytest", "jest", "vitest", "cargo test", "cargo nextest", "go test", "dotnet test", "mvn test", "gradle test", "npm run test", "pnpm test", "yarn test", "bun test"];
@@ -42,6 +46,8 @@ export const workSettingsDefaults: WorkSettings = {
   "handover.after_hours": 3,
   "collision.enabled": true,
   "notify.airlock": true,
+  "airlock.hold_ms": 800,
+  "airlock.confirm_style": "hold",
 };
 
 type Key = keyof WorkSettings;
@@ -64,6 +70,7 @@ export function parseWorkSetting<K extends Key>(key: K, raw: string | null): Wor
       return fallback;
     }
   }
+  if (key === "airlock.confirm_style") return (raw === "dialog" || raw === "hold" ? raw : fallback) as WorkSettings[K];
   return raw as WorkSettings[K];
 }
 
