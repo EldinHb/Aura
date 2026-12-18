@@ -6,8 +6,15 @@ use super::*;
 use crate::work::{self as wk, Cause, Inputs, Origin, TreePr, WorkError, WorkerView};
 use chrono::{DateTime, Duration, Utc};
 
-/// Feature-record namespace of what a turn did in git, by `session:turn`.
+/// Feature-record namespace prefix of what a session's turns did in git,
+/// `work_turns:<session>`, by turn id.
 const WORK_TURNS: &str = "work_turns";
+/// Turn records kept per session, the latest.
+const KEEP_TURNS: usize = 50;
+/// Events read for one turn's items, at most.
+const TURN_EVENTS: usize = 20_000;
+/// Events read looking for the `gh pr create` that opened a PR, at most.
+const SCAN_EVENTS: usize = 100_000;
 /// Most files a turn's record keeps, by churn.
 const RECORD_FILES: usize = 200;
 /// How deep a session tree is followed.
@@ -16,6 +23,11 @@ const MAX_DEPTH: usize = 16;
 /// What a qualifying turn did in git, kept for `work.result`.
 #[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
 struct TurnRecord {
+    /// Where the turn starts in the stored history.
+    #[serde(default)]
+    start_seq: Option<u64>,
+    #[serde(default)]
+    ended_at: Option<DateTime<Utc>>,
     head_before: Option<String>,
     head_after: Option<String>,
     branch: Option<String>,
@@ -501,6 +513,12 @@ impl Manager {
             return;
         }
         let head_before = self.head_before(id, &turn.id);
+        let start_seq = self
+            .inner
+            .runtimes
+            .lock()
+            .get(id)
+            .and_then(|rt| rt.turn_start_seq);
         let Ok(s) = self.change_session(id, false, |s| {
             s.review = Some(ReviewPending {
                 turn_id: turn.id.clone(),
@@ -517,7 +535,7 @@ impl Manager {
             return;
         };
         self.refresh_work(id, Cause::Event);
-        self.record_result(&s, turn.clone(), head_before);
+        self.record_result(&s, turn.clone(), head_before, start_seq);
     }
 
     /// A scheduled run that changed nothing is done on its own.
@@ -579,7 +597,13 @@ impl Manager {
 
     /// Work out the result of a turn that waits for review, off the event
     /// loop, and keep it on the session (`result`) and in the turn record.
-    fn record_result(&self, s: &Session, turn: Turn, head_before: Option<String>) {
+    fn record_result(
+        &self,
+        s: &Session,
+        turn: Turn,
+        head_before: Option<String>,
+        start_seq: Option<u64>,
+    ) {
         let me = self.clone();
         let id = s.id.clone();
         let iteration = s.iteration;
@@ -588,18 +612,13 @@ impl Manager {
             let id2 = id.clone();
             let turn2 = turn.clone();
             let Ok(Ok((summary, record))) = tokio::task::spawn_blocking(move || {
-                me2.compute_result(&id2, &turn2, head_before, iteration)
+                me2.compute_result(&id2, &turn2, head_before, iteration, start_seq)
             })
             .await
             else {
                 return;
             };
-            let key = format!("{id}:{}", turn.id);
-            if let Ok(json) = serde_json::to_string(&record) {
-                if let Err(e) = me.inner.store.save_feature_record(WORK_TURNS, &key, &json) {
-                    tracing::warn!("keep the result of turn {key}: {e:#}");
-                }
-            }
+            me.keep_turn_record(&id, &turn.id, &record);
             let _ = me.change_session(&id, false, |s| {
                 let newer = s
                     .result
@@ -614,18 +633,105 @@ impl Manager {
         });
     }
 
-    /// The completed top-level items of one turn, and the turn as it ended.
-    fn turn_items(&self, id: &str, turn_id: &str) -> Result<(Vec<Item>, Option<Turn>)> {
+    /// Keep what a turn did, and only the latest [`KEEP_TURNS`] of the session's.
+    fn keep_turn_record(&self, id: &str, turn_id: &str, record: &TurnRecord) {
+        let ns = format!("{WORK_TURNS}:{id}");
+        let saved = serde_json::to_string(record)
+            .map_err(anyhow::Error::from)
+            .and_then(|json| self.inner.store.save_feature_record(&ns, turn_id, &json));
+        if let Err(e) = saved {
+            tracing::warn!("keep the result of turn {id}:{turn_id}: {e:#}");
+            return;
+        }
+        let Ok(all) = self.inner.store.feature_records(&ns) else {
+            return;
+        };
+        if all.len() <= KEEP_TURNS {
+            return;
+        }
+        let mut dated: Vec<(Option<DateTime<Utc>>, String)> = all
+            .into_iter()
+            .map(|(k, json)| {
+                let at = serde_json::from_str::<TurnRecord>(&json)
+                    .ok()
+                    .and_then(|r| r.ended_at);
+                (at, k)
+            })
+            .collect();
+        dated.sort();
+        for (_, k) in dated.iter().take(dated.len() - KEEP_TURNS) {
+            let _ = self.inner.store.delete_feature_record(&ns, k);
+        }
+    }
+
+    /// What was kept of a turn, if anything.
+    fn turn_record(&self, id: &str, turn_id: &str) -> Option<TurnRecord> {
+        self.inner
+            .store
+            .feature_records(&format!("{WORK_TURNS}:{id}"))
+            .ok()?
+            .into_iter()
+            .find(|(k, _)| k == turn_id)
+            .and_then(|(_, json)| serde_json::from_str(&json).ok())
+    }
+
+    /// Whether any completed item among the session's latest
+    /// [`SCAN_EVENTS`] events (read a page at a time) satisfies `f`.
+    fn any_item(&self, id: &str, mut f: impl FnMut(&Item) -> bool) -> bool {
+        const PAGE: usize = 2000;
+        let mut after = 0;
+        let mut read = 0;
+        while read < SCAN_EVENTS {
+            let Ok(page) = self.inner.store.events(id, after, PAGE) else {
+                return false;
+            };
+            let Some(last) = page.last().map(|e| e.seq) else {
+                return false;
+            };
+            read += page.len();
+            after = last;
+            let found = page.iter().any(|e| {
+                matches!(&e.event, Event::ItemCompleted { item, .. } if item.parent_id.is_none() && f(item))
+            });
+            if found {
+                return true;
+            }
+            if page.len() < PAGE {
+                return false;
+            }
+        }
+        false
+    }
+
+    /// The completed top-level items of one turn, and the turn as it ended,
+    /// read from where the turn starts (`start_seq`), at most
+    /// [`TURN_EVENTS`] events; nothing without a start.
+    fn turn_items(
+        &self,
+        id: &str,
+        turn_id: &str,
+        start_seq: Option<u64>,
+    ) -> Result<(Vec<Item>, Option<Turn>)> {
         let mut items = vec![];
         let mut ended = None;
-        for e in self.inner.store.events(id, 0, usize::MAX)? {
+        let Some(start) = start_seq else {
+            return Ok((items, ended));
+        };
+        for e in self
+            .inner
+            .store
+            .events(id, start.saturating_sub(1), TURN_EVENTS)?
+        {
             match e.event {
                 Event::ItemCompleted { item, .. }
                     if item.parent_id.is_none() && item.turn_id.as_deref() == Some(turn_id) =>
                 {
                     items.push(item)
                 }
-                Event::TurnCompleted { turn, .. } if turn.id == turn_id => ended = Some(turn),
+                Event::TurnCompleted { turn, .. } if turn.id == turn_id => {
+                    ended = Some(turn);
+                    break;
+                }
                 _ => {}
             }
         }
@@ -639,15 +745,18 @@ impl Manager {
         turn: &Turn,
         head_before: Option<String>,
         iteration: u32,
+        start_seq: Option<u64>,
     ) -> Result<(ResultSummary, TurnRecord)> {
         let s = self.get_session(id)?;
-        let (items, _) = self.turn_items(id, &turn.id)?;
+        let (items, _) = self.turn_items(id, &turn.id, start_seq)?;
         let outcome = items
             .iter()
             .rev()
             .find(|i| i.kind == ItemKind::AgentMessage && !i.text.trim().is_empty());
         let tests = self.tests_of(&items);
         let mut record = TurnRecord {
+            start_seq,
+            ended_at: turn.ended_at,
             head_before: head_before.clone(),
             ..Default::default()
         };
@@ -657,11 +766,15 @@ impl Manager {
             .clone()
             .filter(|_| !s.folderless && s.mode == SessionMode::Structured);
         let mut stats = None;
+        let mut cut = false;
         if let Some(b) = &backend {
             record.head_after = b.head(&s.cwd);
             record.branch = b.branch(&s.cwd);
             if let Some(before) = &head_before {
-                stats = b.changes_since(&s.cwd, before);
+                if let Some((files, truncated)) = b.changes_since(&s.cwd, before) {
+                    stats = Some(files);
+                    cut = truncated;
+                }
                 if let Some(after) = &record.head_after {
                     record.commits = b.commits_between(&s.cwd, before, after).unwrap_or(0);
                 }
@@ -672,7 +785,7 @@ impl Manager {
         record.files = stats.len() as u32;
         record.added = stats.iter().map(|f| u64::from(f.added)).sum();
         record.deleted = stats.iter().map(|f| u64::from(f.deleted)).sum();
-        record.files_truncated = stats.len() > RECORD_FILES;
+        record.files_truncated = cut || stats.len() > RECORD_FILES;
         stats.truncate(RECORD_FILES);
         record.file_stats = stats;
         let summary = ResultSummary {
@@ -746,34 +859,32 @@ impl Manager {
 
     /// `work.result`, blocking.
     fn build_result(&self, s: &Session, turn_id: &str) -> Result<TurnResult> {
-        let (items, turn) = self.turn_items(&s.id, turn_id)?;
+        let kept = self.turn_record(&s.id, turn_id);
+        let start_seq = kept.as_ref().and_then(|r| r.start_seq);
+        let (items, turn) = self.turn_items(&s.id, turn_id, start_seq)?;
         let delivery = s
             .feature_owner
             .then(|| self.feature(&s.id).ok().and_then(|f| f.report))
             .flatten();
         let summary = match (&s.result, &turn) {
             (Some(r), _) if r.turn_id == turn_id => r.clone(),
-            (_, Some(t)) => self.compute_result(&s.id, t, None, s.iteration)?.0,
+            (_, Some(t)) => {
+                self.compute_result(&s.id, t, None, s.iteration, start_seq)?
+                    .0
+            }
             _ => return Err(no_result()),
         };
-        let record: TurnRecord = self
-            .inner
-            .store
-            .feature_records(WORK_TURNS)?
-            .into_iter()
-            .find(|(k, _)| *k == format!("{}:{turn_id}", s.id))
-            .and_then(|(_, json)| serde_json::from_str(&json).ok())
-            .unwrap_or_else(|| TurnRecord {
-                file_stats: file_changes(&items),
-                ..Default::default()
-            });
+        let record = kept.unwrap_or_else(|| TurnRecord {
+            file_stats: file_changes(&items),
+            ..Default::default()
+        });
         let outcome = items
             .iter()
             .rev()
             .find(|i| i.kind == ItemKind::AgentMessage && !i.text.trim().is_empty());
         let since_review = match (&s.review_base, &self.inner.worktrees) {
             (Some(base), Some(b)) if !s.folderless => {
-                b.changes_since(&s.cwd, base).map(|stats| DiffTotals {
+                b.changes_since(&s.cwd, base).map(|(stats, _)| DiffTotals {
                     files: stats.len() as u32,
                     added: stats.iter().map(|f| u64::from(f.added)).sum(),
                     deleted: stats.iter().map(|f| u64::from(f.deleted)).sum(),
@@ -1068,16 +1179,14 @@ impl Manager {
                 }
             }
             let url = pr.url.to_ascii_lowercase();
-            me.items(&s.id).is_ok_and(|items| {
-                items.iter().any(|i| {
-                    i.kind == ItemKind::CommandExec
-                        && wk::exit_code_of(i) == Some(0)
-                        && wk::command_of(i).is_some_and(|c| wk::runs_command(&c, "gh pr create"))
-                        && i.data
-                            .get("output")
-                            .and_then(|o| o.as_str())
-                            .is_some_and(|o| o.to_ascii_lowercase().contains(&url))
-                })
+            me.any_item(&s.id, |i| {
+                i.kind == ItemKind::CommandExec
+                    && wk::exit_code_of(i) == Some(0)
+                    && wk::command_of(i).is_some_and(|c| wk::runs_command(&c, "gh pr create"))
+                    && i.data
+                        .get("output")
+                        .and_then(|o| o.as_str())
+                        .is_some_and(|o| o.to_ascii_lowercase().contains(&url))
             })
         })
         .await

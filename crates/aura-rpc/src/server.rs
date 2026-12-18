@@ -744,6 +744,26 @@ async fn remote_dispatch(
             };
             ok(state.manager.create_session(opts).await?)
         }
+        // A result card reads the session's changes: the same limits as the
+        // other change reads of a paired device.
+        "work.result" => {
+            let busy = || {
+                DispatchError {
+                code: ERR_INTERNAL,
+                message: format!(
+                    "at most {REMOTE_GIT_READS_PER_CONNECTION} change reads at a time: try again when one has finished"
+                ),
+                data: Some(json!({"code": "busy"})),
+            }
+            };
+            let _mine = conn
+                .git_reads
+                .clone()
+                .try_acquire_owned()
+                .map_err(|_| busy())?;
+            let _all = REMOTE_GIT_READS.try_acquire().map_err(|_| busy())?;
+            dispatch(state, attached, req, None, window).await
+        }
         m if crate::remote::REMOTE_MOD_METHODS.contains(&m)
             || m.starts_with(crate::remote::REMOTE_MOD_PREFIX) =>
         {

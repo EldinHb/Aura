@@ -61,8 +61,10 @@ pub trait WorktreeBackend: Send + Sync {
         None
     }
     /// What changed in `cwd` (its working tree, untracked files included)
-    /// since commit `base`, per file. Blocking.
-    fn changes_since(&self, _cwd: &str, _base: &str) -> Option<Vec<FileStat>> {
+    /// since commit `base`, per file, read within bounds (and without
+    /// running anything the repository's config names); true when cut.
+    /// Blocking.
+    fn changes_since(&self, _cwd: &str, _base: &str) -> Option<(Vec<FileStat>, bool)> {
         None
     }
     /// How many commits `to` has that `from` has not. Blocking.
@@ -128,6 +130,9 @@ struct Runtime {
     /// Counts turns started: work finished after a turn ended checks that no
     /// newer turn began meanwhile.
     turn_seq: u64,
+    /// Where the latest turn starts in the stored history, so its items are
+    /// read from there rather than from the session's first event.
+    turn_start_seq: Option<u64>,
     /// The work state under Later at the last derivation, with its reason
     /// kind and the pending count, to tell a new reason to need the user.
     work_basis: Option<(WorkState, &'static str, u32)>,
@@ -2471,9 +2476,11 @@ impl Manager {
                     | Event::ItemCompleted { .. }
                     | Event::TurnCompleted { .. }
             );
+        let mut stored_seq = None;
         if ev.is_persistent() && !skip_persist {
-            if let Err(e) = self.inner.store.append_event(&sid, &ev) {
-                tracing::warn!("persist event failed: {e}");
+            match self.inner.store.append_event(&sid, &ev) {
+                Ok(seq) => stored_seq = Some(seq),
+                Err(e) => tracing::warn!("persist event failed: {e}"),
             }
         }
         // A resumed session replays turns that were kept when they ran.
@@ -2491,6 +2498,7 @@ impl Manager {
                     rt.turn_origin = Some(rt.next_origin.take().unwrap_or(work::Origin::User));
                     rt.turn_changed = false;
                     rt.turn_head = None;
+                    rt.turn_start_seq = stored_seq;
                     rt.turn_seq += 1;
                     // This turn decides now, not one before it.
                     rt.deferred_review = None;

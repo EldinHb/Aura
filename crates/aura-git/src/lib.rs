@@ -119,10 +119,13 @@ impl WorktreeBackend for Git {
         ops::current_branch(cwd).ok().filter(|b| b != "HEAD")
     }
 
-    fn changes_since(&self, cwd: &str, base: &str) -> Option<Vec<aura_core::FileStat>> {
-        let stats = ops::diff_stat(cwd, Some(base)).ok()?;
-        Some(
-            stats
+    fn changes_since(&self, cwd: &str, base: &str) -> Option<(Vec<aura_core::FileStat>, bool)> {
+        // Through `safe`: the repository is the agent's, so nothing its
+        // config names (filters, diff drivers, fsmonitor) runs, and the read
+        // is bounded in files, sizes and time.
+        let stat = safe::diff_stat(Path::new(cwd), Some(base), &safe::Limits::default()).ok()?;
+        Some((
+            stat.files
                 .into_iter()
                 .map(|d| aura_core::FileStat {
                     path: d.path,
@@ -130,7 +133,8 @@ impl WorktreeBackend for Git {
                     deleted: d.deleted,
                 })
                 .collect(),
-        )
+            stat.truncated,
+        ))
     }
 
     fn github_repo(&self, cwd: &str) -> Option<String> {
