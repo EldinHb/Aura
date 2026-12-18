@@ -97,6 +97,7 @@ impl Driver for FakeDriver {
             ended_at: None,
             usage: None,
             error: None,
+            stop_reason: None,
         };
         let _ = self.sink.send(Event::TurnStarted {
             session_id: self.session_id.clone(),
@@ -251,6 +252,7 @@ impl Driver for FakeDriver {
                 ended_at: Some(now()),
                 usage: None,
                 error: None,
+                stop_reason: None,
             },
         });
         Ok(())
@@ -432,6 +434,7 @@ fn turn(session_id: &str, id: &str, status: TurnStatus) -> Turn {
         ended_at: (status != TurnStatus::Running).then(now),
         usage: None,
         error: (status == TurnStatus::Failed).then(|| "overloaded".into()),
+        stop_reason: None,
     }
 }
 
@@ -3026,6 +3029,7 @@ async fn a_turn_on_a_report_marks_the_orchestrator_only_once_its_workers_are_don
         ended_at: None,
         usage: None,
         error: None,
+        stop_reason: None,
     };
     b_sink
         .send(Event::TurnStarted {

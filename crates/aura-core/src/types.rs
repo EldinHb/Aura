@@ -237,6 +237,482 @@ pub struct Session {
     #[serde(skip)]
     #[ts(skip)]
     pub requested_settings: Vec<Setting>,
+
+    // ---- work state (see `crate::work`): derived from the facts below ----
+    // Optional in TypeScript: a daemon from before work states sends none.
+    /// Whose move it is; drives the sidebar section. Derived by the daemon
+    /// from the facts below; viewing a session never changes it.
+    #[serde(default)]
+    #[ts(as = "Option<WorkState>", optional)]
+    pub work_state: WorkState,
+    /// Why the session is in `work_state`, for the row's reason text.
+    #[serde(default)]
+    #[ts(as = "Option<WorkReason>", optional)]
+    pub work_reason: WorkReason,
+    /// When the session entered `work_state` (or, within `needs_you`, its
+    /// current reason kind).
+    #[serde(default)]
+    #[ts(optional = nullable)]
+    pub work_since: Option<DateTime<Utc>>,
+    /// A finished result the user has not accepted.
+    #[serde(default)]
+    #[ts(optional = nullable)]
+    pub review: Option<ReviewPending>,
+    /// The user (or a merge, or Aura for a scheduled run that changed
+    /// nothing) accepted the work.
+    #[serde(default)]
+    #[ts(optional = nullable)]
+    pub acceptance: Option<Acceptance>,
+    /// HEAD at the last Accept: the "since your last review" baseline.
+    #[serde(default)]
+    #[ts(optional = nullable)]
+    pub review_base: Option<String>,
+    /// What stopped the agent and needs the user.
+    #[serde(default)]
+    #[ts(optional = nullable)]
+    pub blocker: Option<Blocker>,
+    /// Parked by the user, optionally until a time.
+    #[serde(default)]
+    #[ts(optional = nullable)]
+    pub later: Option<Later>,
+    /// Pull requests mods reported for this session (see `work.report_pr`),
+    /// at most one per URL.
+    #[serde(default)]
+    #[ts(as = "Option<Vec<PrFact>>", optional)]
+    pub prs: Vec<PrFact>,
+    /// When the session last entered `done`; None while it is not done.
+    #[serde(default)]
+    #[ts(optional = nullable)]
+    pub done_at: Option<DateTime<Utc>>,
+    /// The session this one fixes or follows up (`session.create {follows}`).
+    #[serde(default)]
+    #[ts(optional = nullable)]
+    pub follows: Option<SessionId>,
+    /// Iteration of the task: 0 until the first user turn after a review or
+    /// an Accept, then one more for each such turn.
+    #[serde(default)]
+    #[ts(as = "Option<u32>", optional)]
+    pub iteration: u32,
+    /// When the user last opened the session (`session.mark_seen`).
+    #[serde(default)]
+    #[ts(optional = nullable)]
+    pub seen_at: Option<DateTime<Utc>>,
+    /// The latest qualifying turn's result, small enough for the row.
+    #[serde(default)]
+    #[ts(optional = nullable)]
+    pub result: Option<ResultSummary>,
+}
+
+// ------------------------------------------------------------- work states
+
+/// Whose move it is (see docs: target-flow-spec §1).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize, TS)]
+#[serde(rename_all = "snake_case")]
+#[ts(export)]
+pub enum WorkState {
+    /// Blocked on the user, or the user must act.
+    NeedsYou,
+    /// A finished result the user has not accepted.
+    Review,
+    /// An agent in this tree runs, or a message is in flight.
+    Working,
+    /// Accepted; an external party acts (CI, reviewers, merge queue).
+    Waiting,
+    /// Parked by the user.
+    Later,
+    /// Accepted with nothing open, or its PR merged.
+    Done,
+    /// Nothing to review, nothing claimed.
+    #[default]
+    Idle,
+}
+
+/// Why a session is in its work state. Every row shows it as text.
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize, TS)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+#[ts(export)]
+pub enum WorkReason {
+    Approval {
+        title: String,
+    },
+    /// `text`: the first question, at most 120 characters.
+    Question {
+        text: String,
+    },
+    Decision {
+        title: String,
+    },
+    Checkpoint {
+        title: String,
+    },
+    /// `message`: the first line of the error.
+    Failed {
+        message: String,
+    },
+    Crashed {
+        message: String,
+    },
+    UsageLimit {
+        provider: String,
+        resets_at: Option<DateTime<Utc>>,
+    },
+    /// `stop_reason`: `max_tokens`, `refusal` or `max_turn_requests`.
+    AgentStopped {
+        stop_reason: String,
+    },
+    StoppedOnRestart,
+    WorkerNeedsYou {
+        worker_title: String,
+        count: u32,
+    },
+    PrChangesRequested {
+        pr: PrFact,
+    },
+    PrChecksFailing {
+        pr: PrFact,
+    },
+    PrConflict {
+        pr: PrFact,
+    },
+    PrClosed {
+        pr: PrFact,
+    },
+    PrReadyToMerge {
+        pr: PrFact,
+    },
+    Running,
+    WorkersRunning {
+        count: u32,
+    },
+    ResultReady,
+    Delivered,
+    ChecksPending {
+        pr: PrFact,
+    },
+    ReviewersPending {
+        pr: PrFact,
+    },
+    MergeQueued {
+        pr: PrFact,
+    },
+    Later {
+        until: Option<DateTime<Utc>>,
+    },
+    Accepted,
+    NothingToDo,
+    Merged {
+        pr: PrFact,
+    },
+    #[default]
+    None,
+}
+
+impl WorkReason {
+    /// The `kind` tag, as on the wire.
+    pub fn kind(&self) -> &'static str {
+        match self {
+            WorkReason::Approval { .. } => "approval",
+            WorkReason::Question { .. } => "question",
+            WorkReason::Decision { .. } => "decision",
+            WorkReason::Checkpoint { .. } => "checkpoint",
+            WorkReason::Failed { .. } => "failed",
+            WorkReason::Crashed { .. } => "crashed",
+            WorkReason::UsageLimit { .. } => "usage_limit",
+            WorkReason::AgentStopped { .. } => "agent_stopped",
+            WorkReason::StoppedOnRestart => "stopped_on_restart",
+            WorkReason::WorkerNeedsYou { .. } => "worker_needs_you",
+            WorkReason::PrChangesRequested { .. } => "pr_changes_requested",
+            WorkReason::PrChecksFailing { .. } => "pr_checks_failing",
+            WorkReason::PrConflict { .. } => "pr_conflict",
+            WorkReason::PrClosed { .. } => "pr_closed",
+            WorkReason::PrReadyToMerge { .. } => "pr_ready_to_merge",
+            WorkReason::Running => "running",
+            WorkReason::WorkersRunning { .. } => "workers_running",
+            WorkReason::ResultReady => "result_ready",
+            WorkReason::Delivered => "delivered",
+            WorkReason::ChecksPending { .. } => "checks_pending",
+            WorkReason::ReviewersPending { .. } => "reviewers_pending",
+            WorkReason::MergeQueued { .. } => "merge_queued",
+            WorkReason::Later { .. } => "later",
+            WorkReason::Accepted => "accepted",
+            WorkReason::NothingToDo => "nothing_to_do",
+            WorkReason::Merged { .. } => "merged",
+            WorkReason::None => "none",
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct ReviewPending {
+    /// The turn whose result waits; for a feature owner, the turn it delivered in.
+    pub turn_id: String,
+    pub since: DateTime<Utc>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "snake_case")]
+#[ts(export)]
+pub enum AcceptedBy {
+    /// `work.accept`.
+    User,
+    /// A pull request of the session merged.
+    Merge,
+    /// A scheduled run that changed nothing.
+    Auto,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct Acceptance {
+    pub by: AcceptedBy,
+    pub at: DateTime<Utc>,
+    /// HEAD of the session's folder when accepted, if it is a git repository.
+    pub head: Option<String>,
+    /// The turn whose result was accepted; `work.unaccept` puts it back.
+    pub turn_id: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+#[ts(export)]
+pub enum Blocker {
+    Failed {
+        message: String,
+    },
+    Crashed {
+        message: String,
+    },
+    UsageLimit {
+        provider: String,
+        resets_at: Option<DateTime<Utc>>,
+    },
+    AgentStopped {
+        stop_reason: String,
+    },
+    StoppedOnRestart,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct Later {
+    /// None: until the user brings it back.
+    pub until: Option<DateTime<Utc>>,
+    pub set_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "snake_case")]
+#[ts(export)]
+pub enum PrState {
+    Draft,
+    Open,
+    Merged,
+    Closed,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, TS)]
+#[serde(rename_all = "snake_case")]
+#[ts(export)]
+pub enum ChecksState {
+    #[default]
+    None,
+    Pending,
+    Passing,
+    Failing,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, TS)]
+#[serde(rename_all = "snake_case")]
+#[ts(export)]
+pub enum ReviewState {
+    #[default]
+    None,
+    Required,
+    Approved,
+    ChangesRequested,
+}
+
+/// A pull request's state as a mod (pr-status) last saw it.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct PrFact {
+    pub url: String,
+    /// `owner/name`.
+    pub repo: String,
+    pub number: u64,
+    pub title: String,
+    pub state: PrState,
+    #[serde(default)]
+    pub checks: ChecksState,
+    #[serde(default)]
+    pub checks_passed: u32,
+    #[serde(default)]
+    pub checks_total: u32,
+    #[serde(default)]
+    pub review: ReviewState,
+    /// None while GitHub has not worked it out.
+    #[serde(default)]
+    pub mergeable: Option<bool>,
+    #[serde(default)]
+    pub merge_queued: bool,
+    #[serde(default)]
+    pub head_sha: Option<String>,
+    #[serde(default)]
+    pub merge_commit: Option<String>,
+    /// The id of the mod that reported it, e.g. `pr-status`. Set by the host.
+    #[serde(default)]
+    pub source: String,
+    pub checked_at: DateTime<Utc>,
+}
+
+/// A test command that ran in a turn (see `work.test_patterns`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct TestRun {
+    pub command: String,
+    pub exit_code: Option<i32>,
+    /// The `command_exec` item, for "Show output".
+    pub item_id: String,
+}
+
+/// A turn's result, small enough to keep on every session for its row.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct ResultSummary {
+    pub turn_id: String,
+    pub iteration: u32,
+    pub ended_at: DateTime<Utc>,
+    /// The first line of the final agent message, at most 140 characters.
+    pub outcome_line: String,
+    pub files: u32,
+    pub added: u64,
+    pub deleted: u64,
+    pub files_truncated: bool,
+    /// 0: no test ran.
+    pub tests_run: u32,
+    pub tests_failed: u32,
+    pub pr: Option<PrFact>,
+}
+
+/// One file's lines added and deleted. Same shape as `aura_git`'s `DiffStat`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct FileStat {
+    pub path: String,
+    pub added: u32,
+    pub deleted: u32,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct DiffTotals {
+    pub files: u32,
+    pub added: u64,
+    pub deleted: u64,
+}
+
+/// A worker's part in an orchestrator's or feature owner's result.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct WorkerResult {
+    pub session_id: SessionId,
+    pub title: String,
+    pub work_state: WorkState,
+    pub files: u32,
+    pub added: u64,
+    pub deleted: u64,
+    pub pr: Option<PrFact>,
+}
+
+/// The full Result card of a turn (`work.result`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct TurnResult {
+    pub summary: ResultSummary,
+    /// The first paragraph of the final agent message, at most 1200 characters.
+    pub outcome: String,
+    /// The final agent message item, for "Show full message".
+    pub outcome_item_id: Option<String>,
+    pub duration_ms: u64,
+    pub cost_usd: Option<f64>,
+    pub head_before: Option<String>,
+    pub head_after: Option<String>,
+    pub commits: u32,
+    pub pushed: bool,
+    pub branch: Option<String>,
+    pub file_stats: Vec<FileStat>,
+    /// Against `review_base`; None without an earlier Accept.
+    pub since_review: Option<DiffTotals>,
+    pub tests: Vec<TestRun>,
+    pub prs: Vec<PrFact>,
+    /// Orchestrators and feature owners only.
+    pub workers: Vec<WorkerResult>,
+    /// Feature owners only.
+    pub delivery: Option<crate::features::DeliveryReport>,
+}
+
+/// One session's latest work-state change in a recap.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct RecapEntry {
+    pub session_id: SessionId,
+    pub title: String,
+    pub to: WorkState,
+    pub reason: WorkReason,
+    pub at: DateTime<Utc>,
+}
+
+/// What happened since a time (`work.recap`): leaders only, the latest
+/// change per session.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct Recap {
+    pub since: DateTime<Utc>,
+    pub needs_you: u32,
+    pub review: u32,
+    pub done: u32,
+    pub merged: u32,
+    pub failed: u32,
+    pub entries: Vec<RecapEntry>,
+}
+
+/// Which card a notification opens the session at.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "snake_case")]
+#[ts(export)]
+pub enum WorkCard {
+    /// The approval or question card.
+    Pending,
+    /// The Result card (or the feature owner's delivery report).
+    Result,
+    /// The blocker banner (failed, crashed, usage limit, stopped).
+    Blocker,
+    /// The pull request (Inspector PR section).
+    Pr,
+}
+
+/// What clicking a work notification opens: `{kind: "session", session_id, card}`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+#[ts(export)]
+pub enum WorkTarget {
+    Session {
+        /// The session holding the card: the worker for `worker_needs_you`.
+        session_id: SessionId,
+        card: WorkCard,
+    },
+}
+
+/// How a session that follows another (`session.create {follows}`) gets its folder.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "snake_case")]
+#[ts(export)]
+pub enum FollowMode {
+    /// In the followed session's folder (its worktree, when it has one).
+    SameWorktree,
+    /// On a new branch from the followed session's base, freshly fetched.
+    NewBranch,
 }
 
 /// A stdio MCP server an agent is started with.
@@ -318,6 +794,11 @@ pub struct Turn {
     pub ended_at: Option<DateTime<Utc>>,
     pub usage: Option<Usage>,
     pub error: Option<String>,
+    /// Why the agent stopped, when the provider says and it is not a plain
+    /// end of turn: `max_tokens`, `refusal` or `max_turn_requests` (ACP).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub stop_reason: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
@@ -711,6 +1192,11 @@ pub struct CreateSessionOpts {
     /// For a feature owner: the feature's own autonomy. None follows the
     /// setting for every feature owner.
     pub autonomy: Option<crate::autonomy::Autonomy>,
+    /// The session this one fixes or follows up (see [`Session::follows`]).
+    pub follows: Option<SessionId>,
+    /// With `follows` and no `cwd` / `worktree` of its own: where the new
+    /// session works. None: in the followed session's folder.
+    pub follow_mode: Option<FollowMode>,
     /// The specialist (id, name) a feature owner hires the session as. Only
     /// Aura sets it, through `Manager::hire`.
     #[serde(skip)]
@@ -777,6 +1263,20 @@ impl Session {
             instructions: None,
             mcp_servers: vec![],
             requested_settings: vec![],
+            work_state: WorkState::Idle,
+            work_reason: WorkReason::None,
+            work_since: Some(now),
+            review: None,
+            acceptance: None,
+            review_base: None,
+            blocker: None,
+            later: None,
+            prs: vec![],
+            done_at: None,
+            follows: opts.follows.clone().filter(|f| !f.is_empty()),
+            iteration: 0,
+            seen_at: None,
+            result: None,
         }
     }
 }

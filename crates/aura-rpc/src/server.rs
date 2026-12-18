@@ -487,6 +487,10 @@ struct RemoteCreateSession {
     feature_goal: Option<String>,
     #[serde(default)]
     autonomy: Option<Autonomy>,
+    #[serde(default)]
+    follows: Option<String>,
+    #[serde(default)]
+    follow_mode: Option<FollowMode>,
 }
 
 #[derive(Deserialize)]
@@ -734,6 +738,8 @@ async fn remote_dispatch(
                 feature_owner: o.feature_owner,
                 feature_goal: o.feature_goal,
                 autonomy: o.autonomy,
+                follows: o.follows,
+                follow_mode: o.follow_mode,
                 ..Default::default()
             };
             ok(state.manager.create_session(opts).await?)
@@ -1359,6 +1365,14 @@ struct DispatchError {
 impl From<anyhow::Error> for DispatchError {
     fn from(e: anyhow::Error) -> Self {
         // An extension's error with a code of its own (a mod's) keeps it, in `data`.
+        // A work action that is not allowed now keeps its stable code, in `data`.
+        if let Some(x) = e.downcast_ref::<aura_core::WorkError>() {
+            return DispatchError {
+                code: ERR_INTERNAL,
+                message: x.message.clone(),
+                data: Some(json!({"code": x.code})),
+            };
+        }
         if let Some(x) = e.downcast_ref::<ExtError>() {
             return DispatchError {
                 code: ERR_INTERNAL,
@@ -2382,6 +2396,65 @@ async fn dispatch(
             let P { id } = params(p)?;
             ok(m.mark_seen(&id)?)
         }
+        "work.accept" => {
+            #[derive(Deserialize)]
+            struct P {
+                id: String,
+                #[serde(default)]
+                force: bool,
+            }
+            let P { id, force } = params(p)?;
+            ok(m.work_accept(&id, force).await?)
+        }
+        "work.unaccept" => {
+            let IdParams { id } = params(p)?;
+            ok(m.work_unaccept(&id)?)
+        }
+        "work.later" => {
+            #[derive(Deserialize)]
+            struct P {
+                id: String,
+                until: Option<chrono::DateTime<chrono::Utc>>,
+            }
+            let P { id, until } = params(p)?;
+            ok(m.work_later(&id, until)?)
+        }
+        "work.bring_back" => {
+            let IdParams { id } = params(p)?;
+            ok(m.work_bring_back(&id)?)
+        }
+        "work.dismiss" => {
+            let IdParams { id } = params(p)?;
+            ok(m.work_dismiss(&id)?)
+        }
+        "work.result" => {
+            #[derive(Deserialize)]
+            struct P {
+                id: String,
+                #[serde(default)]
+                turn_id: Option<String>,
+            }
+            let P { id, turn_id } = params(p)?;
+            ok(m.work_result(&id, turn_id.as_deref()).await?)
+        }
+        "work.recap" => {
+            #[derive(Deserialize)]
+            struct P {
+                since: chrono::DateTime<chrono::Utc>,
+            }
+            let P { since } = params(p)?;
+            ok(m.work_recap(since)?)
+        }
+        // Pull request state is reported by mods, through the mod host
+        // (`aura.sessions.reportPr` / `clearPr`, permission `work: ["pr"]`).
+        "work.report_pr" | "work.clear_pr" => Err(DispatchError {
+            code: ERR_FORBIDDEN,
+            message: format!(
+                "{} is for mods: call aura.sessions.reportPr / clearPr from a mod with the `work: [\"pr\"]` permission",
+                req.method
+            ),
+            data: None,
+        }),
         "session.set_archived" => {
             #[derive(Deserialize)]
             struct P {

@@ -11,6 +11,18 @@ declare namespace Aura {
   export type ComponentType<P = {}> = (props: P) => any;
 
   // ---- Core types (sessions, events) ----
+  export type Acceptance = { by: AcceptedBy, at: string, 
+  /**
+   * HEAD of the session's folder when accepted, if it is a git repository.
+   */
+  head: string | null, 
+  /**
+   * The turn whose result was accepted; `work.unaccept` puts it back.
+   */
+  turn_id: string | null, };
+
+  export type AcceptedBy = "user" | "merge" | "auto";
+
   export type Approval = { id: string, session_id: string, turn_id: string | null, item_id: string | null, kind: ApprovalKind, title: string, description: string | null, 
   /**
    * Kind specific payload: `{ command, cwd }`, `{ changes: [...] }`, `{ tool_name, input }`.
@@ -46,6 +58,8 @@ declare namespace Aura {
   export type Autonomy = { level: AutonomyLevel, checkpoints: Array<Checkpoint>, };
 
   export type AutonomyLevel = "autonomous" | "blocking_decisions" | "checkpoints";
+
+  export type Blocker = { "kind": "failed", message: string, } | { "kind": "crashed", message: string, } | { "kind": "usage_limit", provider: string, resets_at: string | null, } | { "kind": "agent_stopped", stop_reason: string, } | { "kind": "stopped_on_restart" };
 
   export type BranchStatus = { 
   /**
@@ -99,6 +113,8 @@ declare namespace Aura {
    * None while the review is open, and when no review was needed.
    */
   approved: boolean | null, };
+
+  export type ChecksState = "none" | "pending" | "passing" | "failing";
 
   export type CreateSessionOpts = { provider: ProviderKind, 
   /**
@@ -161,7 +177,16 @@ declare namespace Aura {
    * For a feature owner: the feature's own autonomy. None follows the
    * setting for every feature owner.
    */
-  autonomy: Autonomy | null, };
+  autonomy: Autonomy | null, 
+  /**
+   * The session this one fixes or follows up (see [`Session::follows`]).
+   */
+  follows: string | null, 
+  /**
+   * With `follows` and no `cwd` / `worktree` of its own: where the new
+   * session works. None: in the followed session's folder.
+   */
+  follow_mode: FollowMode | null, };
 
   export type DecidedBy = "owner" | "user";
 
@@ -212,7 +237,20 @@ declare namespace Aura {
    * Normalized event stream. Every event carries `session_id` so clients can
    * route without inspecting the payload.
    */
-  export type Event = { "type": "session_created", session: Session, } | { "type": "session_updated", session: Session, } | { "type": "session_removed", session_id: string, } | { "type": "turn_started", session_id: string, turn: Turn, } | { "type": "turn_completed", session_id: string, turn: Turn, } | { "type": "item_started", session_id: string, item: Item, } | { "type": "item_delta", session_id: string, item_id: string, delta: ItemDelta, } | { "type": "item_completed", session_id: string, item: Item, } | { "type": "approval_requested", session_id: string, approval: Approval, } | { "type": "approval_resolved", session_id: string, approval_id: string, decision: ApprovalDecision, } | { "type": "user_input_requested", session_id: string, request: UserInputRequest, } | { "type": "user_input_resolved", session_id: string, request_id: string, response: UserInputResponse, } | { "type": "notice", session_id: string, level: NoticeLevel, message: string, } | { "type": "usage_limit_reached", session_id: string, provider: ProviderKind, account_key: string, resets_at: string | null, raw_message: string, } | { "type": "resume_plans_changed", } | { "type": "provider_info", session_id: string, info: Record<string, unknown>, } | { "type": "native_id", session_id: string, native_id: string, } | { "type": "usage", session_id: string, usage: Usage, } | { "type": "process_exited", session_id: string, exit_code: number | null, message: string | null, } | { "type": "setting_changed", session_id: string, setting: Setting, } | { "type": "notices_cleared", session_id: string, } | { "type": "feature_updated", session_id: string, feature: Feature, } | { "type": "specialist_suggestions_updated", suggestions: Array<SpecialistSuggestion>, } | { "type": "workspaces_changed", workspaces: Array<Workspace>, } | { "type": "usage_report", report: UsageReport, } | { "type": "templates_changed", templates: Array<SessionTemplate>, };
+  export type Event = { "type": "session_created", session: Session, } | { "type": "session_updated", session: Session, } | { "type": "session_removed", session_id: string, } | { "type": "turn_started", session_id: string, turn: Turn, } | { "type": "turn_completed", session_id: string, turn: Turn, } | { "type": "item_started", session_id: string, item: Item, } | { "type": "item_delta", session_id: string, item_id: string, delta: ItemDelta, } | { "type": "item_completed", session_id: string, item: Item, } | { "type": "approval_requested", session_id: string, approval: Approval, } | { "type": "approval_resolved", session_id: string, approval_id: string, decision: ApprovalDecision, } | { "type": "user_input_requested", session_id: string, request: UserInputRequest, } | { "type": "user_input_resolved", session_id: string, request_id: string, response: UserInputResponse, } | { "type": "notice", session_id: string, level: NoticeLevel, message: string, } | { "type": "usage_limit_reached", session_id: string, provider: ProviderKind, account_key: string, resets_at: string | null, raw_message: string, } | { "type": "resume_plans_changed", } | { "type": "provider_info", session_id: string, info: Record<string, unknown>, } | { "type": "native_id", session_id: string, native_id: string, } | { "type": "usage", session_id: string, usage: Usage, } | { "type": "process_exited", session_id: string, exit_code: number | null, message: string | null, } | { "type": "setting_changed", session_id: string, setting: Setting, } | { "type": "notices_cleared", session_id: string, } | { "type": "feature_updated", session_id: string, feature: Feature, } | { "type": "specialist_suggestions_updated", suggestions: Array<SpecialistSuggestion>, } | { "type": "workspaces_changed", workspaces: Array<Workspace>, } | { "type": "usage_report", report: UsageReport, } | { "type": "templates_changed", templates: Array<SessionTemplate>, } | { "type": "work_changed", session_id: string, 
+  /**
+   * The top of the session's tree: itself for a leader.
+   */
+  leader_id: string, from: WorkState, to: WorkState, reason: WorkReason, at: string, 
+  /**
+   * The desktop shows an OS notification for it (subject to the
+   * user's `notify.*` settings).
+   */
+  notify: boolean, 
+  /**
+   * What clicking the notification opens; set when `notify` is.
+   */
+  target?: WorkTarget, };
 
   export type Feature = { 
   /**
@@ -235,6 +273,11 @@ declare namespace Aura {
   counters: Record<string, number>, };
 
   export type FeatureStatus = "planning" | "in_progress" | "waiting_on_user" | "delivered";
+
+  /**
+   * How a session that follows another (`session.create {follows}`) gets its folder.
+   */
+  export type FollowMode = "same_worktree" | "new_branch";
 
   /**
    * A unit of work inside a turn. `text` accumulates streamed text (message,
@@ -260,6 +303,12 @@ declare namespace Aura {
   export type ItemKind = "user_message" | "agent_message" | "reasoning" | "tool_call" | "command_exec" | "file_change" | "plan" | "subagent" | "web_search" | "mcp_call" | "error" | "system";
 
   export type ItemStatus = "in_progress" | "completed" | "failed";
+
+  export type Later = { 
+  /**
+   * None: until the user brings it back.
+   */
+  until: string | null, set_at: string, };
 
   /**
    * A meeting the owner held with `hold_meeting`. Written: every attendee is
@@ -399,6 +448,25 @@ declare namespace Aura {
 
   export type OneOnOneStatus = "open" | "answered" | "failed";
 
+  /**
+   * A pull request's state as a mod (pr-status) last saw it.
+   */
+  export type PrFact = { url: string, 
+  /**
+   * `owner/name`.
+   */
+  repo: string, number: number, title: string, state: PrState, checks: ChecksState, checks_passed: number, checks_total: number, review: ReviewState, 
+  /**
+   * None while GitHub has not worked it out.
+   */
+  mergeable: boolean | null, merge_queued: boolean, head_sha: string | null, merge_commit: string | null, 
+  /**
+   * The id of the mod that reported it, e.g. `pr-status`. Set by the host.
+   */
+  source: string, checked_at: string, };
+
+  export type PrState = "draft" | "open" | "merged" | "closed";
+
   export type ProviderKind = "claude" | "codex" | "acp" | "terminal";
 
   export type Question = { id: string, header: string | null, question: string, options: Array<QuestionOption>, multi_select: boolean, allow_free_text: boolean, 
@@ -425,6 +493,27 @@ declare namespace Aura {
   export type QuestionKind = "decision" | "irreversible" | "checkpoint";
 
   export type QuestionOption = { label: string, description: string | null, };
+
+  /**
+   * A turn's result, small enough to keep on every session for its row.
+   */
+  export type ResultSummary = { turn_id: string, iteration: number, ended_at: string, 
+  /**
+   * The first line of the final agent message, at most 140 characters.
+   */
+  outcome_line: string, files: number, added: number, deleted: number, files_truncated: boolean, 
+  /**
+   * 0: no test ran.
+   */
+  tests_run: number, tests_failed: number, pr: PrFact | null, };
+
+  export type ReviewPending = { 
+  /**
+   * The turn whose result waits; for a feature owner, the turn it delivered in.
+   */
+  turn_id: string, since: string, };
+
+  export type ReviewState = "none" | "required" | "approved" | "changes_requested";
 
   export type Session = { id: string, provider: ProviderKind, 
   /**
@@ -515,7 +604,68 @@ declare namespace Aura {
    * Unlike `scheduled_task_id`, it does not make the session one of the
    * task's runs (its history, its overlap check).
    */
-  scheduled_run?: string, };
+  scheduled_run?: string, 
+  /**
+   * Whose move it is; drives the sidebar section. Derived by the daemon
+   * from the facts below; viewing a session never changes it.
+   */
+  work_state?: WorkState, 
+  /**
+   * Why the session is in `work_state`, for the row's reason text.
+   */
+  work_reason?: WorkReason, 
+  /**
+   * When the session entered `work_state` (or, within `needs_you`, its
+   * current reason kind).
+   */
+  work_since?: string | null, 
+  /**
+   * A finished result the user has not accepted.
+   */
+  review?: ReviewPending | null, 
+  /**
+   * The user (or a merge, or Aura for a scheduled run that changed
+   * nothing) accepted the work.
+   */
+  acceptance?: Acceptance | null, 
+  /**
+   * HEAD at the last Accept: the "since your last review" baseline.
+   */
+  review_base?: string | null, 
+  /**
+   * What stopped the agent and needs the user.
+   */
+  blocker?: Blocker | null, 
+  /**
+   * Parked by the user, optionally until a time.
+   */
+  later?: Later | null, 
+  /**
+   * Pull requests mods reported for this session (see `work.report_pr`),
+   * at most one per URL.
+   */
+  prs?: Array<PrFact>, 
+  /**
+   * When the session last entered `done`; None while it is not done.
+   */
+  done_at?: string | null, 
+  /**
+   * The session this one fixes or follows up (`session.create {follows}`).
+   */
+  follows?: string | null, 
+  /**
+   * Iteration of the task: 0 until the first user turn after a review or
+   * an Accept, then one more for each such turn.
+   */
+  iteration?: number, 
+  /**
+   * When the user last opened the session (`session.mark_seen`).
+   */
+  seen_at?: string | null, 
+  /**
+   * The latest qualifying turn's result, small enough for the row.
+   */
+  result?: ResultSummary | null, };
 
   export type SessionMode = "structured" | "terminal";
 
@@ -631,7 +781,12 @@ declare namespace Aura {
 
   export type TemplateKind = "agent" | "orchestrator" | "feature_owner";
 
-  export type Turn = { id: string, session_id: string, status: TurnStatus, started_at: string, ended_at: string | null, usage: Usage | null, error: string | null, };
+  export type Turn = { id: string, session_id: string, status: TurnStatus, started_at: string, ended_at: string | null, usage: Usage | null, error: string | null, 
+  /**
+   * Why the agent stopped, when the provider says and it is not a plain
+   * end of turn: `max_tokens`, `refusal` or `max_turn_requests` (ACP).
+   */
+  stop_reason?: string, };
 
   export type TurnStatus = "running" | "completed" | "interrupted" | "failed";
 
@@ -729,6 +884,30 @@ declare namespace Aura {
   withdrawn: boolean, };
 
   /**
+   * Which card a notification opens the session at.
+   */
+  export type WorkCard = "pending" | "result" | "blocker" | "pr";
+
+  /**
+   * Why a session is in its work state. Every row shows it as text.
+   */
+  export type WorkReason = { "kind": "approval", title: string, } | { "kind": "question", text: string, } | { "kind": "decision", title: string, } | { "kind": "checkpoint", title: string, } | { "kind": "failed", message: string, } | { "kind": "crashed", message: string, } | { "kind": "usage_limit", provider: string, resets_at: string | null, } | { "kind": "agent_stopped", stop_reason: string, } | { "kind": "stopped_on_restart" } | { "kind": "worker_needs_you", worker_title: string, count: number, } | { "kind": "pr_changes_requested", pr: PrFact, } | { "kind": "pr_checks_failing", pr: PrFact, } | { "kind": "pr_conflict", pr: PrFact, } | { "kind": "pr_closed", pr: PrFact, } | { "kind": "pr_ready_to_merge", pr: PrFact, } | { "kind": "running" } | { "kind": "workers_running", count: number, } | { "kind": "result_ready" } | { "kind": "delivered" } | { "kind": "checks_pending", pr: PrFact, } | { "kind": "reviewers_pending", pr: PrFact, } | { "kind": "merge_queued", pr: PrFact, } | { "kind": "later", until: string | null, } | { "kind": "accepted" } | { "kind": "nothing_to_do" } | { "kind": "merged", pr: PrFact, } | { "kind": "none" };
+
+  /**
+   * Whose move it is (see docs: target-flow-spec §1).
+   */
+  export type WorkState = "needs_you" | "review" | "working" | "waiting" | "later" | "done" | "idle";
+
+  /**
+   * What clicking a work notification opens: `{kind: "session", session_id, card}`.
+   */
+  export type WorkTarget = { "kind": "session", 
+  /**
+   * The session holding the card: the worker for `worker_needs_you`.
+   */
+  session_id: string, card: WorkCard, };
+
+  /**
    * A named container the user works in. Every session is in exactly one
    * (see [`Session::workspace`]); the app shows one workspace at a time.
    */
@@ -774,6 +953,8 @@ declare namespace Aura {
     orchestratorTools?: boolean;
     /** Other mods this one may call and listen to. */
     mods?: string[];
+    /** Work-state facts it may report: `"pr"` for aura.sessions.reportPr / clearPr. */
+    work?: string[];
   }
 
   export interface ModSetting {
@@ -927,6 +1108,15 @@ declare namespace Aura {
     note(id: string, text: string, opts?: { title?: string }): Promise<void>;
     interrupt(id: string): Promise<void>;
     stop(id: string): Promise<void>;
+    /**
+     * Report a pull request's state for the session that owns it (a worker, if a worker opened
+     * it: Aura rolls it up). Drives the session's work state: a merged PR counts as accepted.
+     * The key is (session, `pr.url`); a report with an older `checked_at` than the last one is
+     * ignored. `pr.source` is set to this mod's id. Needs `work: ["pr"]`.
+     */
+    reportPr(id: string, pr: PrFact): Promise<void>;
+    /** Forget a pull request reported for the session (Unlink). Needs `work: ["pr"]`. */
+    clearPr(id: string, url: string): Promise<void>;
     /** Data this mod keeps per session; deleted with the session. */
     data(id: string): SessionData;
     /** Session ids that have data from this mod for `key`, with the value. */

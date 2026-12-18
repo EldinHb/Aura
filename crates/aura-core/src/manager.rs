@@ -24,6 +24,7 @@ mod team;
 mod templates;
 mod usage;
 mod usage_limits;
+mod work;
 pub use usage::{DAILY_USAGE_KEY, KEEP_REPORTS};
 pub use usage_limits::{ResumeDecision, ResumePlan};
 mod workspaces;
@@ -490,6 +491,7 @@ impl Manager {
         if key == orchestrator::ALLOW_UNATTENDED_WORKERS && !matches!(value, "true" | "false") {
             bail!("expected true or false for {key}");
         }
+        crate::work::validate_setting(key, value)?;
         if key.starts_with(crate::acp_policy::PREFIX) {
             serde_json::from_str::<crate::acp_policy::ApprovalPolicy>(value)
                 .map_err(|e| anyhow!("invalid ACP approval policy: {e}"))?;
@@ -1146,6 +1148,8 @@ impl Manager {
                     specialist: None,
                     // The user forked it; no task started the fork.
                     scheduled_task: None,
+                    follows: None,
+                    follow_mode: None,
                 },
                 own_dir,
                 &[],

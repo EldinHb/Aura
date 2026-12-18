@@ -706,6 +706,7 @@ mod tests {
                 ended_at: None,
                 usage: None,
                 error: None,
+                stop_reason: None,
             },
         };
         assert_eq!(s.append_event("a", &turn("a")).unwrap(), 1);
@@ -1154,6 +1155,7 @@ mod tests {
                 ended_at: Some(ended.parse().unwrap()),
                 usage,
                 error: None,
+                stop_reason: None,
             },
         }
     }

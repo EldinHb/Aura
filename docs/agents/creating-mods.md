@@ -136,6 +136,7 @@ Every permission is enforced by Aura in Rust; a call without it rejects with
 | `agents: true` | `aura.agents.runOnce` (headless, read-only agent runs) |
 | `orchestratorTools: true` | `aura.orchestrator.tool`: MCP tools for agents (orchestrator sessions; with `audience: "all"`, every session). The name is from when only orchestrators got them |
 | `mods: ["other-id"]` | `aura.mods.call/on` for those mods |
+| `work: ["pr"]` | `aura.sessions.reportPr(id, prFact)` / `clearPr(id, url)`: report a pull request's state for a session, which drives its work state (a merge counts as accepted). Only pr-status uses it |
 
 Without any permission a mod still has: RPC, `emit`, storage, settings, its
 own files (`aura.fs`), the inbox, notifications and timers.

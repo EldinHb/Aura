@@ -138,6 +138,7 @@ async fn an_old_drivers_event_applied_after_the_next_driver_started_is_dropped()
                 ended_at: Some(crate::now()),
                 usage: None,
                 error: Some("killed".into()),
+                stop_reason: None,
             },
         },
         Some(old),

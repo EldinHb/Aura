@@ -20,7 +20,7 @@ import type {
   ProcessResult,
   ToolDef,
 } from "./daemon";
-import type { CoreEvent, Session } from "./core";
+import type { CoreEvent, PrFact, Session } from "./core";
 
 export interface HttpRequest {
   url: string;
@@ -83,6 +83,8 @@ export function createTestHost(opts: { id: string; settings?: Record<string, Jso
     /** `sessions.note` calls: notes put in a session's chat without a turn. */
     notes: [] as Array<{ id: string; text: string; title: string }>,
     created: [] as unknown[],
+    /** PR state reported through `sessions.reportPr`, latest per (session, url); `clearPr` removes. */
+    prs: [] as Array<{ id: string; pr: PrFact }>,
     http: [] as HttpRequest[],
     processes: [] as Array<{ bin: string; args: string[]; cwd?: string; stdin?: string }>,
     agentRuns: [] as AgentRunOptions[],
@@ -166,6 +168,14 @@ export function createTestHost(opts: { id: string; settings?: Record<string, Jso
       note: async (sid, text, o) => void record.notes.push({ id: sid, text, title: o?.title ?? "Note" }),
       interrupt: async () => {},
       stop: async () => {},
+      reportPr: async (sid, pr) => {
+        const list = record.prs.filter((r) => !(r.id === sid && r.pr.url === pr.url));
+        record.prs.splice(0, record.prs.length, ...list, { id: sid, pr: clone(pr) });
+      },
+      clearPr: async (sid, url) => {
+        const list = record.prs.filter((r) => !(r.id === sid && r.pr.url === url));
+        record.prs.splice(0, record.prs.length, ...list);
+      },
       data(sid) {
         const m = sessionData.get(sid) ?? new Map<string, unknown>();
         sessionData.set(sid, m);

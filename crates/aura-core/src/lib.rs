@@ -31,6 +31,7 @@ pub mod types;
 pub mod usage;
 pub mod usage_limits;
 pub mod which;
+pub mod work;
 
 pub use autonomy::{Autonomy, AutonomyLevel, Checkpoint};
 pub use event::*;
@@ -53,6 +54,7 @@ pub use store::*;
 pub use suggestions::{SuggestionEvidence, SuggestionSettings};
 pub use templates::{SessionTemplate, TemplateInput, TemplateKind};
 pub use types::*;
+pub use work::WorkError;
 pub use usage::{UsageGroup, UsageGroupBy, UsageQuery, UsageRecord, UsageSummary, UsageTotals};
 
 pub fn new_id() -> String {

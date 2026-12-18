@@ -153,6 +153,25 @@ pub enum Event {
     TemplatesChanged {
         templates: Vec<crate::templates::SessionTemplate>,
     },
+    /// A session's work state changed, or its reason kind changed within
+    /// `needs_you`. Not part of the history: kept 30 days in the work log
+    /// (see `work.recap`). The session's row arrives as `SessionUpdated`.
+    WorkChanged {
+        session_id: SessionId,
+        /// The top of the session's tree: itself for a leader.
+        leader_id: SessionId,
+        from: WorkState,
+        to: WorkState,
+        reason: WorkReason,
+        at: chrono::DateTime<chrono::Utc>,
+        /// The desktop shows an OS notification for it (subject to the
+        /// user's `notify.*` settings).
+        notify: bool,
+        /// What clicking the notification opens; set when `notify` is.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        target: Option<WorkTarget>,
+    },
 }
 
 impl Event {
@@ -177,7 +196,8 @@ impl Event {
             | Event::ProcessExited { session_id, .. }
             | Event::SettingChanged { session_id, .. }
             | Event::NoticesCleared { session_id }
-            | Event::FeatureUpdated { session_id, .. } => session_id,
+            | Event::FeatureUpdated { session_id, .. }
+            | Event::WorkChanged { session_id, .. } => session_id,
             Event::ResumePlansChanged {}
             | Event::SpecialistSuggestionsUpdated { .. }
             | Event::WorkspacesChanged { .. }
@@ -202,6 +222,7 @@ impl Event {
                 | Event::WorkspacesChanged { .. }
                 | Event::UsageReport { .. }
                 | Event::TemplatesChanged { .. }
+                | Event::WorkChanged { .. }
         )
     }
 }

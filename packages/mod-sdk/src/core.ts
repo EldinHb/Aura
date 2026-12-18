@@ -12,4 +12,10 @@ export type {
   Item,
   ModelInfo,
   BranchStatus,
+  PrFact,
+  PrState,
+  ChecksState,
+  ReviewState,
+  WorkState,
+  WorkReason,
 } from "../../../apps/desktop/src/gen";

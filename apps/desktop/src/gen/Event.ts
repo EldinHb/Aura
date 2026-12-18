@@ -15,10 +15,26 @@ import type { Usage } from "./Usage";
 import type { UsageReport } from "./UsageReport";
 import type { UserInputRequest } from "./UserInputRequest";
 import type { UserInputResponse } from "./UserInputResponse";
+import type { WorkReason } from "./WorkReason";
+import type { WorkState } from "./WorkState";
+import type { WorkTarget } from "./WorkTarget";
 import type { Workspace } from "./Workspace";
 
 /**
  * Normalized event stream. Every event carries `session_id` so clients can
  * route without inspecting the payload.
  */
-export type Event = { "type": "session_created", session: Session, } | { "type": "session_updated", session: Session, } | { "type": "session_removed", session_id: string, } | { "type": "turn_started", session_id: string, turn: Turn, } | { "type": "turn_completed", session_id: string, turn: Turn, } | { "type": "item_started", session_id: string, item: Item, } | { "type": "item_delta", session_id: string, item_id: string, delta: ItemDelta, } | { "type": "item_completed", session_id: string, item: Item, } | { "type": "approval_requested", session_id: string, approval: Approval, } | { "type": "approval_resolved", session_id: string, approval_id: string, decision: ApprovalDecision, } | { "type": "user_input_requested", session_id: string, request: UserInputRequest, } | { "type": "user_input_resolved", session_id: string, request_id: string, response: UserInputResponse, } | { "type": "notice", session_id: string, level: NoticeLevel, message: string, } | { "type": "usage_limit_reached", session_id: string, provider: ProviderKind, account_key: string, resets_at: string | null, raw_message: string, } | { "type": "resume_plans_changed", } | { "type": "provider_info", session_id: string, info: Record<string, unknown>, } | { "type": "native_id", session_id: string, native_id: string, } | { "type": "usage", session_id: string, usage: Usage, } | { "type": "process_exited", session_id: string, exit_code: number | null, message: string | null, } | { "type": "setting_changed", session_id: string, setting: Setting, } | { "type": "notices_cleared", session_id: string, } | { "type": "feature_updated", session_id: string, feature: Feature, } | { "type": "specialist_suggestions_updated", suggestions: Array<SpecialistSuggestion>, } | { "type": "workspaces_changed", workspaces: Array<Workspace>, } | { "type": "usage_report", report: UsageReport, } | { "type": "templates_changed", templates: Array<SessionTemplate>, };
+export type Event = { "type": "session_created", session: Session, } | { "type": "session_updated", session: Session, } | { "type": "session_removed", session_id: string, } | { "type": "turn_started", session_id: string, turn: Turn, } | { "type": "turn_completed", session_id: string, turn: Turn, } | { "type": "item_started", session_id: string, item: Item, } | { "type": "item_delta", session_id: string, item_id: string, delta: ItemDelta, } | { "type": "item_completed", session_id: string, item: Item, } | { "type": "approval_requested", session_id: string, approval: Approval, } | { "type": "approval_resolved", session_id: string, approval_id: string, decision: ApprovalDecision, } | { "type": "user_input_requested", session_id: string, request: UserInputRequest, } | { "type": "user_input_resolved", session_id: string, request_id: string, response: UserInputResponse, } | { "type": "notice", session_id: string, level: NoticeLevel, message: string, } | { "type": "usage_limit_reached", session_id: string, provider: ProviderKind, account_key: string, resets_at: string | null, raw_message: string, } | { "type": "resume_plans_changed", } | { "type": "provider_info", session_id: string, info: Record<string, unknown>, } | { "type": "native_id", session_id: string, native_id: string, } | { "type": "usage", session_id: string, usage: Usage, } | { "type": "process_exited", session_id: string, exit_code: number | null, message: string | null, } | { "type": "setting_changed", session_id: string, setting: Setting, } | { "type": "notices_cleared", session_id: string, } | { "type": "feature_updated", session_id: string, feature: Feature, } | { "type": "specialist_suggestions_updated", suggestions: Array<SpecialistSuggestion>, } | { "type": "workspaces_changed", workspaces: Array<Workspace>, } | { "type": "usage_report", report: UsageReport, } | { "type": "templates_changed", templates: Array<SessionTemplate>, } | { "type": "work_changed", session_id: string, 
+/**
+ * The top of the session's tree: itself for a leader.
+ */
+leader_id: string, from: WorkState, to: WorkState, reason: WorkReason, at: string, 
+/**
+ * The desktop shows an OS notification for it (subject to the
+ * user's `notify.*` settings).
+ */
+notify: boolean, 
+/**
+ * What clicking the notification opens; set when `notify` is.
+ */
+target?: WorkTarget, };

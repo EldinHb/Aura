@@ -2,4 +2,9 @@
 import type { TurnStatus } from "./TurnStatus";
 import type { Usage } from "./Usage";
 
-export type Turn = { id: string, session_id: string, status: TurnStatus, started_at: string, ended_at: string | null, usage: Usage | null, error: string | null, };
+export type Turn = { id: string, session_id: string, status: TurnStatus, started_at: string, ended_at: string | null, usage: Usage | null, error: string | null, 
+/**
+ * Why the agent stopped, when the provider says and it is not a plain
+ * end of turn: `max_tokens`, `refusal` or `max_turn_requests` (ACP).
+ */
+stop_reason?: string, };

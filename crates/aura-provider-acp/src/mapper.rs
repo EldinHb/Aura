@@ -106,6 +106,7 @@ impl SessionMapper {
             ended_at: None,
             usage: None,
             error: None,
+            stop_reason: None,
         };
         self.turn = Some(turn.clone());
         self.turn_start_usage = self.usage.clone();
