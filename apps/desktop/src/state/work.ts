@@ -81,6 +81,7 @@ export function reasonUrgency(r: WorkReason): number {
     case "usage_limit":
     case "agent_stopped":
     case "stopped_on_restart":
+    case "envelope_reached":
       return 2;
     case "pr_changes_requested":
     case "pr_checks_failing":
@@ -95,7 +96,7 @@ export function reasonUrgency(r: WorkReason): number {
 
 /** Whether the reason is a failure the `notify.failed` setting covers. */
 export function isFailure(r: WorkReason): boolean {
-  return r.kind === "failed" || r.kind === "crashed" || r.kind === "usage_limit" || r.kind === "agent_stopped" || r.kind === "stopped_on_restart";
+  return r.kind === "failed" || r.kind === "crashed" || r.kind === "usage_limit" || r.kind === "agent_stopped" || r.kind === "stopped_on_restart" || r.kind === "envelope_reached";
 }
 
 const time = (iso: string) => new Date(iso).toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit" });
@@ -143,6 +144,11 @@ export function prStaleText(pr: PrFact, now = Date.now()): string {
   return now - Date.parse(pr.checked_at) > PR_STALE_MS ? ` · checked ${time(pr.checked_at)}` : "";
 }
 
+/** "$5.02 of $5.00", "61 of 60 min". */
+export function envelopeAmount(measure: "usd" | "minutes", used: number, cap: number): string {
+  return measure === "usd" ? `$${used.toFixed(2)} of $${cap.toFixed(2)}` : `${Math.round(used)} of ${Math.round(cap)} min`;
+}
+
 const STOPPED: Record<string, string> = { max_tokens: "hit max tokens", refusal: "refused", max_turn_requests: "turn limit" };
 
 /** What the reason text needs beyond the session: the running step's label, a feature owner's worker count. */
@@ -170,6 +176,8 @@ export function reasonText(s: Session, ctx: ReasonContext = {}, now = Date.now()
       return `Stopped: ${STOPPED[r.stop_reason] ?? r.stop_reason}`;
     case "stopped_on_restart":
       return "Agent stopped while waiting · send a message to continue";
+    case "envelope_reached":
+      return `Envelope reached: ${envelopeAmount(r.measure, r.used, r.cap)}`;
     case "worker_needs_you":
       return `${r.worker_title} needs you${r.count > 1 ? ` · ${r.count - 1} more` : ""}`;
     case "pr_changes_requested":

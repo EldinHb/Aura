@@ -430,6 +430,27 @@ const GROUPS_KEY = "aura.sidebar-collapsed-groups.v1";
  * overwrites this computer's.
  */
 let persistLocal = true;
+/** The events that belong to the work views rather than a transcript. */
+export type WorkEvent = Extract<Event, { type: "work_changed" | "airlock_changed" | "envelope_changed" | "collisions_changed" | "result_updated" }>;
+
+const WORK_EVENTS = new Set<string>(["work_changed", "airlock_changed", "envelope_changed", "collisions_changed", "result_updated"]);
+
+function isWorkEvent(ev: Event): ev is WorkEvent {
+  return WORK_EVENTS.has(ev.type);
+}
+
+const workEventHandlers = new Set<(ev: WorkEvent) => void>();
+
+/**
+ * Follow the work events of the computer shown: work-state changes, staged
+ * actions, envelopes, collisions and updated results. The stores that show
+ * them register here, so the store needs none of them.
+ */
+export function onWorkEvent(handler: (ev: WorkEvent) => void): () => void {
+  workEventHandlers.add(handler);
+  return () => workEventHandlers.delete(handler);
+}
+
 export function setPersistLocal(on: boolean) {
   persistLocal = on;
 }
@@ -709,8 +730,12 @@ export const useStore = create<AppState>((set, get) => ({
     }
     // Belong to no session either; features/templates and features/usage follow them.
     if (ev.type === "templates_changed" || ev.type === "usage_report" || ev.type === "resume_plans_changed" || ev.type === "usage_limit_reached") return;
-    // The Airlock, envelopes, collisions and result updates have their own views, not the transcript.
-    if (ev.type === "airlock_changed" || ev.type === "envelope_changed" || ev.type === "collisions_changed" || ev.type === "result_updated") return;
+    // Work changes, the Airlock, envelopes, collisions and result updates go to their own
+    // stores (see `onWorkEvent`), not the transcript.
+    if (isWorkEvent(ev)) {
+      for (const h of workEventHandlers) h(ev);
+      return;
+    }
     const sid = ev.session_id;
     const t = st.transcripts[sid] ?? emptyTranscript();
     set({ transcripts: { ...st.transcripts, [sid]: applyToTranscript(t, ev) } });
