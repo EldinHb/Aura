@@ -266,6 +266,9 @@ pub fn pr_needs_you(pr: &PrFact) -> Option<WorkReason> {
             } else if pr.mergeable == Some(false) {
                 Some(WorkReason::PrConflict { pr: pr_() })
             } else if !pr.merge_queued
+                // Only when GitHub says it can be merged now: blocked,
+                // behind or not yet worked out is not ready.
+                && pr.mergeable == Some(true)
                 && matches!(pr.checks, ChecksState::Passing | ChecksState::None)
                 && matches!(pr.review, ReviewState::Approved | ReviewState::None)
             {
@@ -288,6 +291,10 @@ pub fn pr_waits(pr: &PrFact) -> Option<WorkReason> {
     } else if pr.checks == ChecksState::Pending {
         Some(WorkReason::ChecksPending { pr: pr_() })
     } else if pr.review == ReviewState::Required {
+        Some(WorkReason::ReviewersPending { pr: pr_() })
+    } else if pr.state == PrState::Open && pr.mergeable.is_none() {
+        // Open, not ready and nothing else to name (blocked by a rule,
+        // behind its base, GitHub still working it out): someone else's move.
         Some(WorkReason::ReviewersPending { pr: pr_() })
     } else {
         None

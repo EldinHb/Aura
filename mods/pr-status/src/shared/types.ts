@@ -133,6 +133,8 @@ export interface PrStatus {
   merge: MergeInfo;
   /** The merge commit of a merged PR, when GitHub gave it. */
   mergeCommit?: string;
+  /** In the repository's merge queue (only set when it is). */
+  mergeQueued?: boolean;
 }
 
 export interface PrEntry {
