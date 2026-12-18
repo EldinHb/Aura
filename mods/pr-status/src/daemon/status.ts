@@ -11,7 +11,7 @@ const OPINION = "state author{login}";
 
 export const STATUS_FRAGMENT =
   "fragment pull on PullRequest{number title url state isDraft mergeable mergeStateStatus reviewDecision updatedAt author{login} " +
-  "headRefOid headRefName isCrossRepository " +
+  "headRefOid headRefName isCrossRepository mergeCommit{oid} " +
   `reviewRequests(first:100){${PAGE} nodes{requestedReviewer{__typename ... on User{login} ... on Team{combinedSlug} ... on Bot{login} ... on Mannequin{login}}}} ` +
   `commits(last:1){nodes{commit{oid statusCheckRollup{state contexts(first:100){totalCount ${PAGE} nodes{${CONTEXT}}}}}}} ` +
   `latestReviews(first:100){${PAGE} nodes{${REVIEW}}} ` +
@@ -200,6 +200,7 @@ export function toStatus(ref: Pick<PrRef, "url" | "repo" | "number">, node: any,
       // Set by the reader: who read it, and so whose permissions `canMerge` are.
       account: "",
     },
+    ...(s(node?.mergeCommit, "oid") ? { mergeCommit: s(node?.mergeCommit, "oid") } : {}),
   };
 }
 

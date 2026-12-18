@@ -131,6 +131,8 @@ export interface PrStatus {
   /** Null for a merged or closed PR. */
   readiness: Readiness | null;
   merge: MergeInfo;
+  /** The merge commit of a merged PR, when GitHub gave it. */
+  mergeCommit?: string;
 }
 
 export interface PrEntry {
