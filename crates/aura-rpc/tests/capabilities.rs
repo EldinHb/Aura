@@ -40,6 +40,30 @@ async fn err(c: &RpcClient, method: &str, params: Value) -> String {
 }
 
 #[tokio::test]
+async fn only_the_user_can_allow_more_permissive_workers() {
+    let (m, owner, _, _) = sessions();
+    let dir = tempfile::tempdir().unwrap();
+    let server = RpcServer::start(m.clone(), dir.path(), None).await.unwrap();
+    let user = RpcClient::connect(server.info.port, &server.info.token)
+        .await
+        .unwrap();
+    let session = RpcClient::connect(server.info.port, &m.session_token(&owner))
+        .await
+        .unwrap();
+    let setting = json!({"key":"orchestrators.allow_unattended_workers","value":"true"});
+    let request = json!({"orchestrator":owner,"agent":"antigravity","permission_mode":"auto-approve","prompt":"work"});
+    assert!(err(&session, "settings.set", setting.clone())
+        .await
+        .contains("session token"));
+    let denied = err(&session, "orchestrator.start", request.clone()).await;
+    assert!(denied.contains("Settings → Orchestrators"), "{denied}");
+    user.call("settings.set", setting).await.unwrap();
+    // With permission, the same request reaches the provider lookup.
+    let allowed = err(&session, "orchestrator.start", request).await;
+    assert!(allowed.contains("not registered"), "{allowed}");
+}
+
+#[tokio::test]
 async fn the_users_token_does_not_act_as_a_feature_owner() {
     let (m, a, _b, _plain) = sessions();
     let dir = tempfile::tempdir().unwrap();

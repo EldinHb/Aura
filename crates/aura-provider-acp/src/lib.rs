@@ -28,7 +28,7 @@ use aura_core::*;
 use base64::Engine;
 use parking_lot::Mutex;
 use serde_json::{json, Value};
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::Arc;
@@ -51,6 +51,7 @@ pub struct AcpProvider {
     config: Option<PathBuf>,
     store: Option<Arc<dyn Store>>,
     agents: Mutex<(Vec<ResolvedAgent>, Instant)>,
+    modes: Mutex<HashMap<String, Vec<String>>>,
 }
 
 impl AcpProvider {
@@ -65,6 +66,7 @@ impl AcpProvider {
             config,
             store: None,
             agents: Mutex::new((agents, Instant::now())),
+            modes: Mutex::default(),
         }
     }
 
@@ -95,13 +97,20 @@ impl Provider for AcpProvider {
     }
 
     fn info(&self) -> ProviderInfo {
-        let agents: Vec<AgentInfo> = self
-            .agents
-            .lock()
-            .0
-            .iter()
-            .map(ResolvedAgent::info)
-            .collect();
+        let modes = self.modes.lock();
+        let agents: Vec<AgentInfo> =
+            self.agents
+                .lock()
+                .0
+                .iter()
+                .map(|agent| {
+                    let mut info = agent.info();
+                    info.permission_modes = modes.get(&info.id).cloned().or_else(|| {
+                        (info.id == "antigravity").then(|| vec!["auto-approve".into()])
+                    });
+                    info
+                })
+                .collect();
         ProviderInfo {
             kind: ProviderKind::Acp,
             display_name: "ACP agents".into(),
@@ -174,6 +183,9 @@ impl Provider for AcpProvider {
         };
         let driver =
             AcpDriver::start(&agent.spec, &binary, session, sink, self.store.clone()).await?;
+        self.modes
+            .lock()
+            .insert(id.into(), driver.mapper.lock().mode_ids());
         Ok(Box::new(driver))
     }
 
@@ -529,8 +541,10 @@ impl AcpDriver {
             session.permission_mode.clone().map(Setting::PermissionMode),
         ];
         for setting in wanted.into_iter().flatten() {
+            let required =
+                session.native_id.is_none() && session.requested_settings.contains(&setting);
             if let Err(e) = self.apply(setting).await {
-                if session.orchestrator_id.is_some() {
+                if required {
                     return Err(e);
                 }
                 let _ = self.sink.send(Event::Notice {
@@ -639,10 +653,14 @@ impl AcpDriver {
             .await
             .map_err(|e| anyhow!("could not set {what} to `{value}`: {e:#}"))?;
         let mut mapper = self.mapper.lock();
-        if let Some(opts) = res.get("configOptions").and_then(Value::as_array) {
-            for ev in mapper.merge_config_options(opts) {
+        let Some(opts) = res.get("configOptions").and_then(Value::as_array) else {
+            for ev in mapper.confirm_config(&config_id, value) {
                 let _ = self.sink.send(ev);
             }
+            return Ok(());
+        };
+        for ev in mapper.set_config_options(opts.clone()) {
+            let _ = self.sink.send(ev);
         }
         let actual = mapper
             .config_option(category)
@@ -800,13 +818,18 @@ async fn process_incoming(
                     .as_deref()
                     .map(|s| acp_policy::ApprovalPolicy::load(s, &agent))
                     .unwrap_or_default();
-                let (events, reply) =
+                let (mut events, reply) =
                     mapper
                         .lock()
                         .handle_permission(id.clone(), &msg.params, &policy);
-                if let Some(result) = reply {
-                    if let Err(e) = conn.reply(id.clone(), result).await {
-                        tracing::warn!("ACP permission reply failed: {e}");
+                if let Some((result, message)) = reply {
+                    match conn.reply(id.clone(), result).await {
+                        Ok(()) => events.push(Event::Notice {
+                            session_id: session_id.clone(),
+                            level: NoticeLevel::Info,
+                            message,
+                        }),
+                        Err(e) => tracing::warn!("ACP permission reply failed: {e}"),
                     }
                 }
                 events

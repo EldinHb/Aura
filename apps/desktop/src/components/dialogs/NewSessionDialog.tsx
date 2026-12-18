@@ -98,6 +98,18 @@ export function NewSessionDialog({ preset, cwd: presetCwd, featureOwner: presetO
   // ACP agents only report their models and modes once a session exists, and
   // have no terminal mode Aura could switch to.
   const isAcp = provider === "acp";
+  // A session opened since the last provider refresh may have advertised
+  // new modes. Refresh on entry without creating an agent just to probe it.
+  const [acpAgents, setAcpAgents] = useState(allProviders.find((p) => p.kind === "acp")?.agents ?? []);
+  useEffect(() => {
+    if (!isAcp || !client) return;
+    let active = true;
+    client.providers().then((items) => {
+      if (active) setAcpAgents(items.find((p) => p.kind === "acp")?.agents ?? []);
+    }).catch(() => {});
+    return () => { active = false; };
+  }, [client, isAcp]);
+  const acpModes = acpAgents.find((a) => a.id === choice.agent)?.permission_modes ?? [];
   const [dir, setDir] = useState(presetCwd ?? (selected && folderOf(selected)) ?? (remote ? "" : settings.defaultCwd) ?? "");
   // A remote computer's known projects (`orchestrator.projects`): where its sessions may work.
   const [projects, setProjects] = useState<Project[]>([]);
@@ -602,14 +614,13 @@ export function NewSessionDialog({ preset, cwd: presetCwd, featureOwner: presetO
 
       {isAcp ? (
         <div className="field">
-          {choice.agent === "antigravity" && (
+          {acpModes.length > 0 && (
             <label>Permission mode
               <select value={permission} onChange={(e) => setPermission(e.target.value)}>
                 <option value="">Agent default</option>
-                <option value="accept-edits">Accept edits</option>
-                <option value="auto">Auto (ask before irreversible actions)</option>
-                <option value="plan">Plan</option>
-                <option value="auto-approve">Auto-approve all tool requests, including shell commands</option>
+                {acpModes.map((mode) => (
+                  <option key={mode} value={mode}>{mode === "auto-approve" ? "Auto-approve single-use requests, including shell commands" : mode}</option>
+                ))}
               </select>
             </label>
           )}

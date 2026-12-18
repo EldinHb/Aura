@@ -648,7 +648,10 @@ async fn loading_a_session_does_not_replay_its_history_into_the_transcript() {
 #[tokio::test]
 async fn resume_is_preferred_and_agents_without_either_start_fresh_with_a_notice() {
     let (pipe, mut agent) = link();
-    let (handle, _rx) = connect(pipe, session(Some("old"), None));
+    let mut resumed = session(Some("old"), Some("fast"));
+    resumed.orchestrator_id = Some("owner".into());
+    resumed.effort = Some("stale".into());
+    let (handle, mut rx) = connect(pipe, resumed);
     let (id, _) = agent.expect("initialize").await;
     agent
         .respond(
@@ -657,8 +660,15 @@ async fn resume_is_preferred_and_agents_without_either_start_fresh_with_a_notice
         )
         .await;
     let (id, _) = agent.expect("session/resume").await;
-    agent.respond(id, json!({})).await;
-    handle.await.unwrap().unwrap();
+    agent
+        .respond(id, json!({"configOptions":[model_option("smart")]}))
+        .await;
+    let (id, _) = agent.expect("session/set_config_option").await;
+    agent
+        .respond(id, json!({"configOptions":[model_option("fast")]}))
+        .await;
+    let _resumed = handle.await.unwrap().unwrap();
+    until(&mut rx, |ev| matches!(ev, Event::Notice { level: NoticeLevel::Warn, message, .. } if message.contains("stale"))).await;
 
     let (pipe, mut agent) = link();
     let (handle, mut rx) = connect(pipe, session(Some("old"), None));
@@ -1110,14 +1120,19 @@ fn modeless_agents_can_turn_off_auto_approval_and_never_guess_unknown_options() 
     let ask = acp_policy::ApprovalPolicy::default();
     assert!(m.handle_permission(json!(1), &params, &ask).1.is_none());
     assert!(m.select_mode("auto-approve").0);
-    assert_eq!(
-        m.handle_permission(json!(2), &params, &ask).1.unwrap()["outcome"]["optionId"],
-        "yes"
-    );
+    let (events, reply) = m.handle_permission(json!(2), &params, &ask);
+    assert!(reply.is_none());
+    assert!(matches!(
+        events.last(),
+        Some(Event::ApprovalRequested { .. })
+    ));
+    assert!(m.select_mode("default").0);
+    let policy = serde_json::from_value(json!({"other":"allow","execute":"allow"})).unwrap();
+    assert!(m.handle_permission(json!(3), &params, &policy).1.is_none());
     let (events, reply) = m.handle_permission(
-        json!(3),
+        json!(4),
         &json!({"options":[{"optionId":"yes","kind":"reject_once"}]}),
-        &ask,
+        &policy,
     );
     assert!(reply.is_none());
     assert!(matches!(
@@ -1145,6 +1160,12 @@ async fn workers_apply_effort_and_reject_unavailable_or_substituted_settings() {
         if case == "bad-mode" {
             s.permission_mode = Some("bogus".into());
         }
+        s.requested_settings
+            .push(Setting::Effort(s.effort.clone().unwrap()));
+        if let Some(mode) = &s.permission_mode {
+            s.requested_settings
+                .push(Setting::PermissionMode(mode.clone()));
+        }
         let (handle, mut rx) = connect(link, s);
         let (id, _) = agent.expect("initialize").await;
         agent.respond(id, init_result(json!({}))).await;
@@ -1159,10 +1180,7 @@ async fn workers_apply_effort_and_reject_unavailable_or_substituted_settings() {
         let (id, params) = agent.expect("session/set_config_option").await;
         assert_eq!(params["configId"], "model");
         assert_eq!(params["value"], "fast");
-        // A partial response must not erase the thought_level option.
-        agent
-            .respond(id, json!({"configOptions":[model_option("fast")]}))
-            .await;
+        agent.respond(id, json!({})).await;
         if case != "unsupported" {
             let (id, params) = agent.expect("session/set_config_option").await;
             assert_eq!(params["configId"], "level");

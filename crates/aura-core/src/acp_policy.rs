@@ -23,6 +23,16 @@ pub struct ApprovalPolicy {
     other: Decision,
 }
 
+pub fn category(kind: &str) -> &'static str {
+    match kind {
+        "read" => "read",
+        "edit" => "edit",
+        "execute" | "shell" => "execute",
+        "fetch" | "network" => "fetch",
+        _ => "other",
+    }
+}
+
 impl ApprovalPolicy {
     pub fn load(store: &dyn Store, agent: &str) -> Self {
         store
@@ -34,11 +44,11 @@ impl ApprovalPolicy {
     }
 
     pub fn allows(&self, kind: &str) -> bool {
-        let decision = match kind {
+        let decision = match category(kind) {
             "read" => &self.read,
             "edit" => &self.edit,
-            "execute" | "shell" => &self.execute,
-            "fetch" | "network" => &self.fetch,
+            "execute" => &self.execute,
+            "fetch" => &self.fetch,
             _ => &self.other,
         };
         *decision == Decision::Allow

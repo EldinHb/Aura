@@ -610,15 +610,19 @@ The policy uses the tool kind reported by the agent. Actions the agent performs
 without sending a permission request stay under its own control.
 
 Antigravity's **Auto** mode can still ask before irreversible actions. To allow
-every tool request for one session, choose **Auto-approve** at creation or in
-the permission picker. This overrides the saved policy, including for commands
-and network access. Select a native mode to return to the policy. ACP agents
+single-use tool requests for one session, choose **Auto-approve** at creation or
+in the permission picker. This overrides the saved policy, including for commands
+and network access. Aura always asks if the agent offers no single-use grant.
+Automatic approvals appear in the transcript. Select a native mode to return to the policy. ACP agents
 without native modes offer **Use agent policy** and **Auto-approve**.
 
 Orchestrators can pass `permission_mode` to `start_session` and `hire`, for
 example `"auto-approve"` for Antigravity. Both tools report the worker's agent,
 model, effort and permission mode. Use `list_agents` for the supported model
 and effort combinations. Aura checks ACP choices when the agent connects.
+Explicit modes more permissive than the orchestrator's own mode require
+**Settings → Orchestrators → Let orchestrators start workers that skip approvals**.
+This is off by default. Omitting the mode preserves same-agent inheritance.
 
 **Other agents** go in `acp-agents.json` in Aura's data directory (`~/.aura`, or
 `$AURA_DATA_DIR`). An entry with the id of a built-in agent replaces it, for example to

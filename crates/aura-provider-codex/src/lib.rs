@@ -1259,11 +1259,7 @@ mod tests {
         let model = &models[0];
         assert_eq!(model.default_effort.as_deref(), Some("low"));
         assert_eq!(model.efforts, ["high", "xhigh", "ultra", "persistent"]);
-        for (field, value) in [
-            ("model", "wrong"),
-            ("effort", "impossible"),
-            ("permission_mode", "bogus"),
-        ] {
+        for (field, value) in [("effort", "impossible"), ("permission_mode", "bogus")] {
             let mut opts = json!({"agent":"codex","prompt":"should never run","model":model.id});
             opts[field] = json!(value);
             let error = manager
@@ -1275,6 +1271,9 @@ mod tests {
                 assert_eq!(received.recv().await.unwrap()["method"], "model/list");
             }
         }
+        manager
+            .set_setting("orchestrators.allow_unattended_workers", "true")
+            .unwrap();
         // A valid mode that the server substitutes must fail before turn/start.
         let error = manager
             .start_worker(

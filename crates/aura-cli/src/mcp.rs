@@ -708,6 +708,11 @@ impl Server {
                 ProviderKind::Acp => {
                     for agent in p.agents.iter().filter(|a| a.available) {
                         out.push_str(&format!("- `{}`: {} (ACP)\n", agent.id, agent.display_name));
+                        if let Some(modes) =
+                            agent.permission_modes.as_ref().filter(|v| !v.is_empty())
+                        {
+                            out.push_str(&format!("  permission modes: {}\n", modes.join(", ")));
+                        }
                     }
                 }
                 _ => {}
@@ -771,7 +776,7 @@ fn opt<'a>(a: &'a Value, key: &str) -> Option<&'a str> {
 }
 
 fn worker_mode_arg() -> Value {
-    json!({ "type":"string", "description":"Permission mode offered by the agent. Antigravity supports default, accept-edits, auto, plan and auto-approve. Only request auto-approve with explicit user authorization as it grants every tool request." })
+    json!({ "type":"string", "description":"Permission mode from list_agents. ACP choices depend on the installed agent. A more permissive mode requires the user to enable unattended workers in Settings → Orchestrators." })
 }
 
 fn worker_args(args: &Value, params: &mut Value) -> Result<()> {
@@ -817,6 +822,11 @@ fn worker_settings(args: &Value, session: &Session) -> String {
         if let Some(want) = opt(args, field) {
             let matches = if field == "agent" {
                 parse_agent(want).is_ok_and(|(p, a)| p == session.provider && a == session.agent)
+            } else if field == "model"
+                && (session.provider == ProviderKind::Claude
+                    || (session.provider == ProviderKind::Codex && want == "default"))
+            {
+                true
             } else {
                 actual == Some(want)
             };

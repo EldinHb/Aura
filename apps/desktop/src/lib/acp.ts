@@ -79,7 +79,7 @@ export function acpModes(info: AcpSessionInfo | null): SelectValue[] {
   if (info?.can_auto_approve) {
     if (!modes.length) modes.push({ value: "default", name: "Use agent policy" });
     if (!modes.some((m) => m.value === "auto-approve")) {
-      modes.push({ value: "auto-approve", name: "Auto-approve", description: "Allow all tool requests in this session, including shell commands and network access." });
+      modes.push({ value: "auto-approve", name: "Auto-approve", description: "Approve single-use tool requests, including shell commands and network access. Lasting grants still require approval." });
     }
   }
   return modes;

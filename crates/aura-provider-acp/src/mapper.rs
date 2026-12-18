@@ -370,45 +370,42 @@ impl SessionMapper {
 
     // ------------------------------------------------------------ permissions
 
-    /// Keep tool activity in the transcript even when no approval card is
-    /// needed. Prefer a single-use grant so switching back takes effect.
+    /// Never grant an agent lasting permission. A request may only name an
+    /// earlier tool call, or give a different kind. Both must be allowed.
     pub(crate) fn handle_permission(
         &mut self,
         rpc_id: Value,
         params: &Value,
         policy: &acp_policy::ApprovalPolicy,
-    ) -> (Vec<Event>, Option<Value>) {
+    ) -> (Vec<Event>, Option<(Value, String)>) {
         let call = &params["toolCall"];
-        // ACP updates may give only the id of a previously announced tool.
-        let kind = call["kind"]
+        let prior = call["toolCallId"]
             .as_str()
-            .or_else(|| {
-                self.tools
-                    .get(call["toolCallId"].as_str()?)?
-                    .raw
-                    .get("kind")?
-                    .as_str()
-            })
-            .unwrap_or_default();
-        if self.state.auto_approve || policy.allows(kind) {
-            let options = params["options"]
+            .and_then(|id| self.tools.get(id))
+            .and_then(|tool| tool.raw.get("kind"))
+            .and_then(Value::as_str);
+        let kind = call["kind"].as_str().or(prior).unwrap_or_default();
+        let allowed = policy.allows(kind) && prior.is_none_or(|k| policy.allows(k));
+        if self.state.auto_approve || allowed {
+            let once = params["options"]
                 .as_array()
-                .map(Vec::as_slice)
-                .unwrap_or_default();
-            if let Some(id) = ["allow_once", "allow_always"].iter().find_map(|kind| {
-                options.iter().find(|o| o["kind"] == *kind)?["optionId"]
-                    .as_str()
-                    .filter(|id| !id.is_empty())
-            }) {
+                .into_iter()
+                .flatten()
+                .find(|o| o["kind"] == "allow_once")
+                .and_then(|o| o["optionId"].as_str())
+                .filter(|id| !id.is_empty());
+            if let Some(id) = once {
+                let message = if self.state.auto_approve {
+                    "Auto-approved".into()
+                } else {
+                    format!("Approved by policy: {}", acp_policy::category(kind))
+                };
                 let mut events = self.close_stream();
                 events.extend(self.tool_update(call).1);
-                return (
-                    events,
-                    Some(json!({"outcome":{"outcome":"selected","optionId":id}})),
-                );
+                let result = json!({"outcome":{"outcome":"selected","optionId":id}});
+                return (events, Some((result, message)));
             }
         }
-        // No recognized allow option: leave the request pending for the user.
         (self.permission_request(rpc_id, params), None)
     }
 
@@ -566,16 +563,12 @@ impl SessionMapper {
         out
     }
 
-    /// Some agents return only the changed options to set_config_option.
-    /// Keep the effort choices available after switching models.
-    pub(crate) fn merge_config_options(&mut self, changes: &[Value]) -> Vec<Event> {
+    /// A successful response without configOptions acknowledges the selection
+    /// without replacing the available options.
+    pub(crate) fn confirm_config(&mut self, id: &str, value: &str) -> Vec<Event> {
         let mut options = std::mem::take(&mut self.state.config_options);
-        for change in changes {
-            if let Some(old) = options.iter_mut().find(|o| o["id"] == change["id"]) {
-                *old = change.clone();
-            } else {
-                options.push(change.clone());
-            }
+        if let Some(option) = options.iter_mut().find(|o| o["id"] == id) {
+            option["currentValue"] = json!(value);
         }
         self.set_config_options(options)
     }
@@ -616,6 +609,35 @@ impl SessionMapper {
 
     pub fn has_modes(&self) -> bool {
         self.state.modes.is_some()
+    }
+
+    /// Native modes are advertised only after the handshake. The next
+    /// start validates these hints against its own session before use.
+    pub(crate) fn mode_ids(&self) -> Vec<String> {
+        let mut ids = vec![];
+        if let Some(modes) = &self.state.modes {
+            ids.extend(
+                arr(modes, "availableModes")
+                    .iter()
+                    .filter_map(|m| str_of(m, "id")),
+            );
+        } else if let Some(option) = self.config_option("mode") {
+            for entry in arr(option, "options") {
+                if let Some(value) = str_of(&entry, "value") {
+                    ids.push(value);
+                } else {
+                    ids.extend(
+                        arr(&entry, "options")
+                            .iter()
+                            .filter_map(|m| str_of(m, "value")),
+                    );
+                }
+            }
+        }
+        if self.can_auto_approve() && !ids.iter().any(|id| id == "auto-approve") {
+            ids.push("auto-approve".into());
+        }
+        ids
     }
 
     pub(crate) fn offers_mode(&self, mode: &str) -> bool {

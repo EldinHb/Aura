@@ -21,7 +21,7 @@ beforeEach(() => {
   autonomy = { level: "blocking_decisions", checkpoints: ["after_design", "before_implementation", "before_delivery"] };
   meetings = { mode: "written", max_rounds: 2, turn_words: 150 };
   vi.clearAllMocks();
-  useStore.setState({ providers: [], dialog: { kind: "none" }, client: { loadBalancer: () => Promise.resolve(lb), setLoadBalancer, autonomy: () => Promise.resolve(autonomy), setAutonomy, meetingSettings: () => Promise.resolve(meetings), setMeetingSettings } as unknown as RpcClient });
+  useStore.setState({ providers: [], dialog: { kind: "none" }, client: { getSetting: async () => null, loadBalancer: () => Promise.resolve(lb), setLoadBalancer, autonomy: () => Promise.resolve(autonomy), setAutonomy, meetingSettings: () => Promise.resolve(meetings), setMeetingSettings } as unknown as RpcClient });
 });
 afterEach(cleanup);
 
@@ -29,12 +29,12 @@ const field = (label: string) => screen.getByText(label).parentElement!;
 
 it("is off by default and turns on keeping the default policy", async () => {
   render(<SettingsDialog tab="orchestrators" />);
-  const toggle = (await screen.findByRole("checkbox")) as HTMLInputElement;
+  const toggle = (await screen.findByRole("checkbox", { name: /Load balancer/ })) as HTMLInputElement;
   expect(toggle.checked).toBe(false);
   expect(field("Routing policy · Aura's default").querySelector("textarea")!.value).toBe("Route well");
   fireEvent.click(toggle);
   await waitFor(() => expect(setLoadBalancer).toHaveBeenCalledWith({ enabled: true, policy: null, rules: "", prefer: [], avoid: [] }));
-  await waitFor(() => expect((screen.getByRole("checkbox") as HTMLInputElement).checked).toBe(true));
+  await waitFor(() => expect((screen.getByRole("checkbox", { name: /Load balancer/ }) as HTMLInputElement).checked).toBe(true));
 });
 
 it("saves rules and agent lists, rewrites the policy and resets it", async () => {

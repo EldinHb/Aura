@@ -351,6 +351,9 @@ impl Manager {
     }
 
     pub fn set_setting(&self, key: &str, value: &str) -> Result<()> {
+        if key == orchestrator::ALLOW_UNATTENDED_WORKERS && !matches!(value, "true" | "false") {
+            bail!("expected true or false for {key}");
+        }
         if key.starts_with(crate::acp_policy::PREFIX) {
             serde_json::from_str::<crate::acp_policy::ApprovalPolicy>(value)
                 .map_err(|e| anyhow!("invalid ACP approval policy: {e}"))?;
@@ -597,7 +600,7 @@ impl Manager {
     /// Create a session. An orchestrator with an empty `cwd` belongs to no
     /// folder: Aura makes it a directory of its own.
     pub async fn create_session(&self, opts: CreateSessionOpts) -> Result<Session> {
-        self.create(opts, None).await
+        self.create(opts, None, &[]).await
     }
 
     /// `own_dir`: the directory of the orchestrator without a folder that a
@@ -606,6 +609,7 @@ impl Manager {
         &self,
         mut opts: CreateSessionOpts,
         own_dir: Option<String>,
+        requested: &[Setting],
     ) -> Result<Session> {
         // A feature owner is an orchestrator with more to do.
         opts.orchestrator |= opts.feature_owner;
@@ -726,6 +730,11 @@ impl Manager {
         if let Err(e) = stored {
             drop(gate);
             self.inner.gates.lock().remove(&session.id);
+            if let (Some(wt), Some(backend)) = (&session.worktree, &self.inner.worktrees) {
+                if let Err(err) = backend.remove(wt) {
+                    tracing::warn!("remove unstored session worktree failed: {err}");
+                }
+            }
             return Err(e);
         }
         // Its prompt carries the goal, so the record is there before it starts.
@@ -756,7 +765,7 @@ impl Manager {
             SessionMode::Structured => {
                 // A delete meanwhile waits for the gate; the agent sees the
                 // session is being deleted when it is kept, and stops.
-                let started = self.ensure_driver(&session.id, opts.fork).await;
+                let started = self.ensure_driver(&session.id, opts.fork, requested).await;
                 drop(gate);
                 if let Err(e) = started {
                     self.set_error(&session.id, &e.to_string());
@@ -836,6 +845,7 @@ impl Manager {
                     scheduled_task: None,
                 },
                 own_dir,
+                &[],
             )
             .await?;
         if let Some(mut f) = feature {
@@ -898,7 +908,7 @@ impl Manager {
                     // stopped under it: once `awaiting_turn` is set the
                     // session no longer counts as quiet.
                     let _gate = self.gate(id).await;
-                    let driver = self.ensure_driver(id, false).await?;
+                    let driver = self.ensure_driver(id, false, &[]).await?;
                     if let Some(rt) = self.inner.runtimes.lock().get_mut(id) {
                         rt.awaiting_turn = Some(std::time::Instant::now());
                     }
@@ -1002,7 +1012,7 @@ impl Manager {
     ) -> Result<serde_json::Value> {
         let driver = {
             let _gate = self.gate(id).await;
-            self.ensure_driver(id, false).await?
+            self.ensure_driver(id, false, &[]).await?
         };
         driver.action(name, params).await
     }
@@ -1518,7 +1528,7 @@ impl Manager {
                     x.mode = SessionMode::Structured;
                     x.status = SessionStatus::Idle;
                 })?;
-                if let Err(e) = self.ensure_driver(id, false).await {
+                if let Err(e) = self.ensure_driver(id, false, &[]).await {
                     self.set_error(id, &e.to_string());
                     return Err(e);
                 }
@@ -1636,7 +1646,12 @@ impl Manager {
 
     /// The session's driver, started when it has none. The caller holds the
     /// session's gate, unless it just created the session.
-    async fn ensure_driver(&self, id: &str, fork: bool) -> Result<Arc<dyn Driver>> {
+    async fn ensure_driver(
+        &self,
+        id: &str,
+        fork: bool,
+        requested: &[Setting],
+    ) -> Result<Arc<dyn Driver>> {
         if let Some(d) = self.driver(id) {
             return Ok(d);
         }
@@ -1687,7 +1702,8 @@ impl Manager {
                 changed
             });
         }
-        let s = self.with_instructions(&s)?;
+        let mut s = self.with_instructions(&s)?;
+        s.requested_settings = requested.to_vec();
         let tx = self.inner.sink.clone();
         let sink = EventSink::new(move |event| {
             tx.send(Sourced::Event {

@@ -26,7 +26,7 @@ export function AcpApprovals({ agents, client }: { agents: ProviderInfo["agents"
           {agents.map((a) => <option key={a.id} value={a.id}>{a.display_name}</option>)}
         </select>
       </label>
-      <p className="dim">Applies to new requests in all sessions of this agent. Session Auto-approve overrides this policy. Aura can only ask about actions the agent sends for approval.</p>
+      <p className="dim">Applies to new requests in all sessions of this agent. Session Auto-approve overrides this policy. Aura can only ask about actions the agent sends for approval. Other includes search, delete, move and switch_mode.</p>
       <PolicyEditor key={agent.id} agent={agent.id} client={client} />
     </div>
   );
