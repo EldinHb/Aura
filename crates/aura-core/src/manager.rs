@@ -188,7 +188,6 @@ struct Inner {
     // The B2 track's state (target-flow-addendum §3-5).
     airlock: Mutex<airlock::State>,
     envelopes: Mutex<envelopes::State>,
-    #[allow(dead_code)]
     collisions: Mutex<collisions::State>,
 }
 
@@ -2492,13 +2491,23 @@ impl Manager {
             }
         });
         self.on_orchestration_event(&ev, answer_turn);
-        // The Airlock reads finished commands, envelopes read usage; neither
-        // changes the session here (target-flow-addendum §9).
+        // The Airlock reads finished commands, envelopes read usage, file
+        // changes and turn ends compare worktrees again; none changes the
+        // session here (target-flow-addendum §9).
         if !replaying {
             match &ev {
-                Event::ItemCompleted { item, .. } => self.airlock_on_item_completed(&sid, item),
-                Event::Usage { .. } | Event::TurnStarted { .. } | Event::TurnCompleted { .. } => {
+                Event::ItemCompleted { item, .. } => {
+                    self.airlock_on_item_completed(&sid, item);
+                    if item.kind == ItemKind::FileChange {
+                        self.collisions_touch(&sid);
+                    }
+                }
+                Event::Usage { .. } | Event::TurnStarted { .. } => {
                     self.envelopes_on_usage(&sid, &ev)
+                }
+                Event::TurnCompleted { .. } => {
+                    self.envelopes_on_usage(&sid, &ev);
+                    self.collisions_touch(&sid);
                 }
                 _ => {}
             }

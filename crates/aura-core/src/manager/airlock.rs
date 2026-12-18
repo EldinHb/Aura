@@ -116,6 +116,10 @@ impl Manager {
         for id in forget {
             let _ = self.inner.store.delete_feature_record(ACTIONS, &id);
         }
+        // A push changes what the branch's collisions are measured from.
+        if a.kind == AirlockKind::Push && a.status == AirlockStatus::Done {
+            self.collisions_touch(&a.session_id);
+        }
         self.broadcast(Event::AirlockChanged { action: a.clone() });
     }
 
@@ -200,7 +204,7 @@ impl Manager {
         id
     }
 
-    async fn repo_root_of(&self, cwd: &str) -> Option<String> {
+    pub(super) async fn repo_root_of(&self, cwd: &str) -> Option<String> {
         let backend = self.inner.worktrees.clone()?;
         let cwd = cwd.to_string();
         tokio::task::spawn_blocking(move || backend.repo_root(&cwd))

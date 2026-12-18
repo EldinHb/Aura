@@ -3,4 +3,4 @@
 /**
  * What became of a staged command.
  */
-export type AirlockStageStatus = "staged" | "not_gated";
+export type AirlockStageStatus = "staged" | "not_gated" | "ran";
