@@ -7,8 +7,8 @@
 //   pulls.record          {sessionId, url}  → records the PR opened from the session's branch
 //   session.wakeRules     {sessionId}       → WakeRules  which PR events wake the session's agent (its own choices)
 // and from the `pr-status` mod, which knows the PRs a session works on:
-//   sessions.prs          {}                → Record<sessionId, string[]>  PRs its agent opened or added, the
-//                                              user linked in the PR panel, and its folder's branch PR
+//   sessions.prs          {}                → Record<sessionId, {prs, hidden}>  PRs its agent opened or added
+//                                              or the user linked in the PR panel, and the ones the user unlinked
 import type { DaemonApi, Session } from "@aura/mod-sdk";
 import { wakeRules, type WakeRules } from "@aura/github-client";
 import { parsePrUrl } from "./github";
@@ -67,13 +67,21 @@ export class Links {
   }
 
   /**
-   * Session id -> PR URLs the session works on, as the `pr-status` mod knows them; empty when
-   * that mod is off or not there (the follow-ups then see only the github mod's links).
+   * Session id -> the PR URLs the session works on and the ones the user unlinked from it, as
+   * the `pr-status` mod knows them; empty when that mod is off or not there (the follow-ups then
+   * see only the github mod's links and the branch PRs they resolve).
    */
-  async worked(): Promise<Record<string, string[]>> {
+  async worked(): Promise<Record<string, { prs: string[]; hidden: string[] }>> {
     try {
-      const v = await this.aura.mods.call<Record<string, string[]>>("pr-status", "sessions.prs", {});
-      return v && typeof v === "object" && !Array.isArray(v) ? v : {};
+      const v = await this.aura.mods.call<Record<string, unknown>>("pr-status", "sessions.prs", {});
+      if (!v || typeof v !== "object" || Array.isArray(v)) return {};
+      const urls = (x: unknown) => (Array.isArray(x) ? x.filter((u): u is string => typeof u === "string") : []);
+      const out: Record<string, { prs: string[]; hidden: string[] }> = {};
+      for (const [sid, e] of Object.entries(v)) {
+        const entry = e as { prs?: unknown; hidden?: unknown } | null;
+        if (entry && typeof entry === "object") out[sid] = { prs: urls(entry.prs), hidden: urls(entry.hidden) };
+      }
+      return out;
     } catch (e) {
       console.debug(`PRs sessions work on unavailable: ${message(e)}`);
       return {};

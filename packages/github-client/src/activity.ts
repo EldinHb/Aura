@@ -44,20 +44,29 @@ export const TIMELINE_TYPES = [
   "REOPENED_EVENT",
 ];
 export const TIMELINE = 50;
-const EVENTS =
-  `timelineItems(last:${TIMELINE},itemTypes:[${TIMELINE_TYPES.join(",")}]){nodes{__typename ` +
+/** Older timeline pages read at most, looking back for the events a reader already saw. */
+const TIMELINE_PAGES = 10;
+const EVENT =
+  "__typename " +
   "... on PullRequestCommit{id url commit{oid abbreviatedOid messageHeadline author{name user{login}} committer{user{login}}}} " +
-  "... on HeadRefForcePushedEvent{id createdAt actor{login} afterCommit{abbreviatedOid}} " +
+  "... on HeadRefForcePushedEvent{id createdAt actor{login} afterCommit{oid abbreviatedOid}} " +
   `... on ReviewRequestedEvent{id createdAt actor{login} ${REVIEWER}} ` +
   `... on ReviewRequestRemovedEvent{id createdAt actor{login} ${REVIEWER}} ` +
   "... on ReviewDismissedEvent{id createdAt actor{login} dismissalMessage review{author{login}}} " +
   "... on ReadyForReviewEvent{id createdAt actor{login}} ... on ConvertToDraftEvent{id createdAt actor{login}} " +
-  "... on MergedEvent{id createdAt actor{login}} ... on ClosedEvent{id createdAt actor{login}} ... on ReopenedEvent{id createdAt actor{login}}}}";
-/** The head commit's checks: GitHub's rollup and the first CHECKS of them, for the names and links of failing ones. */
+  "... on MergedEvent{id createdAt actor{login}} ... on ClosedEvent{id createdAt actor{login}} ... on ReopenedEvent{id createdAt actor{login}}";
+const TYPES = `itemTypes:[${TIMELINE_TYPES.join(",")}]`;
+const EVENTS = `timelineItems(last:${TIMELINE},${TYPES}){pageInfo{hasPreviousPage startCursor} nodes{${EVENT}}}`;
+/**
+ * The head commit's checks: GitHub's rollup and the first CHECKS of them, for the names and links
+ * of failing ones, and for a check run its suite's app, repository and commit (whether it is a
+ * GitHub Actions job of the PR's own repository and head, whose log may be read).
+ */
 export const CHECKS = 100;
 const HEAD =
   `commits(last:1){nodes{commit{oid abbreviatedOid statusCheckRollup{state contexts(first:${CHECKS}){totalCount pageInfo{hasNextPage} nodes{__typename ` +
-  "... on CheckRun{name status conclusion detailsUrl} ... on StatusContext{context state targetUrl}}}}}}}";
+  "... on CheckRun{databaseId name status conclusion detailsUrl checkSuite{app{slug} repository{nameWithOwner} commit{oid}}} " +
+  "... on StatusContext{context state targetUrl}}}}}}}";
 
 function fragment(): string {
   return (
@@ -74,6 +83,8 @@ export interface Since {
   reviews: number | null;
   comments: number | null;
   conversation: number | null;
+  /** Timeline event ids the reader saw: older pages are read until one of them shows. Null or absent: none. */
+  events?: string[] | null;
 }
 
 /** A PR as read: its node, complete back to what the reader saw, and when it was read. */
@@ -163,6 +174,24 @@ async function complete(gh: Github, node: any, since: Since): Promise<void> {
   for (const thread of list(node.reviewThreads?.nodes)) {
     const threadId = typeof thread?.id === "string" ? thread.id : "";
     await older(gh, threadId, "PullRequestReviewThread", "comments", "...inline", INLINE, thread.comments, since.comments);
+  }
+  await olderEvents(gh, id, node.timelineItems, since.events ?? null);
+}
+
+/**
+ * Prepend older timeline pages while none of the events shown is one the reader saw, so a burst
+ * of more than a page since the last look is read whole (up to TIMELINE_PAGES pages).
+ */
+async function olderEvents(gh: Github, id: string, conn: any, seen: string[] | null): Promise<void> {
+  if (seen === null || !conn || typeof conn !== "object") return;
+  const known = new Set(seen);
+  const reached = () => list(conn.nodes).some((n) => typeof n?.id === "string" && known.has(n.id));
+  for (let pages = 0; pages < TIMELINE_PAGES && conn.pageInfo?.hasPreviousPage === true && !reached(); pages++) {
+    const query = `query($id:ID!,$cursor:String){node(id:$id){... on PullRequest{timelineItems(last:100,before:$cursor,${TYPES}){pageInfo{hasPreviousPage startCursor} nodes{${EVENT}}}}}}`;
+    const r = await gh.request("POST", "graphql", { query, variables: { id, cursor: conn.pageInfo.startCursor ?? null } });
+    const p = r?.data?.node?.timelineItems;
+    if (!p || typeof p !== "object" || (Array.isArray(r?.errors) && r.errors.length > 0)) throw new Error(`Unable to read more timelineItems: ${show(r?.errors)}`);
+    append(conn, p, true);
   }
 }
 

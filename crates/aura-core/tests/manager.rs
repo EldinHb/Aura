@@ -2259,8 +2259,13 @@ async fn a_note_shows_in_the_chat_without_starting_a_turn() {
         })
         .await
         .unwrap();
-    m.post_note(&s.id, "Pull request update", "Checks passed on o/r#1")
-        .unwrap();
+    m.post_note(
+        &s.id,
+        "Pull request update",
+        "Checks passed on o/r#1",
+        Some(("pull-requests", "Pull requests")),
+    )
+    .unwrap();
     let mut note = None;
     for _ in 0..100 {
         note = store
@@ -2277,7 +2282,11 @@ async fn a_note_shows_in_the_chat_without_starting_a_turn() {
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
     let note = note.expect("the note is stored with the session");
-    assert_eq!(note.title.as_deref(), Some("Pull request update"));
+    assert_eq!(
+        note.title.as_deref(),
+        Some("Pull requests: Pull request update")
+    );
+    assert_eq!(note.data["mod"]["id"], "pull-requests");
     assert_eq!(note.text, "Checks passed on o/r#1");
     assert_eq!(note.data["note"], true);
     assert_eq!(note.turn_id, None);
@@ -2286,7 +2295,7 @@ async fn a_note_shows_in_the_chat_without_starting_a_turn() {
         "the agent is not sent anything"
     );
     assert_eq!(m.get_session(&s.id).unwrap().status, SessionStatus::Idle);
-    assert!(m.post_note("nope", "x", "y").is_err());
+    assert!(m.post_note("nope", "x", "y", None).is_err());
 }
 
 #[tokio::test]

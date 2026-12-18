@@ -1,7 +1,8 @@
 // The tail of a failing check's log, read by the follow-ups (no agent involved) so the agent
-// told about the failure can fix it without fetching the log itself. GitHub Actions jobs are
-// read with `gh run view --job <id> --log-failed`; any other check (a third-party check run,
-// a commit status) only has its link.
+// told about the failure can fix it without fetching the log itself. Only a GitHub Actions job
+// of the PR's own repository and head commit, as GitHub's check suite says (never taken from a
+// link), is read, with `gh run view --job <id> --log-failed`, and only while GitHub's shared
+// pacing has room; any other check (a third-party check run, a commit status) keeps its link.
 import type { DaemonApi } from "@aura/mod-sdk";
 import { message } from "./util";
 
@@ -17,15 +18,11 @@ const TIMEOUT_MS = 30_000;
 export interface CheckRef {
   name: string;
   url: string;
+  /** The GitHub Actions job, when GitHub says the check is one of the PR's repository and head commit. */
+  job?: { repo: string; id: number } | null;
   log?: string | null;
   /** Why there is no log, when one was looked for. */
   note?: string | null;
-}
-
-/** `owner/repo` and job id of a GitHub Actions job link (`…/actions/runs/<run>/job/<job>`). */
-export function actionsJob(url: string): { repo: string; job: string } | null {
-  const m = /^https:\/\/github\.com\/([A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+)\/actions\/runs\/\d+\/job(?:s)?\/(\d+)(?:[/?#].*)?$/.exec(url.trim());
-  return m ? { repo: m[1], job: m[2] } : null;
 }
 
 // CSI and OSC escape sequences, and other C0 controls but tab.
@@ -61,26 +58,27 @@ export function logTail(raw: string): string {
 }
 
 /**
- * Fill in the logs of `checks` (in place): the first LOGS_PER_CHECKS GitHub Actions jobs are
- * read with gh; others keep their link only. A log that cannot be read says why in `note`.
+ * Fill in the logs of `checks` (in place): the first LOGS_PER_CHECKS with a verified job are
+ * read with gh while `allowed` (GitHub's shared pacing) says so; others keep their link only.
+ * A log that is not there says why in `note`.
  */
-export async function readCheckLogs(aura: DaemonApi, checks: CheckRef[]): Promise<void> {
+export async function readCheckLogs(aura: DaemonApi, checks: CheckRef[], allowed: () => Promise<boolean> = async () => true): Promise<void> {
   let read = 0;
   for (const check of checks) {
-    const job = actionsJob(check.url);
+    const job = check.job;
     if (!job) {
       check.log = null;
-      check.note = "not a GitHub Actions job: see its link";
+      check.note = "not a GitHub Actions job of this pull request: see its link";
       continue;
     }
-    if (read >= LOGS_PER_CHECKS) {
+    if (read >= LOGS_PER_CHECKS || !(await allowed())) {
       check.log = null;
       check.note = "log not read: see its link";
       continue;
     }
     read++;
     try {
-      const r = await aura.process.run("gh", ["run", "view", "--job", job.job, "--log-failed", "-R", job.repo], { timeoutMs: TIMEOUT_MS });
+      const r = await aura.process.run("gh", ["run", "view", "--job", String(job.id), "--log-failed", "-R", job.repo], { timeoutMs: TIMEOUT_MS });
       const tail = r.code === 0 ? logTail(r.stdout) : "";
       if (tail) {
         check.log = tail;

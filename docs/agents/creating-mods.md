@@ -262,8 +262,8 @@ Rules:
 | `aura.sessions.data(id).get/set/delete/all` | `sessions` (`set`: write) | Data this mod keeps per session, deleted with the session |
 | `aura.sessions.withData(key)` | `sessions` | `[sessionId, value]` pairs of sessions that have `key` |
 | `aura.sessions.create(opts)` | `sessions: "write"` | Start a session: `{ provider: "claude", cwd, title?, initial_prompt?, worktree?: { branch } }` |
-| `aura.sessions.send(id, text, { whenFree })` | `sessions: "write"` | Message an agent; `whenFree` waits until its turn ends |
-| `aura.sessions.note(id, text, { title })` | `sessions: "write"` | A note in the session's chat that starts no turn; the user sees it, the agent does not |
+| `aura.sessions.send(id, text, { whenFree })` | `sessions: "write"` | Message an agent; resolves true once sent. With `whenFree`, false (nothing sent) while the session is not free: try again later |
+| `aura.sessions.note(id, text, { title })` | `sessions: "write"` | A note in the session's chat that starts no turn, titled with the mod's name; the user sees it, the agent does not |
 | `aura.sessions.interrupt(id)` / `stop(id)` | `sessions: "write"` | |
 | `aura.git.repoRoot/mainRepoRoot/currentBranch/remotes/branchStatus(cwd)` | `git` | |
 | `aura.git.run(cwd, args, { okCodes, timeoutMs, env, stdin })` | `git` | Run git; resolves with stdout |

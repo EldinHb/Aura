@@ -40,8 +40,12 @@ export const NAMESPACE = "pr-follows";
 export const PENDING_NAMESPACE = "pr-follow-pending";
 /** Activity noted quietly in a session's chat, told the agent with the next message that wakes it. */
 export const NOTED_NAMESPACE = "pr-follow-noted";
-/** Quiet items kept per session for the next wake-up, at most (the latest). */
+/** Quiet events kept per session for the next wake-up, at most (the latest), whatever their group. */
 const NOTED_LIMIT = 30;
+/** Head commits whose last checks outcome is remembered per PR, so returning to one repeats nothing. */
+const CHECKS_HISTORY = 20;
+/** Branch PR lookups per poll, at most (GitHub's shared pacing allowing). */
+const LOOKUPS_PER_POLL = 3;
 /** Timeline event ids remembered per PR, so an event is reported once. */
 const SEEN_EVENTS = 200;
 /** Failing checks listed per notification, at most. */
@@ -50,7 +54,7 @@ const CHECKS_LISTED = 20;
 export const NOTE_TITLE = "Pull request update";
 /** A hand-over whose turn has not started by then is given up on. */
 const START_TIMEOUT_MS = 120_000;
-/** A worktree whose branch has no PR yet is looked up again after this long. */
+/** A folder's branch without a PR is looked up again after this long. */
 const BRANCH_LOOKUP_INTERVAL_MS = 10 * 60_000;
 /** A folder's branch PR once found is looked up again after this long (merged, and a new one opened). */
 const FOLDER_PULL_RECHECK_MS = 30 * 60_000;
@@ -84,15 +88,30 @@ export interface Followed {
   seen_comment: number;
   seen_conversation: number;
   // Added later. Absent on a record from before: the next look is that part's first.
+  /**
+   * The watermarks above were taken from a look that collected activity. A PR read only for
+   * its author (someone else's, nobody working on it) is not; when a session starts working on
+   * it, that look is its first, so its history is not told. Absent on a record from before:
+   * baselined when the user authored it (only those were collected).
+   */
+  baselined?: boolean;
   /** The timeline events (pushes, review requests, state changes) already looked at, the latest. */
   seen_events?: string[];
   /** The last known mergeability: MERGEABLE, CONFLICTING, or "" while GitHub has not said. */
   mergeable?: string;
-  /** The head commit the checks were last looked at on, and the outcomes told for it. */
+  /** The head commit the checks were last looked at on. */
   checks_sha?: string;
+  /** Before `checks_history`: the outcomes told for `checks_sha`. Read, not written. */
   checks_told?: string[];
+  /** The last checks outcome told per head commit, the latest CHECKS_HISTORY commits. */
+  checks_history?: Array<[string, string]>;
   /** Ids given to items that have none on GitHub (checks, conflicts, events). */
   seq?: number;
+  /**
+   * Activity found but not yet given to a session: stored in the same write as the watermarks
+   * that pass it, so a restart in between loses nothing. Cleared once it is queued or noted.
+   */
+  unsent?: PrActivity | null;
 }
 
 /**
@@ -118,6 +137,8 @@ export interface Activity {
   subject?: string;
   /** The commit checks ran on, or a branch was force-pushed to (abbreviated). */
   sha?: string;
+  /** For pushes: the full id of the branch's head they left, to tell the session's own pushes. */
+  oid?: string;
   /** The failing checks. */
   checks?: CheckRef[];
   /** Failing checks were left out of `checks` (GitHub listed more than were read). */
@@ -245,9 +266,7 @@ export function removeItems(queue: PrActivity[], sent: PrActivity[]): PrActivity
  */
 export function mergeInto(queue: PrActivity[], activity: PrActivity): { queue: PrActivity[]; dropped: Activity[] } {
   const id = idOfPr(activity);
-  const ended = activity.items.some((i) => i.kind === "merged" || i.kind === "closed");
-  const checks = activity.items.some((i) => i.kind === "checks");
-  const stale = (i: Activity) => (checks && i.kind === "checks") || (ended && (i.kind === "checks" || i.kind === "conflict"));
+  const stale = staleBy(activity);
   const at = queue.findIndex((p) => idOfPr(p) === id);
   if (at < 0) return { queue: [...queue, activity], dropped: [] };
   const before = queue[at];
@@ -257,6 +276,45 @@ export function mergeInto(queue: PrActivity[], activity: PrActivity): { queue: P
   const next = [...queue];
   next[at] = { ...before, title: activity.title || before.title, url: activity.url || before.url, items: [...kept, ...activity.items] };
   return { queue: next, dropped };
+}
+
+/** What `activity` makes stale of what waits for the same PR: an earlier checks outcome, and once merged or closed, checks and conflicts. */
+function staleBy(activity: PrActivity): (i: { kind: string }) => boolean {
+  const ended = activity.items.some((i) => i.kind === "merged" || i.kind === "closed");
+  const checks = activity.items.some((i) => i.kind === "checks");
+  return (i) => (checks && i.kind === "checks") || (ended && (i.kind === "checks" || i.kind === "conflict"));
+}
+
+/** Drop from a queue what `activity` makes stale for its PR, without adding it (it is noted, not queued). */
+export function dropStale(queue: PrActivity[], activity: PrActivity): { queue: PrActivity[]; dropped: Activity[] } {
+  const stale = staleBy(activity);
+  const dropped: Activity[] = [];
+  const next = queue
+    .map((p) => {
+      if (idOfPr(p) !== idOfPr(activity)) return p;
+      dropped.push(...p.items.filter(stale));
+      return { ...p, items: p.items.filter((i) => !stale(i)) };
+    })
+    .filter((p) => p.items.length > 0);
+  return { queue: next, dropped };
+}
+
+/** A quiet event kept for a session's next wake-up: its PR and one line, nothing more. */
+export interface Noted {
+  pr: string;
+  key: string;
+  kind: string;
+  summary: string;
+}
+
+/** Noted events as stored, older forms (whole PR activity) read as summaries. */
+function notedOf(v: unknown): Noted[] {
+  if (!Array.isArray(v)) return [];
+  return v.flatMap((n: any): Noted[] => {
+    if (n && typeof n.summary === "string" && typeof n.pr === "string") return [n];
+    if (n && Array.isArray(n.items)) return n.items.map((a: Activity) => ({ pr: `${n.repo}#${n.number}`, key: keyOf(a), kind: a.kind, summary: summary(a) }));
+    return [];
+  });
 }
 
 const prSummary = (p: PrActivity) => ({ repo: p.repo, number: p.number, title: p.title, url: p.url });
@@ -271,16 +329,21 @@ export class FollowService implements Gh {
   follows = new Map<string, Followed>();
   /** Session id -> activity waiting until the session is free. */
   pending = new Map<string, PrActivity[]>();
-  /** Session id -> activity noted quietly, for its next wake-up message. */
-  noted = new Map<string, PrActivity[]>();
+  /** Session id -> events noted quietly, for its next wake-up message. */
+  noted = new Map<string, Noted[]>();
   handling = new Map<string, Handling>();
-  /** Sessions a hand-over is being sent to (`send` with `whenFree` resolves once delivered). */
+  /** Sessions a hand-over is being sent to. */
   sending = new Set<string>();
   private pollGate = new Lock();
-  /** Session id -> Date.now() when its worktree branch was last looked up without a PR found. */
-  branchLookups = new Map<string, number>();
-  /** Folder and branch of a plain session (not a worktree) -> its PR (null: none), and when it was looked up. */
+  /** Folder, repository, head repository and branch -> the branch's PR (null: none), and when it was looked up. */
   folderPulls = new Map<string, { pr: PrId | null; at: number }>();
+  /** What one poll read of the folders (repositories, pushes) and may still look up. */
+  private round: { repos: Map<string, Promise<[string, string] | null>>; pushes: Map<string, Promise<Set<string>>>; lookups: number; budget: boolean | null } = {
+    repos: new Map(),
+    pushes: new Map(),
+    lookups: 0,
+    budget: null,
+  };
   /** PR id -> when it was last read, and last updated then. */
   reads = new Map<string, LastRead>();
   /** Session id -> the PR ids it followed at the last look (for its event feed). */
@@ -288,7 +351,7 @@ export class FollowService implements Gh {
   feed: Feed;
   private store: Collection<Followed>;
   private pendingStore: Collection<PrActivity[]>;
-  private notedStore: Collection<PrActivity[]>;
+  private notedStore: Collection<Noted[]>;
   private saving = new Map<string, Promise<unknown>>();
 
   constructor(
@@ -300,14 +363,17 @@ export class FollowService implements Gh {
   ) {
     this.store = aura.storage.collection<Followed>(NAMESPACE);
     this.pendingStore = aura.storage.collection<PrActivity[]>(PENDING_NAMESPACE);
-    this.notedStore = aura.storage.collection<PrActivity[]>(NOTED_NAMESPACE);
+    this.notedStore = aura.storage.collection<Noted[]>(NOTED_NAMESPACE);
     this.feed = new Feed(aura);
   }
 
   async load(): Promise<void> {
     for (const [id, f] of await this.store.all()) if (f && typeof f === "object") this.follows.set(id, { ...f, merged: f.merged === true });
     for (const [sid, q] of await this.pendingStore.all()) if (Array.isArray(q)) this.pending.set(sid, q);
-    for (const [sid, q] of await this.notedStore.all()) if (Array.isArray(q)) this.noted.set(sid, q);
+    for (const [sid, q] of await this.notedStore.all()) {
+      const noted = notedOf(q);
+      if (noted.length) this.noted.set(sid, noted.slice(-NOTED_LIMIT));
+    }
     await this.feed.load();
   }
 
@@ -383,19 +449,30 @@ export class FollowService implements Gh {
     this.aura.emit("follows.handled", { session: { id: sid, title }, prs: prs.map(prSummary), status, reply });
   }
 
-  /** Change a session's queue (`pending` or `noted`) and save it. */
-  editPending(sid: string, edit: (queue: PrActivity[]) => PrActivity[], which: "pending" | "noted" = "pending"): Promise<void> {
-    const map = which === "pending" ? this.pending : this.noted;
-    const store = which === "pending" ? this.pendingStore : this.notedStore;
-    const queue = edit([...(map.get(sid) ?? [])]);
-    if (queue.length === 0) map.delete(sid);
-    else map.set(sid, queue);
-    const key = `${which}:${sid}`;
+  /** Change a session's queue of activity waiting to wake it, and save it. */
+  editPending(sid: string, edit: (queue: PrActivity[]) => PrActivity[]): Promise<void> {
+    const queue = edit([...(this.pending.get(sid) ?? [])]);
+    if (queue.length === 0) this.pending.delete(sid);
+    else this.pending.set(sid, queue);
+    return this.save(`pending:${sid}`, () => (queue.length === 0 ? this.pendingStore.delete(sid) : this.pendingStore.put(sid, queue)));
+  }
+
+  /** Change a session's quiet events kept for its next wake-up (the latest NOTED_LIMIT), and save them. */
+  editNoted(sid: string, edit: (noted: Noted[]) => Noted[]): Promise<void> {
+    const noted = edit([...(this.noted.get(sid) ?? [])]).slice(-NOTED_LIMIT);
+    if (noted.length === 0) this.noted.delete(sid);
+    else this.noted.set(sid, noted);
+    return this.save(`noted:${sid}`, () => (noted.length === 0 ? this.notedStore.delete(sid) : this.notedStore.put(sid, noted)));
+  }
+
+  /** Writes per key, in order. */
+  private save(key: string, write: () => Promise<unknown>): Promise<void> {
     const before = this.saving.get(key) ?? Promise.resolve();
     const saved = before
       .catch(() => {})
-      .then(() => (queue.length === 0 ? store.delete(sid) : store.put(sid, queue)))
-      .catch((e) => console.warn(`saving review follow-ups for ${sid} failed: ${message(e)}`));
+      .then(write)
+      .then(() => {})
+      .catch((e) => console.warn(`saving review follow-ups (${key}) failed: ${message(e)}`));
     this.saving.set(key, saved);
     return saved;
   }
@@ -408,23 +485,21 @@ export class FollowService implements Gh {
     if (!session) {
       for (const pr of waiting) await this.feed.update(idOfPr(pr), pr.items.map(keyOf), { delivery: "skipped", reason: "The session is gone" });
       await this.editPending(sid, () => []);
-      await this.editPending(sid, () => [], "noted");
+      await this.editNoted(sid, () => []);
       return;
     }
     // One hand-over per session at a time; claimed before sending so the turn's start is not missed.
     if (this.handling.has(sid) || this.sending.has(sid)) return;
     const batch = structuredCloneish(this.pending.get(sid) ?? []);
     if (batch.length === 0) return;
-    const noted = structuredCloneish(this.noted.get(sid) ?? []);
+    const noted = [...(this.noted.get(sid) ?? [])];
     const h: Handling = { started: false, since: Date.now(), prs: batch };
     this.handling.set(sid, h);
     this.sending.add(sid);
     const text = handOverMessage(batch, session.orchestrator, noted);
+    let sent: boolean;
     try {
-      // SDK-GAP: `send` with `whenFree` waits for the session to be free instead of
-      // answering "not now" (former `send_when_free` returning false); the hand-over
-      // stays claimed meanwhile, so nothing is sent twice.
-      await this.aura.sessions.send(sid, text, { whenFree: true });
+      sent = (await this.aura.sessions.send(sid, text, { whenFree: true })) !== false;
     } catch (e) {
       this.sending.delete(sid);
       this.handling.delete(sid);
@@ -435,9 +510,16 @@ export class FollowService implements Gh {
       return;
     }
     this.sending.delete(sid);
+    if (!sent) {
+      // Not free now (a turn runs, or it waits on the user): nothing went out. The queue stays
+      // for the next try, when its turn ends or at the next poll.
+      if (this.handling.get(sid) === h) this.handling.delete(sid);
+      return;
+    }
     h.since = Date.now();
     await this.editPending(sid, (q) => removeItems(q, batch));
-    await this.editPending(sid, (q) => removeItems(q, noted), "noted");
+    const told = new Set(noted.map((n) => n.key + n.pr));
+    await this.editNoted(sid, (q) => q.filter((n) => !told.has(n.key + n.pr)));
     const at = nowIso();
     for (const pr of batch) await this.feed.update(idOfPr(pr), pr.items.map(keyOf), { delivered_at: at });
     this.aura.emit("follows.started", { session: { id: sid, title: session.title }, prs: batch.map(prSummary) });
@@ -459,6 +541,7 @@ export class FollowService implements Gh {
       } catch (e) {
         return console.debug(`review follow-ups skipped: ${message(e)}`);
       }
+      this.round = { repos: new Map(), pushes: new Map(), lookups: 0, budget: null };
       const sessions = (await this.aura.sessions.list()).filter((s) => !s.archived && s.mode === "structured" && s.provider !== "terminal");
       // Drop what waits for sessions that are gone or archived.
       const live = new Set(sessions.map((s) => s.id));
@@ -469,7 +552,7 @@ export class FollowService implements Gh {
         }
         await this.editPending(sid, () => []);
       }
-      for (const sid of [...this.noted.keys()]) if (!live.has(sid)) await this.editPending(sid, () => [], "noted");
+      for (const sid of [...this.noted.keys()]) if (!live.has(sid)) await this.editNoted(sid, () => []);
       // A hand-over whose turn never started would block the session for good.
       for (const [sid, h] of [...this.handling]) {
         if (!h.started && !this.sending.has(sid) && Date.now() - h.since >= START_TIMEOUT_MS) this.handling.delete(sid);
@@ -478,7 +561,7 @@ export class FollowService implements Gh {
       const worked = await this.links.worked();
       const followed = new Map<string, Following[]>();
       for (const s of sessions) {
-        const list: Following[] = [];
+        let list: Following[] = [];
         const add = (id: PrId, owns: boolean) => {
           const had = list.find((f) => eqi(f.id[0], id[0]) && f.id[1] === id[1]);
           if (had) had.owns ||= owns;
@@ -487,9 +570,12 @@ export class FollowService implements Gh {
         // The user can turn follow-ups off per session (`reviews: false`): then nothing goes to it.
         if (await this.links.followsReviews(s.id)) {
           for (const id of prIds(links[s.id])) add(id, false);
-          for (const id of prIds(worked[s.id])) add(id, true);
-          const branch = (await this.findBranchPull(s)) ?? (await this.findFolderPull(s));
+          for (const id of prIds(worked[s.id]?.prs)) add(id, true);
+          const branch = await this.branchPullOf(s);
           if (branch) add(branch, true);
+          // The user's unlinks win, however else the PR was found.
+          const hidden = prIds(worked[s.id]?.hidden);
+          list = list.filter((f) => !hidden.some(([r, n]) => eqi(r, f.id[0]) && n === f.id[1]));
         }
         followed.set(s.id, list);
         this.followedBy.set(s.id, list.map((f) => prId(f.id[0], f.id[1])));
@@ -507,11 +593,21 @@ export class FollowService implements Gh {
           linked.set(id, entry);
         }
       }
+      // Only the sessions that work on someone else's PR take its activity.
+      const takers = (id: string, author: string): Session[] => {
+        const entry = linked.get(id);
+        if (!entry) return [];
+        return eqi(author, me) ? entry.linking : entry.linking.filter((s) => entry.owners.has(s.id));
+      };
+      // What an earlier look found and stored but did not hand over (the daemon stopped in between).
+      for (const [id, f] of [...this.follows]) {
+        if (f.unsent?.items.length) await this.deliver(id, takers(id, f.author), f.unsent, me).catch((e) => console.warn(`review follow-up for ${id} failed: ${message(e)}`));
+      }
       const notified = await this.gh.notified();
       const now = nowIso();
-      const due: Array<{ id: string; repo: string; number: number; known: Followed | null; linking: Session[]; owners: Set<string> }> = [];
+      const due: Array<{ id: string; repo: string; number: number; known: Followed | null; owners: Set<string> }> = [];
       for (const id of [...linked.keys()].sort()) {
-        const { repo, number, linking, owners } = linked.get(id)!;
+        const { repo, number, owners } = linked.get(id)!;
         const known = this.follows.get(id) ?? null;
         // Someone else's PR is followed only by sessions that work on it.
         if (known && (known.merged || (!eqi(known.author, me) && owners.size === 0))) continue;
@@ -520,7 +616,7 @@ export class FollowService implements Gh {
           known && !known.open
             ? this.lib.dueClosed(read ? read[0] : null, notified, repo, number, now)
             : this.lib.due(read, notified, repo, number, now);
-        if (readNow) due.push({ id, repo, number, known, linking, owners });
+        if (readNow) due.push({ id, repo, number, known, owners });
       }
       if (due.length > 0) {
         try {
@@ -535,11 +631,8 @@ export class FollowService implements Gh {
               // A PR GitHub cannot return (one deleted, an issue's link) is tried again with the quiet ones.
               this.reads.set(d.id, [now, new Date(0).toISOString()]);
             } else if (result) {
-              // Only the sessions that work on someone else's PR take its activity.
-              const author = this.follows.get(d.id)?.author ?? "";
-              const takers = eqi(author, me) ? d.linking : d.linking.filter((s) => d.owners.has(s.id));
-              await this.withLogs(result);
-              await this.found(d.id, takers, result, me);
+              const f = this.follows.get(d.id);
+              await this.deliver(d.id, takers(d.id, f?.author ?? ""), f?.unsent?.items.length ? f.unsent : result, me);
             }
           }
         } catch (e) {
@@ -550,52 +643,48 @@ export class FollowService implements Gh {
     });
   }
 
-  /** Read the log tails of the failing checks in `activity` (no agent: gh, in the poller). */
+  /**
+   * Give stored activity to its session: the failing checks' logs read first, then queued or
+   * noted, then cleared from the PR's record. Until then a restart finds it there.
+   */
+  async deliver(id: string, takers: Session[], activity: PrActivity, me: string): Promise<void> {
+    await this.withLogs(activity);
+    await this.found(id, takers, activity, me);
+    const f = this.follows.get(id);
+    if (!f?.unsent) return;
+    const next = { ...f, unsent: null };
+    this.follows.set(id, next);
+    await this.store.put(id, next);
+  }
+
+  /** Whether GitHub's shared pacing leaves room for extra requests (branch lookups, logs) this poll. */
+  private async budget(): Promise<boolean> {
+    if (this.round.budget === null) {
+      const blocked = await this.gh.blocked().catch(() => "unknown");
+      const wait = await this.gh.pace(POLL_INTERVAL_MS).catch(() => Infinity);
+      // More than half of the rate limit left: the loops' own pace is not slowed.
+      this.round.budget = !blocked && wait <= POLL_INTERVAL_MS;
+    }
+    return this.round.budget;
+  }
+
+  /** Read the log tails of the failing checks in `activity` (no agent: gh, in the poller), as GitHub's pacing allows. */
   async withLogs(activity: PrActivity): Promise<void> {
     for (const item of activity.items) {
-      if (item.kind === "checks" && item.state !== "SUCCESS" && item.checks?.length) await readCheckLogs(this.aura, item.checks);
+      if (item.kind === "checks" && item.state !== "SUCCESS" && item.checks?.length) await readCheckLogs(this.aura, item.checks, () => this.budget());
     }
   }
 
   /**
-   * The PR of a worktree session's branch, recorded with the github mod when found.
-   * Looked up once per session (marked in this mod's session data, and followed from
-   * there); a branch without a PR is asked about again after BRANCH_LOOKUP_INTERVAL.
+   * The PR of the branch a session's folder is on now, worktree or not, found without the UI.
+   * The one place branch PRs come from: checked against the folder's current branch and
+   * repositories every poll, looked up per folder, repository, head repository and branch (one
+   * lookup for every session there; again after BRANCH_LOOKUP_INTERVAL while there is none,
+   * FOLDER_PULL_RECHECK once found), at most LOOKUPS_PER_POLL a poll and only while GitHub's
+   * pacing has room. A worktree's PR is also recorded with the github mod, as the app shows it.
    */
-  async findBranchPull(s: Session): Promise<PrId | null> {
-    const worktree = s.worktree;
-    if (!worktree) return null;
-    const data = this.aura.sessions.data(s.id);
-    const recorded = await data.get<string>(BRANCH_PULL_KEY).catch(() => undefined);
-    // The github mod keeps it with the session's `pulls`, which its `sessions.prs` leaves out.
-    if (typeof recorded === "string") return parsePrUrl(recorded);
-    const last = this.branchLookups.get(s.id);
-    if (last !== undefined && Date.now() - last < BRANCH_LOOKUP_INTERVAL_MS) return null;
-    this.branchLookups.set(s.id, Date.now());
-    const where = await this.repoOf(s);
-    if (!where) return null;
-    const [repo, head] = where;
-    try {
-      const pull = await this.lib.branchPull(this.gh, repo, head, worktree.branch);
-      if (!pull) return null;
-      await this.links.record(s.id, pull.url);
-      await data.set(BRANCH_PULL_KEY, pull.url);
-      this.branchLookups.delete(s.id);
-      return [pull.repo || repo, pull.number];
-    } catch (e) {
-      console.debug(`PR of ${worktree.branch} in ${repo}: ${message(e)}`);
-      return null;
-    }
-  }
-
-  /**
-   * The PR of a plain session's current branch (a session in a git folder, not a worktree),
-   * found without the UI, as for a worktree. The branch can change, so it is not recorded with
-   * the session: looked up per folder and branch (one lookup for every session there), again
-   * after BRANCH_LOOKUP_INTERVAL while there is none, and after FOLDER_PULL_RECHECK once found.
-   */
-  async findFolderPull(s: Session): Promise<PrId | null> {
-    if (s.worktree || s.folderless || !s.cwd) return null;
+  async branchPullOf(s: Session): Promise<PrId | null> {
+    if (s.folderless || !s.cwd) return null;
     let branch: string | null;
     try {
       branch = await this.aura.git.currentBranch(s.cwd);
@@ -603,44 +692,87 @@ export class FollowService implements Gh {
       return null; // Not a git folder.
     }
     if (!branch) return null;
-    const key = `${s.cwd}\u0000${branch}`;
-    const known = this.folderPulls.get(key);
-    if (known && Date.now() - known.at < (known.pr ? FOLDER_PULL_RECHECK_MS : BRANCH_LOOKUP_INTERVAL_MS)) return known.pr;
-    // Claimed before asking, so the other sessions in the folder wait for this answer.
-    this.folderPulls.set(key, { pr: known?.pr ?? null, at: Date.now() });
     const where = await this.repoOf(s);
-    if (!where) return known?.pr ?? null;
-    try {
-      const pull = await this.lib.branchPull(this.gh, where[0], where[1], branch);
-      const pr: PrId | null = pull ? [pull.repo || where[0], pull.number] : null;
+    if (!where) return null;
+    const key = [s.cwd, where[0].toLowerCase(), where[1].toLowerCase(), branch].join("\u0000");
+    const known = this.folderPulls.get(key);
+    let pr: PrId | null;
+    if (known && Date.now() - known.at < (known.pr ? FOLDER_PULL_RECHECK_MS : BRANCH_LOOKUP_INTERVAL_MS)) pr = known.pr;
+    else if (this.round.lookups >= LOOKUPS_PER_POLL || !(await this.budget())) return known?.pr ?? null;
+    else {
+      this.round.lookups++;
+      try {
+        const pull = await this.lib.branchPull(this.gh, where[0], where[1], branch);
+        pr = pull ? [pull.repo || where[0], pull.number] : null;
+      } catch (e) {
+        console.debug(`PR of ${branch} in ${where[0]}: ${message(e)}`);
+        return known?.pr ?? null;
+      }
       this.folderPulls.set(key, { pr, at: Date.now() });
-      return pr;
+    }
+    if (pr && s.worktree) await this.recordBranchPull(s, pr);
+    return pr;
+  }
+
+  /** Record a worktree's branch PR with the github mod (its links), once per PR. */
+  private async recordBranchPull(s: Session, [repo, number]: PrId): Promise<void> {
+    const url = `https://github.com/${repo}/pull/${number}`;
+    const data = this.aura.sessions.data(s.id);
+    const recorded = await data.get<string>(BRANCH_PULL_KEY).catch(() => undefined);
+    if (typeof recorded === "string" && recorded.toLowerCase() === url.toLowerCase()) return;
+    try {
+      await this.links.record(s.id, url);
+      await data.set(BRANCH_PULL_KEY, url);
     } catch (e) {
-      console.debug(`PR of ${branch} in ${where[0]}: ${message(e)}`);
-      return known?.pr ?? null;
+      console.debug(`recording ${url} for ${s.id}: ${message(e)}`);
     }
   }
 
-  /** As the app: the folder's GitHub repository, and the head's (its upstream's for a fork). */
-  private async repoOf(s: Session): Promise<[string, string] | null> {
-    try {
-      const remotes = await this.aura.git.remotes(s.cwd);
-      let repo: string | null = null;
-      for (const name of ["upstream", "github", "origin"]) {
-        const r = remotes.find((x) => x.name === name);
-        const parsed = r ? parseGithubRemote(r.url.trim()) : null;
-        if (parsed) {
-          repo = parsed;
-          break;
+  /** As the app: the folder's GitHub repository, and the head's (its upstream's for a fork); read once a poll. */
+  private repoOf(s: Session): Promise<[string, string] | null> {
+    const kept = this.round.repos.get(s.cwd);
+    if (kept) return kept;
+    const read = (async (): Promise<[string, string] | null> => {
+      try {
+        const remotes = await this.aura.git.remotes(s.cwd);
+        let repo: string | null = null;
+        for (const name of ["upstream", "github", "origin"]) {
+          const r = remotes.find((x) => x.name === name);
+          const parsed = r ? parseGithubRemote(r.url.trim()) : null;
+          if (parsed) {
+            repo = parsed;
+            break;
+          }
         }
+        if (!repo) return null;
+        const status: any = await this.aura.git.branchStatus(s.cwd).catch(() => null);
+        return [repo, typeof status?.upstream_repo === "string" && status.upstream_repo ? status.upstream_repo : repo];
+      } catch (e) {
+        console.debug(`branch of session ${s.id}: ${message(e)}`);
+        return null;
       }
-      if (!repo) return null;
-      const status: any = await this.aura.git.branchStatus(s.cwd).catch(() => null);
-      return [repo, typeof status?.upstream_repo === "string" && status.upstream_repo ? status.upstream_repo : repo];
-    } catch (e) {
-      console.debug(`branch of session ${s.id}: ${message(e)}`);
-      return null;
-    }
+    })();
+    this.round.repos.set(s.cwd, read);
+    return read;
+  }
+
+  /**
+   * Commits the session's folder pushed: the ones git's reflogs record as `update by push` (a
+   * remote-tracking branch moved by a push from here). Read once a poll; empty outside git.
+   */
+  private pushedFrom(s: Session): Promise<Set<string>> {
+    if (s.folderless || !s.cwd) return Promise.resolve(new Set());
+    const kept = this.round.pushes.get(s.cwd);
+    if (kept) return kept;
+    const read = this.aura.git
+      .run(s.cwd, ["reflog", "show", "--all", "-n", "2000", "--format=%H%x09%gs"], { timeoutMs: 10_000 })
+      .then((out) => new Set(out.split("\n").flatMap((line) => {
+        const [oid, subject] = line.split("\t");
+        return oid && subject?.startsWith("update by push") ? [oid.trim()] : [];
+      })))
+      .catch(() => new Set<string>());
+    this.round.pushes.set(s.cwd, read);
+    return read;
   }
 
   /** The global wake-up rules (the `followRules` setting). */
@@ -678,8 +810,12 @@ export class FollowService implements Gh {
     }
     const rules = await this.links.wakeRules(to.id);
     const global = this.globalRules();
-    // The user's own state changes and pushes (often the agent's, as the user) are only noted.
-    const waking = (a: Activity) => actionable(a) && !ownChange(a, me) && wakes(groupOf(a), rules, global);
+    // Pushes from the session's own folder (the agent's, whoever authored the commits: a merge of
+    // the base branch brings others' commits in) and the user's own state changes and pushes
+    // (often the agent's, as the user) are only noted.
+    const pushed = activity.items.some((a) => a.oid) ? await this.pushedFrom(to) : new Set<string>();
+    const own = (a: Activity) => ownChange(a, me) || (!!a.oid && pushed.has(a.oid));
+    const waking = (a: Activity) => actionable(a) && !own(a) && wakes(groupOf(a), rules, global);
     const wake = activity.items.some(waking);
     this.aura.emit("follows.activity", {
       pr: prSummary(activity),
@@ -702,14 +838,29 @@ export class FollowService implements Gh {
       );
       return;
     }
-    // Quiet: a note in the chat now, and the agent hears of it with its next wake-up.
-    let reason = quietReason(activity.items, rules, me);
+    // Quiet: a note in the chat now, and the agent hears of it with its next wake-up. What it
+    // makes stale goes from what waits to wake the session too (a pass after a queued failure,
+    // checks and conflicts once merged or closed).
+    let dropped: Activity[] = [];
+    await this.editPending(to.id, (queue) => {
+      const kept = dropStale(queue, activity);
+      dropped = kept.dropped;
+      return kept.queue;
+    });
+    if (dropped.length) await this.feed.update(id, dropped.map(keyOf), { delivery: "skipped", reason: "Superseded before it was sent" });
+    let reason = quietReason(activity.items, rules, own);
     try {
       await this.aura.sessions.note(to.id, noteText(activity), { title: NOTE_TITLE });
     } catch (e) {
       reason = `Kept for the next message; the chat note failed: ${message(e)}`;
     }
-    await this.editPending(to.id, (queue) => mergeInto(queue, activity).queue.slice(-NOTED_LIMIT), "noted");
+    const pr = idOfPr(activity);
+    const stale = staleBy(activity);
+    const fresh: Noted[] = activity.items.map((a) => ({ pr: `${activity.repo}#${activity.number}`, key: keyOf(a), kind: a.kind, summary: summary(a) }));
+    await this.editNoted(to.id, (noted) => [
+      ...noted.filter((n) => !(n.pr.toLowerCase() === pr && (stale(n) || fresh.some((f) => f.key === n.key)))),
+      ...fresh,
+    ]);
     await this.feed.add(id, activity, activity.items.map((a) => entry(a, "quiet", reason)));
   }
 
@@ -718,9 +869,14 @@ export class FollowService implements Gh {
     const since: Array<[string, number, Since]> = prs.map(([repo, number, known]) => [
       repo,
       number,
-      known
-        ? { reviews: known.seen_review, comments: known.seen_comment, conversation: known.seen_conversation }
-        : { reviews: null, comments: null, conversation: null },
+      known && baselined(known, me)
+        ? {
+            reviews: known.seen_review,
+            comments: known.seen_comment,
+            conversation: known.seen_conversation,
+            events: Array.isArray(known.seen_events) ? known.seen_events : null,
+          }
+        : { reviews: null, comments: null, conversation: null, events: null },
     ]);
     const reads = await this.lib.read(this.gh, since);
     const out: Array<PrActivity | null | Error> = [];
@@ -766,8 +922,9 @@ export class FollowService implements Gh {
     const pr = { repo, number, title: str(pull, "title"), url: str(pull, "url") };
     const ownId = () => (next.seq = (next.seq ?? 0) + 1);
     if (eqi(next.author, me) || owned) {
-      // The first look only records where things stand.
-      const looked = known !== null;
+      // The first look that collects only records where things stand.
+      const looked = known !== null && baselined(known, me);
+      next.baselined = true;
       // Threads list comments by thread, not by id: each is held against where the last
       // look stood, and the new watermarks are taken after.
       const seen = [next.seen_review, next.seen_comment, next.seen_conversation];
@@ -804,8 +961,15 @@ export class FollowService implements Gh {
         }
         next.seen_conversation = Math.max(next.seen_conversation, id);
       }
-      this.events(pull, known, next, me, items, ownId);
-      if (open) this.headState(pull, known, next, items, ownId);
+      this.events(pull, looked ? known : null, next, me, items, ownId);
+      if (open) this.headState(pull, looked ? known : null, next, items, ownId);
+    }
+    items.sort((a, b) => (a.kind < b.kind ? -1 : a.kind > b.kind ? 1 : a.id - b.id));
+    // What is found goes in the same write as the watermarks that pass it; it is cleared once
+    // given to a session (`deliver`), so a restart in between finds it here.
+    if (items.length) {
+      const fresh = { ...pr, items };
+      next.unsent = known?.unsent?.items.length ? mergeInto([known.unsent], fresh).queue[0] : fresh;
     }
     await this.store.put(next.id, next);
     const updated = str(pull, "updatedAt");
@@ -820,11 +984,10 @@ export class FollowService implements Gh {
       );
     }
     if (items.length === 0) return null;
-    items.sort((a, b) => (a.kind < b.kind ? -1 : a.kind > b.kind ? 1 : a.id - b.id));
     return { ...pr, items };
   }
 
-  /** New timeline events: pushes, review requests and dismissals, state changes. */
+  /** New timeline events: pushes, review requests and dismissals, state changes. `known`: null on a first look. */
   private events(pull: any, known: Followed | null, next: Followed, me: string, items: Activity[], ownId: () => number): void {
     const events = nodes(pull?.timelineItems).filter((n) => n && typeof n.id === "string");
     const before = new Set(known?.seen_events ?? []);
@@ -832,9 +995,12 @@ export class FollowService implements Gh {
     next.seen_events = [...new Set([...(known?.seen_events ?? []), ...events.map((n) => n.id as string)])].slice(-SEEN_EVENTS);
     if (!looked) return;
     const fresh = events.filter((n) => !before.has(n.id));
-    // A merge closes the PR too; the merge says it all.
-    const merged = fresh.some((n) => n.__typename === "MergedEvent");
     const actor = (n: any) => str(n?.actor, "login");
+    // A merge closes the PR too, at the same moment by the same account: that close is the
+    // merge's. Any other close (a reopened PR closed again) is told.
+    const merges = events.filter((n) => n.__typename === "MergedEvent");
+    const mergeClose = (n: any) =>
+      merges.some((m) => eqi(actor(m), actor(n)) && Math.abs(Date.parse(str(m, "createdAt")) - Date.parse(str(n, "createdAt"))) <= 5_000);
     const url = str(pull, "url");
     const event = (kind: string, n: any, extra: Partial<Activity> = {}): Activity => ({
       kind,
@@ -850,6 +1016,8 @@ export class FollowService implements Gh {
     const commits: NonNullable<Activity["commits"]> = [];
     const authors: string[] = [];
     const mine: NonNullable<Activity["commits"]> = [];
+    // The branch's head these pushes left: the session's own push when its folder pushed it.
+    let head = "";
     for (const n of fresh) {
       switch (n.__typename) {
         case "PullRequestCommit": {
@@ -858,6 +1026,7 @@ export class FollowService implements Gh {
           const committer = str(c?.committer?.user, "login");
           const sha = str(c, "abbreviatedOid") || short(str(c, "oid"));
           const who = login || str(c?.author, "name");
+          head = str(c, "oid") || head;
           if ((login && eqi(login, me)) || (!login && committer && eqi(committer, me))) {
             mine.push({ sha, headline: str(c, "messageHeadline"), author: me });
           } else {
@@ -867,7 +1036,7 @@ export class FollowService implements Gh {
           break;
         }
         case "HeadRefForcePushedEvent": {
-          items.push(event("force_push", n, { sha: str(n?.afterCommit, "abbreviatedOid") }));
+          items.push(event("force_push", n, { sha: str(n?.afterCommit, "abbreviatedOid"), oid: str(n?.afterCommit, "oid") || undefined }));
           break;
         }
         case "ReviewRequestedEvent":
@@ -881,7 +1050,7 @@ export class FollowService implements Gh {
           items.push(event("merged", n));
           break;
         case "ClosedEvent":
-          if (!merged) items.push(event("closed", n));
+          if (!mergeClose(n)) items.push(event("closed", n));
           break;
         case "ReopenedEvent":
           items.push(event("reopened", n));
@@ -894,11 +1063,16 @@ export class FollowService implements Gh {
           break;
       }
     }
-    if (commits.length) items.push(event("commits", null, { author: authors.join(", "), commits, url: `${url}/commits` }));
-    if (mine.length) items.push(event("commits", null, { author: me, commits: mine, url: `${url}/commits` }));
+    const oid = head || undefined;
+    if (commits.length) items.push(event("commits", null, { author: authors.join(", "), commits, url: `${url}/commits`, oid }));
+    if (mine.length) items.push(event("commits", null, { author: me, commits: mine, url: `${url}/commits`, oid }));
   }
 
-  /** The open PR's head: its checks' outcome (once per commit and outcome) and merge conflicts appearing. */
+  /**
+   * The open PR's head: its checks' outcome changing (each change on a commit, failure then
+   * success then failure telling three; a commit returned to repeats nothing) and merge
+   * conflicts appearing.
+   */
   private headState(pull: any, known: Followed | null, next: Followed, items: Activity[], ownId: () => number): void {
     const url = str(pull, "url");
     const base = (kind: string, extra: Partial<Activity>): Activity => ({ kind, id: ownId(), author: "", state: "", body: "", url, path: null, line: null, ...extra });
@@ -916,12 +1090,16 @@ export class FollowService implements Gh {
     const rollup = head?.statusCheckRollup;
     const state = str(rollup, "state");
     const outcome = state === "SUCCESS" ? "SUCCESS" : state === "FAILURE" || state === "ERROR" ? "FAILURE" : null;
-    const told = known?.checks_sha === sha ? [...(known.checks_told ?? [])] : [];
-    const looked = known !== null && known.checks_sha !== undefined;
-    if (outcome && !told.includes(outcome)) {
-      told.push(outcome);
+    // The last outcome told per commit; a record from before kept one commit's told outcomes.
+    const history = new Map<string, string>(
+      known?.checks_history ?? (known?.checks_sha && known.checks_told?.length ? [[known.checks_sha, known.checks_told.at(-1)!]] : []),
+    );
+    const looked = known !== null && (known.checks_history !== undefined || known.checks_sha !== undefined);
+    if (outcome && history.get(sha) !== outcome) {
+      history.delete(sha);
+      history.set(sha, outcome);
       if (looked) {
-        const failing = outcome === "FAILURE" ? failingChecks(rollup) : [];
+        const failing = outcome === "FAILURE" ? failingChecks(rollup, this.repoOfPull(pull), sha) : [];
         items.push(
           base("checks", {
             state: outcome,
@@ -934,17 +1112,31 @@ export class FollowService implements Gh {
       }
     }
     next.checks_sha = sha;
-    next.checks_told = told;
+    next.checks_history = [...history].slice(-CHECKS_HISTORY);
+    delete next.checks_told;
+  }
+
+  /** `owner/repo` of a PR node, from its URL. */
+  private repoOfPull(pull: any): string {
+    return parsePrUrl(str(pull, "url"))?.[0] ?? "";
   }
 }
 
 const FAILED = ["FAILURE", "TIMED_OUT", "CANCELLED", "ACTION_REQUIRED", "STARTUP_FAILURE", "ERROR"];
 
-/** The failing checks of a rollup, by name and link. */
-export function failingChecks(rollup: any): CheckRef[] {
+/**
+ * The failing checks of a rollup, by name and link. A check run is given a job whose log may be
+ * read only when GitHub says it is a GitHub Actions run of `repo` on commit `sha` (its check
+ * suite's app, repository and commit; never from its link). Everything else stays a link.
+ */
+export function failingChecks(rollup: any, repo: string, sha: string): CheckRef[] {
   return nodes(rollup?.contexts).flatMap((n): CheckRef[] => {
     if (n?.__typename === "CheckRun") {
-      return n.status === "COMPLETED" && FAILED.includes(str(n, "conclusion")) ? [{ name: str(n, "name"), url: str(n, "detailsUrl") }] : [];
+      if (!(n.status === "COMPLETED" && FAILED.includes(str(n, "conclusion")))) return [];
+      const suite = n.checkSuite;
+      const id = typeof n.databaseId === "number" && Number.isSafeInteger(n.databaseId) && n.databaseId > 0 ? n.databaseId : null;
+      const actions = str(suite?.app, "slug") === "github-actions" && repo !== "" && eqi(str(suite?.repository, "nameWithOwner"), repo) && str(suite?.commit, "oid") === sha;
+      return [{ name: str(n, "name"), url: str(n, "detailsUrl"), job: actions && id !== null ? { repo, id } : null }];
     }
     if (n?.__typename === "StatusContext") {
       return FAILED.includes(str(n, "state")) ? [{ name: str(n, "context"), url: str(n, "targetUrl") }] : [];
@@ -962,13 +1154,16 @@ function reviewerOf(who: any): string {
 const STATE_KINDS = ["commits", "force_push", "review_requested", "review_request_removed", "review_dismissed", "merged", "closed", "reopened", "ready", "draft"];
 const ownChange = (a: Activity, me: string) => me !== "" && STATE_KINDS.includes(a.kind) && eqi(a.author, me);
 
+/** Whether a PR's watermarks come from a look that collected activity (see Followed.baselined). */
+const baselined = (f: Followed, me: string) => f.baselined ?? eqi(f.author, me);
+
 /** Items as the user's notifications get them: each with its one-line summary. */
 const shown = (items: Activity[]) => items.map((a) => ({ ...a, summary: summary(a) }));
 
 /** Why nothing in `items` woke the agent. */
-function quietReason(items: Activity[], rules: Partial<Record<WakeKey, boolean>>, me: string): string {
+function quietReason(items: Activity[], rules: Partial<Record<WakeKey, boolean>>, own: (a: Activity) => boolean): string {
   if (items.every((a) => !actionable(a))) return "An approval without a comment asks nothing of the agent";
-  if (items.every((a) => !actionable(a) || ownChange(a, me))) return "Done by your own account";
+  if (items.every((a) => !actionable(a) || own(a))) return "Done by your own account or pushed from this session";
   return Object.keys(rules).length ? "This session's rules note these quietly" : "Set to be noted quietly";
 }
 
@@ -1030,7 +1225,7 @@ function clip(body: string): string {
 }
 
 /** The message a session gets about new activity on its PRs, with what was noted quietly since its last one. */
-export function handOverMessage(prs: PrActivity[], orchestrator: boolean, noted: PrActivity[] = []): string {
+export function handOverMessage(prs: PrActivity[], orchestrator: boolean, noted: Noted[] = []): string {
   const all = prs.flatMap((p) => p.items);
   const reviewOnly = all.every((i) => REVIEW_KINDS.includes(i.kind));
   let out = auraHeader(reviewOnly ? "New review activity on your pull request" : "New activity on your pull request");
@@ -1047,10 +1242,9 @@ export function handOverMessage(prs: PrActivity[], orchestrator: boolean, noted:
       }
     }
   }
-  const earlier = noted.filter((p) => p.items.length > 0);
-  if (earlier.length) {
+  if (noted.length) {
     out += "\n## Noted earlier without waking you\n";
-    for (const pr of earlier) for (const item of pr.items) out += `- ${pr.repo}#${pr.number}: ${summary(item)}\n`;
+    for (const n of noted) out += `- ${n.pr}: ${n.summary}\n`;
   }
   const has = (...kinds: string[]) => all.some((i) => kinds.includes(i.kind));
   const failed = all.some((i) => i.kind === "checks" && i.state !== "SUCCESS");

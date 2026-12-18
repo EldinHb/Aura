@@ -335,11 +335,11 @@ describe("self-contained: no other mod, only aura.process", () => {
     expect(await t.host.call("pulls.sessions", { url: "https://github.com/acme/api/pull/9" })).toEqual(["worker"]);
     expect(await t.host.tool("add_pull_request", { url: "https://github.com/acme/api/pull/9" }, "worker")).toMatch(/already/);
     // What the pull-requests mod follows: the session's own PRs, not its orchestrator's.
-    expect(await t.host.call("sessions.prs", {})).toEqual({ worker: ["https://github.com/acme/api/pull/9"] });
+    expect(await t.host.call("sessions.prs", {})).toEqual({ worker: { prs: ["https://github.com/acme/api/pull/9"], hidden: [] } });
     // The user unlinks it at the worker; the agent adding it again shows it again.
     await t.host.call("links.remove", { sessionId: "worker", url: "https://github.com/acme/api/pull/9" });
     expect((await t.host.call<SessionView>("watch", { viewer: "v", sessionId: "lead", refresh: true })).pulls).toEqual([]);
-    expect(await t.host.call("sessions.prs", {})).toEqual({});
+    expect(await t.host.call("sessions.prs", {})).toEqual({ worker: { prs: [], hidden: ["https://github.com/acme/api/pull/9"] } });
     expect(await t.host.tool("add_pull_request", { url: "https://github.com/acme/api/pull/9" }, "worker")).toMatch(/again \(the user had removed it\)/);
     expect((await t.host.call<SessionView>("watch", { viewer: "v", sessionId: "lead", refresh: true })).pulls.map((p) => p.ref.url)).toEqual(["https://github.com/acme/api/pull/9"]);
     // Clear errors for what is not a PR URL.

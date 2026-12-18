@@ -22,9 +22,9 @@
 //   links.remove {sessionId, url}          → true: unlinked, and hidden however it is found, until
 //                                            the agent adds it again with the tool
 //   pulls.sessions {url}                   → ids of the sessions working on the PR
-//   sessions.prs {}                        → {sessionId: PR URLs}: each session's opened, added and
-//                                            linked PRs (not the unlinked) and its folder's known
-//                                            branch PR; the pull-requests mod follows these
+//   sessions.prs {}                        → {sessionId: {prs, hidden}}: each session's opened, added
+//                                            and linked PRs (not the unlinked), and the unlinked; the
+//                                            pull-requests mod follows the one and excludes the other
 // Notification `changed {sessionIds}`: ask `view` again for those sessions.
 //
 // Agent tool (`pr_status_add_pull_request`, offered to every session): see ADD_PULL_REQUEST.

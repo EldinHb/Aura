@@ -214,8 +214,8 @@ export class TestLinks {
   recorded: Array<{ sessionId: string; url: string }> = [];
   /** The session's own wake-up rules (`links.wake`). */
   wake: Record<string, Record<string, boolean>> = {};
-  /** pr-status's `sessions.prs`: PRs each session opened, added or works on from its branch. */
-  worked: Record<string, string[]> = {};
+  /** pr-status's `sessions.prs`: PRs each session opened, added or the user linked, and the ones the user unlinked. */
+  worked: Record<string, { prs: string[]; hidden: string[] }> = {};
   serve = (name: string, p: any): unknown => {
     switch (name) {
       case "sessions.prs":

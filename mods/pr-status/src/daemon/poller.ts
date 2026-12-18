@@ -551,19 +551,20 @@ export class PrPoller {
   }
 
   /**
-   * Every session's PRs as far as this mod knows them without asking GitHub: the ones its
-   * agent opened or added and the user linked (minus the unlinked), and its folder's branch PR
-   * when one was found. For the pull-requests mod, which tells the agents about changes on them.
+   * Every session's own PRs for the pull-requests mod, which tells the agents about changes on
+   * them: the ones its agent opened or added and the user linked (`prs`, minus the unlinked),
+   * and the ones the user unlinked (`hidden`), which that mod leaves out whatever else lists
+   * them. Branch PRs are not given: that mod resolves a session's branch PR itself, against the
+   * folder's current branch, rather than from this mod's cache of the folders it showed.
    */
-  async sessionPrs(): Promise<Record<string, string[]>> {
+  async sessionPrs(): Promise<Record<string, { prs: string[]; hidden: string[] }>> {
     await this.ready;
     await this.sources.ready;
-    const out: Record<string, string[]> = {};
+    const out: Record<string, { prs: string[]; hidden: string[] }> = {};
     for (const s of await this.aura.sessions.list()) {
-      const urls = [...this.sources.linkedOf(s.id)];
-      const found = s.cwd && !s.folderless ? this.branches.get(s.cwd) : undefined;
-      if (found?.url && !this.sources.isHidden(s.id, found.url) && !urls.some((u) => prKey(u) === prKey(found.url!))) urls.push(found.url);
-      if (urls.length) out[s.id] = urls;
+      const prs = this.sources.linkedOf(s.id);
+      const hidden = this.sources.hiddenOf(s.id);
+      if (prs.length || hidden.length) out[s.id] = { prs, hidden };
     }
     return out;
   }

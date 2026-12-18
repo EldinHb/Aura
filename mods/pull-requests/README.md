@@ -116,30 +116,43 @@ a poller in the daemon detects it, and only the message it delivers wakes an age
 * **Which PRs.** Per session (unarchived, structured): the `github` mod's links (the PRs it is
   linked to or that its conversation mentions), followed when the signed-in user authored them;
   and, whoever authored them, the PRs it works on: the ones the `pr-status` mod lists for it
-  (opened with `gh pr create`, added with `pr_status_add_pull_request`, linked in the PR panel,
-  its folder's branch PR) and its own branch's PR, looked up here without the UI: a worktree's
-  once (kept in session data `branchPull`); a plain session's in a git folder by its current
-  branch, one lookup per folder and branch for every session there (again after 10 minutes
-  while there is none, after 30 once found, at once when the branch changes). A session whose follow-ups the user turned off (`links.reviews === false`)
+  (opened with `gh pr create`, added with `pr_status_add_pull_request`, linked in the PR panel)
+  and its branch's PR. Branch PRs come from one resolver, here, without the UI: the branch the
+  session's folder (worktree or not) is on now, looked up per folder, repository, head
+  repository and branch, one lookup for every session there (again after 10 minutes while there
+  is none, after 30 once found, at once when the branch or a remote changes; at most 3 lookups
+  a poll, and none while the shared GitHub pacing is slowed). A worktree's is also recorded with
+  the github mod (session data `branchPull`). The PRs the user unlinked from the session in the
+  PR panel are left out after all sources are combined. A session whose follow-ups the user turned off (`links.reviews === false`)
   follows nothing. A PR goes to one session (`target`): the latest active, an orchestrator over
   its worker; someone else's PR only to a session that works on it.
 * **How often.** One loop, every 60 s (paced by `gh.pace`, paused while GitHub is blocked).
   Every due PR is read in one GraphQL query (`activity.read`, batches of 20): reviews, inline
-  comments, conversation, the head commit's checks rollup (first 100 contexts), mergeability
-  and the latest 50 timeline events of the types listed in `TIMELINE_TYPES`. A PR is due when a
-  notification says it changed, else every 5 minutes; a closed one every 30, a merged one never.
-  The first look at a PR, and at a part a record from an older version did not keep, only
-  records where things stand.
+  comments, conversation, the head commit's checks rollup (first 100 contexts, with each check
+  run's suite app, repository and commit), mergeability and the latest 50 timeline events of
+  the types listed in `TIMELINE_TYPES`, older pages read back (up to 10) until an event seen
+  before shows. A PR is due when a notification says it changed, else every 5 minutes; a closed
+  one every 30, a merged one never. The first look that collects a PR's activity (`baselined`;
+  a PR read before only for its author, nobody working on it, is not) and the first look at a
+  part a record from an older version did not keep only record where things stand.
+* **Nothing lost.** What a look finds is stored in the PR's record (`unsent`) in the same write
+  as the watermarks that pass it; the failing checks' logs are read and it is queued or noted
+  after, then cleared. A restart in between hands it over at the next poll.
 * **What is told.** New reviews (not a comment-only one without words), inline comments and
   conversation comments; checks passing or failing (GitHub's rollup turning SUCCESS, or
-  FAILURE/ERROR, once per head commit and outcome, not while they run; failing checks by name and
-  link, with the last 60 lines / 4 KB of each failing GitHub Actions job's log, colour codes
-  and prefixes stripped, for up to 3 jobs; other checks and commit statuses get their link);
+  FAILURE/ERROR: every change on a head commit, not while they run; the last outcome of the
+  latest 20 head commits is kept, so returning to one repeats nothing; failing checks by name and
+  link, with the last 60 lines / 4 KB of the log of up to 3 failing GitHub Actions jobs that
+  GitHub's check suite says belong to the PR's repository and head commit, colour codes and
+  prefixes stripped, read only while the shared GitHub pacing has room; every other check and
+  commit status gets its link);
   merge conflicts appearing (MERGEABLE to CONFLICTING; UNKNOWN keeps the last known); commits and
-  force-pushes; review requested, removed or dismissed; merged (its closing is not told again),
-  closed, reopened, converted to draft, ready for review. Reviews and comments by the user's
-  own account are skipped (agents post as the user), and so are bots' conversation comments.
-  Pushes and state changes by the user's own account (often the agent's) are only ever noted
+  force-pushes; review requested, removed or dismissed; merged (the close the merge makes, at
+  the same moment by the same account, is not told again), closed, reopened, converted to
+  draft, ready for review. Reviews and comments by the user's own account are skipped (agents
+  post as the user), and so are bots' conversation comments. Pushes the session's own folder
+  made (its reflogs' `update by push` entries hold the branch head they left, whoever authored
+  the commits) and pushes and state changes by the user's own account are only ever noted
   quietly, whatever the rules; checks follow the rules whoever triggered them.
 * **Wake or note.** Each item falls in a group of `WAKE_EVENTS` (`@aura/github-client`). The
   session's own rule (the github mod's links dialog, `links.wake`), else the `followRules`
@@ -148,11 +161,14 @@ a poller in the daemon detects it, and only the message it delivers wakes an age
   merge conflicts, merged/closed/reopened and commits by others wake; passing checks, review
   requests and draft/ready changes are noted. An approval without words is always only noted.
   When anything in one look at a PR wakes, all of that look goes in the message; otherwise it is
-  noted in the session's chat (`sessions.note`, a `system` item, no turn) and kept to be told
-  in the next message that wakes it ("Noted earlier without waking you").
-* **Batching.** Everything found in one look goes into one message per session, sent once the
-  session is free (`whenFree`); what comes meanwhile joins it, per PR. A newer checks outcome
-  replaces a queued older one, and a merge or close drops queued checks and conflicts.
+  noted in the session's chat (`sessions.note`: a `system` item, no turn, titled with this mod's
+  name by the host) and kept, as one line each (the latest 30 events), to be told in the next
+  message that wakes it ("Noted earlier without waking you").
+* **Batching.** Everything found in one look goes into one message per session, sent when the
+  session is free (`send` with `whenFree` says false while it is not: the queue stays and is
+  tried again when its turn ends or at the next poll); what comes meanwhile joins it, per PR. A
+  newer checks outcome replaces a queued older one, and a merge or close drops queued checks and
+  conflicts, also when the newer outcome or the merge is itself only noted.
 * **Event feed.** Every item and what became of it (`woken` with `delivered_at` once sent,
   `quiet`, or `skipped` with the reason: own account, a bot's comment, no session takes it, the
   session is gone, the send failed, superseded) goes into the PR's feed (`follows.feed`).
@@ -168,7 +184,7 @@ a poller in the daemon detects it, and only the message it delivers wakes an age
 | collection | `pr-watches` | `PrWatch` by id (`owner/repo#n`, lowercase) |
 | collection | `pr-follows` | where follow-ups stand on a PR, by id |
 | collection | `pr-follow-pending` | activity waiting for a session, by session id |
-| collection | `pr-follow-noted` | activity noted quietly in a session's chat, told the agent with its next wake-up (≤30 items), by session id |
+| collection | `pr-follow-noted` | `{pr, key, kind, summary}[]` by session id: events noted quietly in its chat, told the agent with its next wake-up (the latest 30) |
 | collection | `pr-follow-feed` | `FeedPr` by PR id: `{repo, number, title, url, updated, entries: FeedEntry[]}`, the latest 100 entries of the latest 200 PRs |
 | kv | `reviews.inbox` | the `ReviewInbox` without drafts |
 | kv | `pulls.snapshots.v1.<account>` | what the last refresh saw of each PR |

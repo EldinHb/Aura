@@ -160,6 +160,11 @@ export class Sources {
     return [...doc.linked, ...doc.opened].filter((u, i, all) => !has(doc.hidden, u) && all.findIndex((x) => prKey(x) === prKey(u)) === i);
   }
 
+  /** The PRs the user unlinked from the session. */
+  hiddenOf(id: string): string[] {
+    return [...this.doc(id).hidden];
+  }
+
   isHidden(id: string, url: string): boolean {
     return has(this.doc(id).hidden, url);
   }

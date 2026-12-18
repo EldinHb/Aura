@@ -285,7 +285,7 @@
       get: (id) => call("sessions.get", { id }),
       lastReply: (id) => call("sessions.lastReply", { id }),
       create: (opts) => call("sessions.create", { opts }),
-      send: (id, text, opts) => call("sessions.send", { id, text, whenFree: !!(opts && opts.whenFree) }),
+      send: (id, text, opts) => call("sessions.send", { id, text, whenFree: !!(opts && opts.whenFree) }).then((sent) => sent !== false),
       note: (id, text, opts) => call("sessions.note", { id, text, title: (opts && opts.title) || "Note" }),
       interrupt: (id) => call("sessions.interrupt", { id }),
       stop: (id) => call("sessions.stop", { id }),

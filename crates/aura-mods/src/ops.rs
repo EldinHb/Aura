@@ -266,21 +266,27 @@ impl ModOps {
                 self.need(p.writes_sessions(), "send to sessions")?;
                 let sid = str_arg(&a, "id")?;
                 let text = str_arg(&a, "text")?;
+                // With `whenFree`, false: the session is not free now and nothing was
+                // sent; the mod keeps the message and tries again later.
                 if a["whenFree"].as_bool().unwrap_or(false) {
-                    host.manager.send_when_free(&sid, text).await?;
+                    Ok(json!(host.manager.send_when_free(&sid, text).await?))
                 } else {
                     let input: aura_core::Input =
                         serde_json::from_value(json!({"text": text})).map_err(ModError::failed)?;
                     host.manager.send(&sid, input).await?;
+                    Ok(json!(true))
                 }
-                Ok(Value::Null)
             }
             "sessions.note" => {
                 self.need(p.writes_sessions(), "post notes in sessions")?;
                 let sid = str_arg(&a, "id")?;
                 let text = str_arg(&a, "text")?;
                 let title = a["title"].as_str().unwrap_or("Note").to_string();
-                host.manager.post_note(&sid, &title, &text)?;
+                // The label is the host's, not the mod's to choose: the user can tell which
+                // mod put the note there.
+                let label = host.mod_name(id).unwrap_or_else(|| id.to_string());
+                host.manager
+                    .post_note(&sid, &title, &text, Some((id, label.as_str())))?;
                 Ok(Value::Null)
             }
             "sessions.interrupt" => {

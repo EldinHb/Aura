@@ -185,6 +185,7 @@ describe("review follow-ups", () => {
   it("reach the session on the PR's branch, and skip archived and muted ones", async () => {
     const { world, host, links, svc } = fake();
     host.api.git.remotes = async (cwd) => (cwd === "/feature" || cwd === "/other" ? [{ name: "origin", url: "https://github.com/o/r.git" }] : []);
+    host.api.git.currentBranch = async (cwd) => (cwd === "/feature" ? "feature" : "other");
     const tree = (dir: string, branch: string) => ({ cwd: dir, worktree: { repo_root: dir, path: dir, branch } });
     host.state.sessions = [
       session("coder", tree("/feature", "feature"), 1),
@@ -420,12 +421,15 @@ const commit = (id: string, sha: string, author: string | null, headline = "Chan
   url: `${URL1}/commits/${sha}`,
   commit: { oid: `${sha}000`, abbreviatedOid: sha, messageHeadline: headline, author: { name: author ?? "Jo Unlinked", user: author ? { login: author } : null }, committer: { user: committer ? { login: committer } : null } },
 });
-const run = (name: string, conclusion: string | null, job = 1) => ({
+/** A check run; by default a GitHub Actions job of o/r on the fake's first head commit. */
+const run = (name: string, conclusion: string | null, job = 1, suite = { app: "github-actions", repo: "o/r", sha: "aaaaaaa1111" }) => ({
   __typename: "CheckRun",
+  databaseId: job,
   name,
   status: conclusion ? "COMPLETED" : "IN_PROGRESS",
   conclusion,
   detailsUrl: `https://github.com/o/r/actions/runs/9/job/${job}`,
+  checkSuite: { app: { slug: suite.app }, repository: { nameWithOwner: suite.repo }, commit: { oid: suite.sha } },
 });
 const rollup = (state: string, ...contexts: any[]) => ({ state, contexts: { totalCount: contexts.length, pageInfo: { hasNextPage: false }, nodes: contexts } });
 const kinds = (pr: PrActivity | null) => (pr?.items ?? []).map((i) => [i.kind, i.author, i.state || i.subject || ""]);
@@ -443,15 +447,20 @@ describe("PR follow-ups beyond reviews", () => {
     world.rollup = rollup("FAILURE", run("build", "FAILURE", 7), run("lint", "SUCCESS"), { __typename: "StatusContext", context: "ci/jenkins", state: "ERROR", targetUrl: "https://ci.example/1" });
     const failed = (await check(svc, known(svc)))!;
     expect(kinds(failed)).toEqual([["checks", "", "FAILURE"]]);
-    expect(failed.items[0].checks).toEqual([
-      { name: "build", url: "https://github.com/o/r/actions/runs/9/job/7" },
-      { name: "ci/jenkins", url: "https://ci.example/1" },
+    expect(failed.items[0].checks!.map((c) => [c.name, c.url])).toEqual([
+      ["build", "https://github.com/o/r/actions/runs/9/job/7"],
+      ["ci/jenkins", "https://ci.example/1"],
     ]);
     expect(summary(failed.items[0])).toBe("Checks failed on bbbbbbb: build, ci/jenkins");
     expect(await check(svc, known(svc))).toBeNull();
-    // Re-run green on the same commit: a new outcome.
+    // Re-run green on the same commit, then red again: each change is told.
     world.rollup = rollup("SUCCESS", run("build", "SUCCESS"));
     expect(kinds(await check(svc, known(svc)))).toEqual([["checks", "", "SUCCESS"]]);
+    expect(await check(svc, known(svc))).toBeNull();
+    world.rollup = rollup("FAILURE", run("build", "FAILURE"));
+    expect(kinds(await check(svc, known(svc)))).toEqual([["checks", "", "FAILURE"]]);
+    // Back on the first commit, as it was last told: nothing new.
+    world.sha = "aaaaaaa1111";
     expect(await check(svc, known(svc))).toBeNull();
   });
 
@@ -519,14 +528,14 @@ describe("PR follow-ups beyond reviews", () => {
     world.rollup = rollup("FAILURE", run("build", "FAILURE"));
     world.mergeable = "CONFLICTING";
     expect(await check(svc, old)).toBeNull();
-    expect(known(svc)).toMatchObject({ seen_events: ["E1"], mergeable: "CONFLICTING", checks_told: ["FAILURE"] });
+    expect(known(svc)).toMatchObject({ seen_events: ["E1"], mergeable: "CONFLICTING", checks_history: [["aaaaaaa1111", "FAILURE"]] });
   });
 
   it("follow a PR by someone else that a session works on, for that session only, still skipping the user's own comments", async () => {
     const { world, host, links, svc } = fake();
     world.author = "alice";
     host.state.sessions = [session("worker", {}, 1), session("reader", {}, 9)];
-    links.worked.worker = [URL1];
+    links.worked.worker = { prs: [URL1], hidden: [] };
     links.prs.reader = [URL1];
     await svc.poll();
     world.conversation.push(row(1, "me", "Pushed a fix"), row(2, "bob", "Thanks"));
@@ -536,7 +545,7 @@ describe("PR follow-ups beyond reviews", () => {
     const text = host.record.sent[0].text;
     expect(text).toContain("bob commented");
     expect(text).toContain("Checks failed on aaaaaaa: ci/jenkins");
-    expect(text).toContain("(not a GitHub Actions job: see its link)");
+    expect(text).toContain("(not a GitHub Actions job of this pull request: see its link)");
     expect(text).not.toContain("Pushed a fix");
     expect(text.startsWith("[Aura] New activity on your pull request. This message comes from Aura, not the user.\n")).toBe(true);
     // What became of each item is in the PR's feed.
@@ -598,7 +607,7 @@ describe("PR follow-ups beyond reviews", () => {
     // The user's own state changes (often the agent's, as the user) are only noted, whatever the rules.
     expect(await step(push("me"))).toBe("quiet");
     expect(await step(() => world.events.push(ev("ConvertToDraftEvent", `E${n++}`, "me"), commit(`C${n++}`, "7777777", "me")))).toBe("quiet");
-    expect(svc.feed.get("o/r#1")!.entries.at(-1)!.reason).toBe("Done by your own account");
+    expect(svc.feed.get("o/r#1")!.entries.at(-1)!.reason).toBe("Done by your own account or pushed from this session");
     links.wake.s1 = { review_requests: false };
     expect(await step(push())).toBe("quiet");
     // Failing checks wake by default; the session can have them noted instead.
@@ -608,7 +617,7 @@ describe("PR follow-ups beyond reviews", () => {
   });
 
   it("follow the PR of a plain session's branch without the UI, one lookup per folder and branch", async () => {
-    const { world, host, svc } = fake();
+    const { world, host, links, svc } = fake();
     let branch = "feature";
     host.api.git.remotes = async (cwd) => (cwd === "/repo" ? [{ name: "origin", url: "git@github.com:o/r.git" }] : []);
     host.api.git.currentBranch = async () => branch;
@@ -621,6 +630,57 @@ describe("PR follow-ups beyond reviews", () => {
     branch = "other";
     await svc.poll();
     expect(world.heads, "a new branch is looked up").toEqual(["feature", "other"]);
+    // The folder left the PR's branch: the cached answer for "feature" does not count.
+    world.conversation.push(row(6, "carol", "Still there?"));
+    for (const r of svc.reads.values()) r[0] = new Date(0).toISOString();
+    await svc.poll();
+    expect(host.record.sent.length).toBe(1);
+    // Back on it, but the user unlinked the PR from both sessions: their unlinks win.
+    branch = "feature";
+    links.worked = { plain: { prs: [], hidden: [URL1] }, "also-here": { prs: [], hidden: [URL1] } };
+    await svc.poll();
+    expect(host.record.sent.length).toBe(1);
+    links.worked = {};
+    // The first hand-over's turn ends, as the app would say.
+    const turn = { id: "t", session_id: "also-here", status: "completed", started_at: "", ended_at: null, usage: null, error: null };
+    await svc.onEvent({ type: "turn_started", session_id: "also-here", turn } as CoreEvent);
+    await svc.onEvent({ type: "turn_completed", session_id: "also-here", turn } as CoreEvent);
+    await svc.poll();
+    expect(host.record.sent.map((m) => m.id)).toEqual(["also-here", "also-here"]);
+  });
+
+  it("keep what a busy session could not take, and hand it over once it is free", async () => {
+    const { world, host, links, svc } = fake();
+    host.state.sessions = [session("s1")];
+    links.prs.s1 = [URL1];
+    await svc.poll();
+    host.state.busy.add("s1");
+    world.reviews.push(review(2, "alice", "CHANGES_REQUESTED", "Rename this"));
+    await svc.poll();
+    expect(host.record.sent).toEqual([]);
+    expect([svc.pending.size, svc.handling.size, svc.sending.size]).toEqual([1, 0, 0]);
+    host.state.busy.delete("s1");
+    await svc.flush("s1");
+    expect(host.record.sent.map((m) => m.text.includes("Rename this"))).toEqual([true]);
+    expect(svc.pending.size).toBe(0);
+  });
+
+  it("hand over after a restart what was found and stored with the baseline before it", async () => {
+    const { world, host, links, svc } = fake();
+    host.state.sessions = [session("s1")];
+    links.prs.s1 = [URL1];
+    await svc.poll();
+    world.reviews.push(review(2, "alice", "CHANGES_REQUESTED", "Rename this"));
+    // The look is recorded, and the daemon stops before handing it over.
+    await check(svc, known(svc));
+    expect(host.collections.get("pr-follows")!.get("o/r#1")).toMatchObject({ unsent: { items: [{ kind: "review", id: 2 }] } });
+    const again = new FollowService(host.api, svc.gh, svc.lib, new Links(host.api), new Tasks());
+    await again.load();
+    await again.poll();
+    expect(host.record.sent.map((m) => m.text.includes("Rename this"))).toEqual([true]);
+    expect(again.follows.get("o/r#1")!.unsent).toBeNull();
+    await again.poll();
+    expect(host.record.sent.length, "once").toBe(1);
   });
 
   it("give a failing Actions job's log tail, without colour codes, capped", async () => {
@@ -635,7 +695,7 @@ describe("PR follow-ups beyond reviews", () => {
       return args[3] === "7" ? { code: 0, stdout: `${lines.join("\n")}\n##[endgroup]\n`, stderr: "" } : { code: 1, stdout: "", stderr: "HTTP 404: Not Found\n" };
     });
     await svc.poll();
-    world.rollup = rollup("FAILURE", run("build", "FAILURE", 7), run("e2e", "TIMED_OUT", 8));
+    world.rollup = rollup("FAILURE", run("build", "FAILURE", 7), run("e2e", "TIMED_OUT", 8), run("sneaky", "FAILURE", 9, { app: "github-actions", repo: "x/other", sha: "aaaaaaa1111" }));
     await svc.poll();
     expect(asked).toEqual([
       ["run", "view", "--job", "7", "--log-failed", "-R", "o/r"],
@@ -647,6 +707,8 @@ describe("PR follow-ups beyond reviews", () => {
     expect(text).not.toContain("line 19\n");
     expect(text).not.toContain("\x1b");
     expect(text).toContain("- e2e: https://github.com/o/r/actions/runs/9/job/8\n  (log unavailable: HTTP 404: Not Found)\n");
+    // A run of another repository, whatever its link says, is only linked: GitHub's check suite decides.
+    expect(text).toContain("- sneaky: https://github.com/o/r/actions/runs/9/job/9\n  (not a GitHub Actions job of this pull request: see its link)\n");
   });
 });
 
