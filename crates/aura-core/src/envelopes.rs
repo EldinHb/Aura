@@ -60,3 +60,166 @@ pub fn validate_setting(key: &str, value: &str) -> anyhow::Result<()> {
     }
     Ok(())
 }
+
+/// What happened to an envelope when it was measured.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Step {
+    /// Nothing to act on.
+    None,
+    /// It crossed the wrap-up threshold: tell the agent to wrap up.
+    WrapUp,
+    /// It reached a cap: stop the sessions in scope.
+    Reached,
+}
+
+/// What a scope has used.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Measure {
+    /// None when a price in scope is unknown.
+    pub used_usd: Option<f64>,
+    pub used_minutes: f64,
+}
+
+/// The share of its caps an envelope has used, in percent, and the measure
+/// that is furthest along; None when no cap can be enforced (only a dollar
+/// cap, with the cost unknown).
+pub fn used_pct(
+    env: &crate::types::Envelope,
+) -> Option<(f64, crate::types::EnvelopeMeasure, f64, f64)> {
+    use crate::types::EnvelopeMeasure;
+    let mut worst: Option<(f64, EnvelopeMeasure, f64, f64)> = None;
+    let mut consider = |pct: f64, m, used, cap| {
+        if worst.is_none_or(|(w, ..)| pct > w) {
+            worst = Some((pct, m, used, cap));
+        }
+    };
+    if let (Some(cap), Some(used), true) = (env.cap_usd, env.used_usd, env.cost_known) {
+        consider(used / cap * 100.0, EnvelopeMeasure::Usd, used, cap);
+    }
+    if let Some(cap) = env.cap_minutes {
+        consider(
+            env.used_minutes / cap * 100.0,
+            EnvelopeMeasure::Minutes,
+            env.used_minutes,
+            cap,
+        );
+    }
+    worst
+}
+
+/// Measure `env` again and move its state: ok → wrap-up at `wrap_pct` (once
+/// per cap value) → reached at 100 %. A reached envelope stays reached until
+/// its caps are raised. A dollar cap with the cost unknown is paused.
+pub fn evaluate(
+    env: &mut crate::types::Envelope,
+    m: Measure,
+    wrap_pct: f64,
+    now: chrono::DateTime<chrono::Utc>,
+) -> Step {
+    use crate::types::EnvelopeState;
+    env.used_usd = m.used_usd;
+    env.cost_known = m.used_usd.is_some();
+    env.used_minutes = m.used_minutes;
+    env.updated_at = now;
+    if env.state == EnvelopeState::Reached {
+        return Step::None;
+    }
+    let Some((pct, ..)) = used_pct(env) else {
+        env.state = EnvelopeState::Paused;
+        return Step::None;
+    };
+    if pct >= 100.0 {
+        env.state = EnvelopeState::Reached;
+        env.reached_at = Some(now);
+        return Step::Reached;
+    }
+    if pct >= wrap_pct && env.wrap_up_sent_at.is_none() {
+        env.state = EnvelopeState::WrapUp;
+        env.wrap_up_sent_at = Some(now);
+        return Step::WrapUp;
+    }
+    env.state = if env.wrap_up_sent_at.is_some() {
+        EnvelopeState::WrapUp
+    } else {
+        EnvelopeState::Ok
+    };
+    Step::None
+}
+
+/// The wrap-up message (target-flow-addendum §4.2).
+pub fn wrap_up_message(env: &crate::types::Envelope, wrap_pct: f64) -> String {
+    let what = match used_pct(env) {
+        Some((_, crate::types::EnvelopeMeasure::Usd, used, cap)) => {
+            format!("${used:.2} of ${cap:.2}")
+        }
+        Some((_, crate::types::EnvelopeMeasure::Minutes, used, cap)) => {
+            format!("{used:.0} of {cap:.0} min")
+        }
+        None => "most of the budget".into(),
+    };
+    format!(
+        "{}{what} used. Wrap up: finish the current step, commit, and report what is done \
+         and what remains. Do not start new work.",
+        crate::prompts::aura_header(&format!("Envelope {wrap_pct:.0}%"))
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::types::{Envelope, EnvelopeScope, EnvelopeState};
+
+    fn env(cap_usd: Option<f64>, cap_minutes: Option<f64>) -> Envelope {
+        Envelope {
+            id: "e".into(),
+            scope: EnvelopeScope::Session {
+                session_id: "s".into(),
+            },
+            cap_usd,
+            cap_minutes,
+            used_usd: Some(0.0),
+            used_minutes: 0.0,
+            cost_known: true,
+            state: EnvelopeState::Ok,
+            wrap_up_sent_at: None,
+            reached_at: None,
+            updated_at: crate::now(),
+        }
+    }
+
+    fn at(e: &mut Envelope, usd: Option<f64>, minutes: f64) -> Step {
+        let m = Measure {
+            used_usd: usd,
+            used_minutes: minutes,
+        };
+        evaluate(e, m, 80.0, crate::now())
+    }
+
+    #[test]
+    fn wrap_up_once_at_80_then_reached_at_100() {
+        let mut e = env(Some(5.0), None);
+        assert_eq!(at(&mut e, Some(3.9), 0.0), Step::None);
+        assert_eq!(e.state, EnvelopeState::Ok);
+        assert_eq!(at(&mut e, Some(4.0), 0.0), Step::WrapUp);
+        assert_eq!(at(&mut e, Some(4.5), 0.0), Step::None, "only once per cap");
+        assert_eq!(e.state, EnvelopeState::WrapUp);
+        assert!(wrap_up_message(&e, 80.0).contains("$4.50 of $5.00 used"));
+        assert_eq!(at(&mut e, Some(5.02), 0.0), Step::Reached);
+        assert_eq!(e.state, EnvelopeState::Reached);
+        assert_eq!(at(&mut e, Some(6.0), 0.0), Step::None, "stays reached");
+    }
+
+    #[test]
+    fn the_furthest_cap_counts_and_an_unknown_price_pauses_a_dollar_cap() {
+        let mut e = env(Some(10.0), Some(60.0));
+        assert_eq!(at(&mut e, Some(1.0), 50.0), Step::WrapUp);
+        assert!(wrap_up_message(&e, 80.0).contains("50 of 60 min"));
+        // Unpriced: the time cap still holds.
+        assert_eq!(at(&mut e, None, 61.0), Step::Reached);
+
+        let mut usd_only = env(Some(1.0), None);
+        assert_eq!(at(&mut usd_only, None, 500.0), Step::None);
+        assert_eq!(usd_only.state, EnvelopeState::Paused);
+        assert!(!usd_only.cost_known);
+    }
+}

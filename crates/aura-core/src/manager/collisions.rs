@@ -20,6 +20,9 @@ impl Manager {
         Ok(vec![])
     }
 
+    /// The B2 tick: repositories not recomputed for 5 minutes are.
+    pub(super) fn collisions_tick(&self) {}
+
     /// Recompute a repository's collisions now (`collision.refresh`).
     pub async fn collision_refresh(&self, repo_root: &str) -> Result<Vec<Collision>> {
         let _ = repo_root;

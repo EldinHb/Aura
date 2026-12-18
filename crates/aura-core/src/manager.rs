@@ -187,7 +187,6 @@ struct Inner {
     attachments_dir: Mutex<Option<std::path::PathBuf>>,
     // The B2 track's state (target-flow-addendum §3-5).
     airlock: Mutex<airlock::State>,
-    #[allow(dead_code)]
     envelopes: Mutex<envelopes::State>,
     #[allow(dead_code)]
     collisions: Mutex<collisions::State>,
@@ -2498,7 +2497,9 @@ impl Manager {
         if !replaying {
             match &ev {
                 Event::ItemCompleted { item, .. } => self.airlock_on_item_completed(&sid, item),
-                Event::Usage { .. } | Event::TurnCompleted { .. } => self.envelopes_on_usage(&sid),
+                Event::Usage { .. } | Event::TurnStarted { .. } | Event::TurnCompleted { .. } => {
+                    self.envelopes_on_usage(&sid, &ev)
+                }
                 _ => {}
             }
         }
