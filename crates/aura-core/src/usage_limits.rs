@@ -65,7 +65,7 @@ fn from_message(message: &str, now: DateTime<Utc>) -> Option<DateTime<Utc>> {
             r"(?i)\b(?:try again|resets?) in\s+",
             r"(?:(\d+)\s*d(?:ays?)?\s*)?",
             r"(?:(\d+)\s*h(?:ours?)?\s*)?",
-            r"(?:(\d+)\s*m(?:in(?:utes?)?)?\s*)?",
+            r"(?:(\d+)\s*m(?:in(?:ute)?s?)?\s*)?",
             r"(?:(\d+)\s*s(?:econds?)?)?\b"
         ))
         .unwrap()
@@ -175,6 +175,7 @@ fn cli_reset_clocks() {
         at("Quota exceeded. Try again in 2h 13m"),
         now + Duration::minutes(133)
     );
+    assert_eq!(at("try again in 15 mins"), now + Duration::minutes(15));
     assert!(!hard_limit(
         "429 rate_limit_error: overloaded, try again in 1m"
     ));
