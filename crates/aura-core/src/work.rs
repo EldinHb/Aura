@@ -97,18 +97,101 @@ pub fn test_patterns(raw: Option<&str>) -> Vec<String> {
         })
 }
 
-/// The simple commands of a shell command line: split at `&&`, `||`, `;`,
-/// `|` and new lines, with leading `VAR=value` assignments dropped.
-fn simple_commands(command: &str) -> Vec<Vec<&str>> {
-    command
-        .split(['\n', ';', '|', '&'])
-        .map(|part| {
-            part.split_whitespace()
-                .skip_while(|w| w.contains('=') && !w.starts_with('-') && !w.starts_with('='))
-                .collect::<Vec<_>>()
-        })
-        .filter(|words| !words.is_empty())
-        .collect()
+/// Shells whose `-c` script is read for the commands it runs.
+const SHELLS: &[&str] = &["sh", "bash", "zsh", "dash", "ksh", "fish"];
+/// Words before a program that only run it: `env`, `command`, …
+const RUNNERS: &[&str] = &["env", "command", "exec", "time", "nohup"];
+
+/// A shell command line split into simple commands (at unquoted `;`, `&`,
+/// `|` and new lines), each as its words with quotes and escapes removed.
+fn split_line(line: &str) -> Vec<Vec<String>> {
+    let mut out = vec![];
+    let mut words: Vec<String> = vec![];
+    let mut word = String::new();
+    let mut in_word = false;
+    let mut quote: Option<char> = None;
+    let mut chars = line.chars().peekable();
+    let end_word = |words: &mut Vec<String>, word: &mut String, in_word: &mut bool| {
+        if *in_word {
+            words.push(std::mem::take(word));
+            *in_word = false;
+        }
+    };
+    while let Some(c) = chars.next() {
+        match (quote, c) {
+            (Some('\''), '\'') | (Some('"'), '"') => quote = None,
+            (Some('"'), '\\') => {
+                if let Some(n) = chars.next() {
+                    word.push(n);
+                }
+            }
+            (Some(_), c) => word.push(c),
+            (None, '\'' | '"') => {
+                quote = Some(c);
+                in_word = true;
+            }
+            (None, '\\') => {
+                if let Some(n) = chars.next() {
+                    word.push(n);
+                    in_word = true;
+                }
+            }
+            (None, ';' | '&' | '|' | '\n') => {
+                end_word(&mut words, &mut word, &mut in_word);
+                if !words.is_empty() {
+                    out.push(std::mem::take(&mut words));
+                }
+            }
+            (None, c) if c.is_whitespace() => end_word(&mut words, &mut word, &mut in_word),
+            (None, c) => {
+                word.push(c);
+                in_word = true;
+            }
+        }
+    }
+    end_word(&mut words, &mut word, &mut in_word);
+    if !words.is_empty() {
+        out.push(words);
+    }
+    out
+}
+
+/// The simple commands a command line runs: shell wrappers (`bash -lc
+/// '…'`, `/bin/sh -c "…"`) are replaced by the commands of their script,
+/// leading `VAR=value` assignments and runners (`env`, `command`, …) are
+/// dropped, and the program is named without its directory.
+fn simple_commands(command: &str) -> Vec<Vec<String>> {
+    fn expand(line: &str, depth: u32, out: &mut Vec<Vec<String>>) {
+        for words in split_line(line) {
+            let mut words: Vec<String> = words
+                .into_iter()
+                .skip_while(|w| {
+                    (w.contains('=') && !w.starts_with('-') && !w.starts_with('='))
+                        || RUNNERS.contains(&w.rsplit('/').next().unwrap_or(w))
+                })
+                .collect();
+            let Some(first) = words.first_mut() else {
+                continue;
+            };
+            if let Some(base) = first.rsplit('/').next().map(str::to_string) {
+                *first = base;
+            }
+            if depth < 4 && SHELLS.contains(&words[0].as_str()) {
+                let script = words
+                    .iter()
+                    .position(|w| w.starts_with('-') && !w.starts_with("--") && w.contains('c'))
+                    .and_then(|i| words.get(i + 1));
+                if let Some(script) = script {
+                    expand(&script.clone(), depth + 1, out);
+                    continue;
+                }
+            }
+            out.push(words);
+        }
+    }
+    let mut out = vec![];
+    expand(command, 0, &mut out);
+    out
 }
 
 /// Whether one of `command`'s simple commands starts with the words of
@@ -120,9 +203,14 @@ fn runs(command: &str, pattern: &str) -> bool {
     }
     simple_commands(command).iter().any(|words| {
         words.len() >= want.len()
-            && words[..want.len()] == want[..]
+            && words[..want.len()].iter().zip(&want).all(|(a, b)| a == b)
             && !(want == ["test"] && words.get(1).is_some_and(|w| w.starts_with('-')))
     })
+}
+
+/// Whether one of `command`'s simple commands is `program` (its words).
+pub fn runs_command(command: &str, program: &str) -> bool {
+    runs(command, program)
 }
 
 /// Whether `command` runs tests, by the patterns of `work.test_patterns`.
@@ -510,14 +598,29 @@ pub enum Origin {
 pub fn command_of(item: &Item) -> Option<String> {
     match item.data.get("command")? {
         serde_json::Value::String(c) => Some(c.clone()),
+        // An argv: quoted, so a shell's `-c` script stays one word.
         serde_json::Value::Array(parts) => Some(
             parts
                 .iter()
                 .filter_map(|p| p.as_str())
+                .map(shell_quote)
                 .collect::<Vec<_>>()
                 .join(" "),
         ),
         _ => None,
+    }
+}
+
+/// `word` as one shell word.
+fn shell_quote(word: &str) -> String {
+    if !word.is_empty()
+        && word
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || "-_./=:@%+,".contains(c))
+    {
+        word.to_string()
+    } else {
+        format!("'{}'", word.replace('\'', "'\\''"))
     }
 }
 
@@ -617,5 +720,39 @@ pub fn event_facts(
             }
         },
         _ => {}
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn commands_are_matched_inside_shell_wrappers_and_quotes() {
+        let patterns = test_patterns(None);
+        for test in [
+            "cargo test -p x",
+            "bash -lc 'cd crates && cargo test'",
+            "/bin/sh -c \"RUST_LOG=1 cargo   test\"",
+            "zsh -lc \"env CI=1 pnpm test\"",
+            "/usr/bin/env pytest -q",
+        ] {
+            assert!(is_test_command(test, &patterns), "{test}");
+        }
+        for not in [
+            "test -f Cargo.toml",
+            "echo 'cargo test'",
+            "grep -r \"go test\" .",
+        ] {
+            assert!(!is_test_command(not, &patterns), "{not}");
+        }
+        assert!(is_outward_command(
+            "bash -lc 'git add -A && git push -u origin x'"
+        ));
+        assert!(!is_outward_command("echo git push"));
+        let argv = Item::new("s", None, ItemKind::CommandExec).with_data(
+            serde_json::json!({"command": ["/bin/zsh", "-lc", "gh pr comment 7 --body 'ok'"]}),
+        );
+        assert!(is_outward_command(&command_of(&argv).unwrap()));
     }
 }
