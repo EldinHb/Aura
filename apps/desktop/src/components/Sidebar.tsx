@@ -12,6 +12,7 @@ import { acceptAll } from "../state/workQueue";
 import { useWorkSettings } from "../state/workSettings";
 import { itemLabel } from "../views/transcript/format";
 import { attentionLabel } from "./WorkspaceSwitcher";
+import { RecapStrip } from "../views/work/RecapStrip";
 import { folderOf } from "../lib/sessionFolder";
 import type { Session } from "../gen";
 import { basename, relTime } from "../lib/platform";
@@ -689,6 +690,7 @@ export function Sidebar() {
               +
             </button>
           </div>
+          {tab === "sessions" && <RecapStrip />}
           <div className={clsx("session-list", dragging && "dragging")} ref={listRef} id="sidebar-session-list" role="tabpanel" aria-labelledby={`sidebar-tab-${tab}`}>
             {groups.length === 0 && <EmptyList tab={tab} filter={filter} />}
             {groups.map(([group, list]) => {

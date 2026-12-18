@@ -46,6 +46,10 @@ import { registerComputerCommands } from "./commands/computers";
 import { registerWorkCommands } from "./commands/work";
 import { QueuePill } from "./views/work/QueuePill";
 import { useWorkSettingsSync } from "./state/workSettings";
+import { useWorkViewsSync } from "./state/workViews";
+import { useComeback } from "./state/recap";
+import { startWorkNotifications } from "./state/workNotify";
+import { hasWorkState } from "./state/work";
 import { RemoteUnavailable } from "./components/RemoteUnavailable";
 
 const params = new URLSearchParams(location.search);
@@ -66,6 +70,10 @@ export default function App() {
   useMarkViewedSeen();
   // notify.*, sound.ready, sidebar.jk_opens and the work.* settings, from this computer's daemon.
   useWorkSettingsSync();
+  // Staged actions, envelopes and collisions of the computer shown.
+  useWorkViewsSync();
+  // The recap strip or the Handover screen after time away (main window only).
+  useComeback(windowMode !== "session");
   const inbox = useInboxCount();
   const connection = useStore((s) => s.connection);
   const connectionError = useStore((s) => s.connectionError);
@@ -164,6 +172,9 @@ export default function App() {
       unlisten?.();
     };
   }, []);
+
+  // Work changes: OS notifications with a click target, sounds, the cleanup offer after a merge (main window only).
+  useEffect(() => (windowMode === "session" ? undefined : startWorkNotifications()), []);
 
   // Remote computers: connected in the background, shown on switching (main window only).
   useEffect(() => {
@@ -300,10 +311,15 @@ function SessionPane({ sessionId }: { sessionId: string }) {
 }
 
 let lastNotified = 0;
+/**
+ * Notifications from a daemon from before work states: approvals, questions and finished
+ * turns. A daemon with work states says what to notify itself (see state/workNotify.ts).
+ */
 async function notifyIfNeeded(ev: Event) {
   const st = useStore.getState();
   if (!st.settings.notifications) return;
   if (ev.type !== "approval_requested" && ev.type !== "user_input_requested" && ev.type !== "turn_completed") return;
+  if (st.sessions[ev.session_id] && hasWorkState(st.sessions[ev.session_id])) return;
   if (ev.type === "turn_completed" && ev.turn.status !== "completed") return;
   const focused = document.hasFocus();
   if (focused && ev.type === "turn_completed") return;

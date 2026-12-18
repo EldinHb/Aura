@@ -13,6 +13,12 @@ import type {
   ProviderInfo,
   ProviderKind,
   SearchHit,
+  AirlockAction,
+  AirlockStatus,
+  Collision,
+  Envelope,
+  EnvelopeRaise,
+  EnvelopeScope,
   Recap,
   Session,
   TurnResult,
@@ -518,6 +524,35 @@ export class RpcClient {
   /** What happened to the leaders since `since` (RFC 3339), the latest change per session. */
   workRecap(since: string) {
     return this.call<Recap>("work.recap", { since });
+  }
+  /** Staged and decided external actions (the Airlock), by session, leader or status. */
+  airlockList(filter: { session_id?: string; leader_id?: string; status?: AirlockStatus } = {}) {
+    return this.call<AirlockAction[]>("airlock.list", filter);
+  }
+  /** Run a staged action as it was staged: `fingerprint` must still match (else `stale`). Aura's window only. */
+  airlockConfirm(id: string, fingerprint: string) {
+    return this.call<AirlockAction>("airlock.confirm", { id, fingerprint });
+  }
+  airlockDecline(id: string, note: string | null) {
+    return this.call<AirlockAction>("airlock.decline", { id, note });
+  }
+  /** Stage a stale action again from its argv: a new card. */
+  airlockRestage(id: string) {
+    return this.call<AirlockAction>("airlock.restage", { id });
+  }
+  envelopeList() {
+    return this.call<Envelope[]>("envelope.list", {});
+  }
+  /** Set the caps of `scope`; null clears a cap, absent leaves it. */
+  envelopeSet(scope: EnvelopeScope, caps: { cap_usd?: number | null; cap_minutes?: number | null }) {
+    return this.call<Envelope | null>("envelope.set", { scope, ...caps });
+  }
+  /** Raise a reached envelope and, with `resume`, continue the sessions it stopped. */
+  envelopeRaise(raise: EnvelopeRaise) {
+    return this.call<Envelope>("envelope.raise", raise);
+  }
+  collisionList(filter: { repo_root?: string; session_id?: string } = {}) {
+    return this.call<Collision[]>("collision.list", filter);
   }
   setArchived(id: string, archived: boolean) {
     return this.call<Session>("session.set_archived", { id, archived });

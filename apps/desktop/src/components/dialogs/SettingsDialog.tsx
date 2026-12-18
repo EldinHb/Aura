@@ -13,6 +13,7 @@ import { useGroups } from "../../state/groups";
 import { ModSettingsTab, ModsSettings, useModSettingsTabs } from "../../mods/ModsSettings";
 import { MAX_SOUND_FILE, SOUND_CHOICES, playSound } from "../../lib/sound";
 import { AcpApprovals } from "./AcpApprovals";
+import { WorkSettingsSection } from "./WorkSettingsSection";
 import { SpecialistsTab } from "./SpecialistsTab";
 import { RemoteTab } from "./RemoteTab";
 import { AutonomyPicker } from "../AutonomyPicker";
@@ -329,6 +330,7 @@ function GeneralTab() {
       </div>
       <IdleAgentsField />
       <WaitingSoundField />
+      <WorkSettingsSection />
       <div className="field">
         <label>Default directory</label>
         <input type="text" value={settings.defaultCwd} placeholder="~/Projects" onChange={(e) => set("defaultCwd", e.target.value)} />

@@ -1267,3 +1267,10 @@ input[type=checkbox], input[type=radio] { accent-color: var(--md-primary); }
 .later-now { margin: 0 0 8px; }
 .fix-hint { font-size: var(--fs-label-m); }
 .queue-pill { position: absolute; top: 44px; left: 50%; transform: translateX(-50%); z-index: 5; display: flex; align-items: center; gap: 6px; padding: 2px 8px; border-radius: var(--shape-full); background: var(--md-secondary-container); color: var(--md-on-secondary-container); box-shadow: var(--elev-1); font-size: var(--fs-label-m); }
+.work-settings { display: grid; gap: 4px; }
+.work-settings .check-row { margin: 2px 0; }
+.work-settings .hint-line { font-size: 11px; margin: -2px 0 6px 24px; }
+.recap-strip { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin: 4px 8px; padding: 6px 10px; border-radius: var(--shape-lg); background: var(--md-secondary-container); color: var(--md-on-secondary-container); font-size: var(--fs-label-m); }
+.recap-strip .recap-since { font-weight: 600; }
+.recap-strip .chip[aria-pressed="true"] { border-color: currentColor; font-weight: 600; }
+.recap-strip .spacer { flex: 1; }

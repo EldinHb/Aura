@@ -160,6 +160,8 @@ export type AppState = {
   inspectorOpen: boolean;
   sidebarCollapsed: boolean;
   sidebarFilter: string;
+  /** The recap strip's count the user clicked: the Sessions tab lists only these leaders until cleared. */
+  sidebarOnly: { label: string; ids: string[] } | null;
   showArchived: boolean;
   /** highlighted item in the transcript (keyboard navigation) */
   cursorItemId: string | null;
@@ -238,6 +240,7 @@ export type AppState = {
   setInspectorOpen: (open: boolean) => void;
   setSidebarCollapsed: (c: boolean) => void;
   setSidebarFilter: (q: string) => void;
+  setSidebarOnly: (only: AppState["sidebarOnly"]) => void;
   setShowArchived: (v: boolean) => void;
   setCursorItem: (id: string | null) => void;
   setSidebarCursor: (id: string | null) => void;
@@ -281,6 +284,8 @@ export type UiSettings = {
   waitingSoundWhenViewing: boolean;
   /** Check for a new version at startup and every 6 hours (release builds). */
   autoCheckUpdates: boolean;
+  /** Start at the Desk when something needs the user (this window's choice). */
+  deskHome: boolean;
 };
 
 export const defaultSettings: UiSettings = {
@@ -301,6 +306,7 @@ export const defaultSettings: UiSettings = {
   waitingSoundFile: null,
   waitingSoundWhenViewing: false,
   autoCheckUpdates: true,
+  deskHome: true,
 };
 
 export function emptyTranscript(): Transcript {
@@ -517,6 +523,7 @@ export const useStore = create<AppState>((set, get) => ({
   inspectorOpen: true,
   sidebarCollapsed: false,
   sidebarFilter: "",
+  sidebarOnly: null,
   showArchived: false,
   cursorItemId: null,
   sidebarCursor: null,
@@ -788,6 +795,7 @@ export const useStore = create<AppState>((set, get) => ({
   setInspectorOpen: (inspectorOpen) => set({ inspectorOpen }),
   setSidebarCollapsed: (sidebarCollapsed) => set({ sidebarCollapsed }),
   setSidebarFilter: (sidebarFilter) => set({ sidebarFilter }),
+  setSidebarOnly: (sidebarOnly) => set({ sidebarOnly }),
   setShowArchived: (showArchived) => set({ showArchived }),
   setCursorItem: (cursorItemId) => set({ cursorItemId }),
   setSidebarCursor: (sidebarCursor) => set({ sidebarCursor }),
@@ -1217,7 +1225,7 @@ function memo<T>(key: string, deps: unknown[], compute: () => T): T {
 const memos = new Map<string, { deps: unknown[]; value: unknown }>();
 
 /** What the sidebar's lists are built from; nothing else changes them. */
-const listInputs = (st: AppState) => [st.sessions, st.sessionOrder, st.sidebarFilter, st.showArchived, st.collapsedGroups, st.workspaces, st.activeWorkspace];
+const listInputs = (st: AppState) => [st.sessions, st.sessionOrder, st.sidebarFilter, st.sidebarOnly, st.showArchived, st.collapsedGroups, st.workspaces, st.activeWorkspace];
 
 function sectionsOf(st: AppState, withCollapsed: boolean, tab: SidebarTab | null, scoped: boolean): [string, Session[]][] {
   return memo(`sections:${withCollapsed}:${tab}:${scoped}`, listInputs(st), () => buildSections(st, withCollapsed, tab, scoped));
@@ -1233,6 +1241,7 @@ function buildSections(st: AppState, withCollapsed: boolean, tab: SidebarTab | n
     if (!s || (!st.showArchived && s.archived)) continue;
     if (forest.leaderOf(s) !== s || (forest.scheduledTaskOf(s) ? "scheduled" : "sessions") !== tab) continue;
     if (scoped && !inActiveWorkspace(st, s)) continue;
+    if (scoped && tab === "sessions" && st.sidebarOnly && !st.sidebarOnly.ids.includes(s.id)) continue;
     if (q && !matchesFilter(s, q) && !forest.descendantsOf(s.id).some((w) => (st.showArchived || !w.archived) && matchesFilter(w, q)) && !matchesLinked(s, q, st.sessions)) continue;
     shown.push(s);
   }

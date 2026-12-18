@@ -20,6 +20,12 @@ export type WorkSettings = {
   /** 0: never. */
   "work.done_archive_days": number;
   "work.test_patterns": string[];
+  /** Hours away after which the Handover screen shows instead of the recap strip; 0: never. */
+  "handover.after_hours": number;
+  /** Warn about worktrees that change the same files. */
+  "collision.enabled": boolean;
+  /** Notify when an agent's push, PR or comment is staged for the user. */
+  "notify.airlock": boolean;
 };
 
 export const TEST_PATTERNS_DEFAULT = ["test", "pytest", "jest", "vitest", "cargo test", "cargo nextest", "go test", "dotnet test", "mvn test", "gradle test", "npm run test", "pnpm test", "yarn test", "bun test"];
@@ -33,6 +39,9 @@ export const workSettingsDefaults: WorkSettings = {
   "sidebar.jk_opens": false,
   "work.done_archive_days": 7,
   "work.test_patterns": TEST_PATTERNS_DEFAULT,
+  "handover.after_hours": 3,
+  "collision.enabled": true,
+  "notify.airlock": true,
 };
 
 type Key = keyof WorkSettings;
@@ -45,7 +54,7 @@ export function parseWorkSetting<K extends Key>(key: K, raw: string | null): Wor
   if (typeof fallback === "boolean") return (raw === "true" ? true : raw === "false" ? false : fallback) as WorkSettings[K];
   if (typeof fallback === "number") {
     const n = Number(raw.trim());
-    return (Number.isInteger(n) && n >= 0 ? n : fallback) as WorkSettings[K];
+    return (raw.trim() !== "" && Number.isFinite(n) && n >= 0 ? n : fallback) as WorkSettings[K];
   }
   if (Array.isArray(fallback)) {
     try {
