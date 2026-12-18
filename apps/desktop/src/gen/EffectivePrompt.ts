@@ -19,4 +19,10 @@ text: string,
  * a session in the terminal view, whose agent keeps the prompt it was
  * opened with.
  */
-pending: boolean, };
+pending: boolean, 
+/**
+ * The agent resumed a conversation that keeps the system prompt it
+ * began with (ACP agents do), so this one reaches it only in a new
+ * conversation.
+ */
+new_conversation: boolean, };

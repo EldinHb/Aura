@@ -108,7 +108,9 @@ export function SystemPromptDialog({ sessionId, view: initialView = "session" }:
           ) : (
             <>
               <p className={clsx("prompt-note", effective.pending ? "warn" : "dim")}>
-                {effective.pending
+                {effective.new_conversation
+                  ? "The agent resumed a conversation that keeps the prompt it began with; this one applies to a new conversation."
+                  : effective.pending
                   ? "The agent is running with an earlier version of this prompt; this one applies from its next start."
                   : session?.mode === "terminal"
                     ? "As the current settings make it. In the terminal view the agent keeps the prompt it was opened with until the session is switched to that view again."

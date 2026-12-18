@@ -1,14 +1,21 @@
 //! Conditional blocks in the prompts the user writes:
 //! `{{#if orchestrator}}…{{/if}}` keeps its text only for an orchestrator,
 //! `{{#unless load_balancer}}…{{/unless}}` only while the load balancer is
-//! off. Blocks nest. A tag alone on its line takes the line with it, so a
-//! block that drops out leaves no empty line behind.
+//! off. Blocks nest, up to [`MAX_DEPTH`] deep. A tag alone on its line takes
+//! the line with it, and a block that drops out takes a blank line with it,
+//! so it leaves no gap behind. Fenced code blocks are left alone.
 //!
-//! A block with a condition Aura does not know, and a tag that is not closed,
-//! stay in the prompt as written; [`check`] names them for the Prompts tab.
+//! A tag sits on one line and holds no `{{`. Anything that looks like a tag
+//! but is not one, a block with a condition Aura does not know or cannot
+//! read, a tag that opens or closes nothing and blocks nested too deep all
+//! stay in the prompt as written, and [`evaluate`] names them.
 use serde::{Deserialize, Serialize};
+use std::collections::HashSet;
 use std::ops::Range;
 use ts_rs::TS;
+
+/// How deep blocks may nest; deeper ones are left as written.
+pub const MAX_DEPTH: usize = 16;
 
 /// What the conditions of a prompt are evaluated against: the session the
 /// agent starts for.
@@ -28,20 +35,60 @@ pub struct PromptContext {
     pub agent: String,
 }
 
-impl PromptContext {
-    /// Whether `cond` holds; `None` when Aura does not know the condition.
-    fn holds(&self, cond: &str) -> Option<bool> {
-        match cond {
-            "orchestrator" => Some(self.orchestrator),
-            "worker" => Some(self.worker),
-            "feature_owner" => Some(self.feature_owner),
-            "load_balancer" => Some(self.load_balancer),
-            c => {
-                let key = c.strip_prefix("agent=")?.trim();
-                (!key.is_empty())
-                    .then(|| key == self.agent || self.agent.strip_prefix("acp:") == Some(key))
+/// What Aura makes of a block's condition.
+enum Cond {
+    Known,
+    /// Reads like a condition, but not one Aura knows.
+    Unknown,
+    /// Not a condition at all, such as an empty or odd agent key.
+    Malformed,
+}
+
+fn is_ident(s: &str) -> bool {
+    s.chars()
+        .next()
+        .is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
+        && s.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+}
+
+fn classify(cond: &str) -> Cond {
+    match cond {
+        "orchestrator" | "worker" | "feature_owner" | "load_balancer" => Cond::Known,
+        c => match c.strip_prefix("agent=") {
+            Some(key)
+                if key
+                    .chars()
+                    .next()
+                    .is_some_and(|c| c.is_ascii_alphanumeric())
+                    && key
+                        .chars()
+                        .all(|c| c.is_ascii_alphanumeric() || "_.:-".contains(c)) =>
+            {
+                Cond::Known
             }
+            Some(_) => Cond::Malformed,
+            None if is_ident(c) => Cond::Unknown,
+            None => Cond::Malformed,
+        },
+    }
+}
+
+impl PromptContext {
+    /// Whether `cond` holds; `None` when it is no condition Aura knows.
+    fn holds(&self, cond: &str) -> Option<bool> {
+        if !matches!(classify(cond), Cond::Known) {
+            return None;
         }
+        Some(match cond {
+            "orchestrator" => self.orchestrator,
+            "worker" => self.worker,
+            "feature_owner" => self.feature_owner,
+            "load_balancer" => self.load_balancer,
+            c => {
+                let key = c.strip_prefix("agent=").unwrap_or_default();
+                key == self.agent || self.agent.strip_prefix("acp:") == Some(key)
+            }
+        })
     }
 }
 
@@ -76,46 +123,35 @@ enum Tag {
     Close(Kind),
 }
 
-/// The next tag at or after `from`, with its span: widened to its whole line
-/// when nothing else is on it.
-fn next_tag(src: &str, mut from: usize) -> Option<(Range<usize>, Tag)> {
-    loop {
-        let start = from + src[from..].find("{{")?;
-        let rest = &src[start + 2..];
-        let end_rel = rest.find("}}");
-        let parsed = end_rel.and_then(|e| {
-            let inner = &rest[..e];
-            let tag = if let Some(c) = inner.strip_prefix("#if ") {
-                Tag::Open(Kind::If, c.trim().to_string())
-            } else if let Some(c) = inner.strip_prefix("#unless ") {
-                Tag::Open(Kind::Unless, c.trim().to_string())
-            } else if inner.trim() == "/if" {
-                Tag::Close(Kind::If)
-            } else if inner.trim() == "/unless" {
-                Tag::Close(Kind::Unless)
-            } else {
-                return None;
-            };
-            Some((start + 2 + e + 2, tag))
-        });
-        let Some((end, tag)) = parsed else {
-            from = start + 2;
-            continue;
-        };
-        let line_start = src[..start].rfind('\n').map_or(0, |i| i + 1);
-        let before_blank = src[line_start..start]
-            .chars()
-            .all(|c| c == ' ' || c == '\t');
-        let after = &src[end..];
-        let line_end = after.find('\n').map_or(src.len(), |i| end + i + 1);
-        let after_blank = src[end..line_end].trim().is_empty();
-        let span = if before_blank && after_blank {
-            line_start..line_end
-        } else {
-            start..end
-        };
-        return Some((span, tag));
+/// The tag between `{{` and `}}`, if `inner` is one.
+fn tag(inner: &str) -> Option<Tag> {
+    if inner.contains("{{") {
+        return None;
     }
+    let open = |rest: &str, kind| {
+        let cond = rest.trim();
+        (rest.starts_with(' ') && !cond.is_empty()).then(|| Tag::Open(kind, cond.to_string()))
+    };
+    if let Some(rest) = inner.strip_prefix("#if") {
+        open(rest, Kind::If)
+    } else if let Some(rest) = inner.strip_prefix("#unless") {
+        open(rest, Kind::Unless)
+    } else {
+        match inner.trim_end() {
+            "/if" => Some(Tag::Close(Kind::If)),
+            "/unless" => Some(Tag::Close(Kind::Unless)),
+            _ => None,
+        }
+    }
+}
+
+/// The fence a line opens or closes, as (character, length), when it is one.
+fn fence(line: &str) -> Option<(char, usize)> {
+    let indent = line.len() - line.trim_start_matches(' ').len();
+    let rest = &line[indent..];
+    let c = rest.chars().next().filter(|c| *c == '`' || *c == '~')?;
+    let n = rest.chars().take_while(|x| *x == c).count();
+    (indent <= 3 && n >= 3).then_some((c, n))
 }
 
 struct Frame {
@@ -126,145 +162,239 @@ struct Frame {
     nodes: Vec<Node>,
 }
 
-fn parse(src: &str) -> (Vec<Node>, Vec<String>) {
-    let mut root = vec![];
-    let mut stack: Vec<Frame> = vec![];
-    let mut problems = vec![];
-    let mut cursor = 0;
-    while let Some((span, tag)) = next_tag(src, cursor) {
-        if span.start > cursor {
-            stack
-                .last_mut()
-                .map_or(&mut root, |f| &mut f.nodes)
-                .push(Node::Text(cursor..span.start));
+struct Parser {
+    root: Vec<Node>,
+    stack: Vec<Frame>,
+    warnings: Vec<String>,
+    seen: HashSet<String>,
+    /// Opening tags past [`MAX_DEPTH`] not yet closed: their blocks are text.
+    too_deep: usize,
+    /// Where the text not yet in a node starts.
+    cursor: usize,
+}
+
+impl Parser {
+    fn warn(&mut self, w: String) {
+        if self.seen.insert(w.clone()) {
+            self.warnings.push(w);
         }
+    }
+
+    fn nodes(&mut self) -> &mut Vec<Node> {
+        self.stack
+            .last_mut()
+            .map_or(&mut self.root, |f| &mut f.nodes)
+    }
+
+    fn text_to(&mut self, end: usize) {
+        if end > self.cursor {
+            let r = self.cursor..end;
+            self.nodes().push(Node::Text(r));
+        }
+        self.cursor = end;
+    }
+
+    fn tag(&mut self, span: Range<usize>, tag: Tag) {
+        self.text_to(span.start);
+        let deep = self.too_deep > 0 || self.stack.len() >= MAX_DEPTH;
         match tag {
-            Tag::Open(kind, cond) => stack.push(Frame {
-                kind,
-                cond,
-                start: span.start,
-                body_start: span.end,
-                nodes: vec![],
-            }),
-            Tag::Close(kind) if stack.last().is_some_and(|f| f.kind == kind) => {
-                let f = stack.pop().expect("checked above");
-                let block = Node::Block {
+            Tag::Open(..) if deep => {
+                self.warn(format!(
+                    "blocks nested deeper than {MAX_DEPTH} are left as written"
+                ));
+                self.too_deep += 1;
+                return;
+            }
+            Tag::Close(_) if self.too_deep > 0 => {
+                self.too_deep -= 1;
+                return;
+            }
+            Tag::Open(kind, cond) => {
+                match classify(&cond) {
+                    Cond::Known => {}
+                    Cond::Unknown => self.warn(format!(
+                        "unknown condition `{cond}`: the block is left as written"
+                    )),
+                    Cond::Malformed => self.warn(format!(
+                        "`{cond}` is not a condition: the block is left as written"
+                    )),
+                }
+                self.stack.push(Frame {
+                    kind,
+                    cond,
+                    start: span.start,
+                    body_start: span.end,
+                    nodes: vec![],
+                });
+            }
+            Tag::Close(kind) if self.stack.last().is_some_and(|f| f.kind == kind) => {
+                let f = self.stack.pop().expect("checked above");
+                self.nodes().push(Node::Block {
                     kind,
                     cond: f.cond,
                     span: f.start..span.end,
                     body: f.nodes,
-                };
-                stack
-                    .last_mut()
-                    .map_or(&mut root, |f| &mut f.nodes)
-                    .push(block);
+                });
             }
             Tag::Close(kind) => {
-                problems.push(format!("`{{{{/{}}}}}` closes no block", kind.name()));
-                stack
-                    .last_mut()
-                    .map_or(&mut root, |f| &mut f.nodes)
-                    .push(Node::Text(span.clone()));
+                self.warn(format!("`{{{{/{}}}}}` closes no block", kind.name()));
+                return;
             }
         }
-        cursor = span.end;
+        self.cursor = span.end;
     }
-    if cursor < src.len() {
-        stack
-            .last_mut()
-            .map_or(&mut root, |f| &mut f.nodes)
-            .push(Node::Text(cursor..src.len()));
+
+    /// The tags on one line starting at `at`, outside fenced code.
+    fn line(&mut self, at: usize, line: &str) {
+        let content = line.trim_end_matches(['\n', '\r']);
+        let mut i = 0;
+        // The next `}}` at or after where it was last looked for.
+        let mut close: Option<usize> = None;
+        // Only blanks so far on the line: a tag may still be alone on it.
+        let mut blank_before = true;
+        while let Some(k) = content[i..].find("{{") {
+            let open = i + k;
+            blank_before = blank_before && content[i..open].trim().is_empty();
+            let after = &content[open + 2..];
+            if !["#if", "#unless", "/if", "/unless"]
+                .iter()
+                .any(|t| after.starts_with(t))
+            {
+                blank_before = false;
+                i = open + 2;
+                continue;
+            }
+            let end = match close {
+                Some(c) if c >= open + 2 => Some(c),
+                _ => content[open + 2..].find("}}").map(|c| c + open + 2),
+            };
+            close = end;
+            let parsed = end.and_then(|e| tag(&content[open + 2..e]).map(|t| (e, t)));
+            let Some((end, t)) = parsed else {
+                let excerpt: String = content[open..].chars().take(40).collect();
+                self.warn(format!("`{excerpt}` is not a valid tag: left as written"));
+                blank_before = false;
+                i = open + 2;
+                continue;
+            };
+            let standalone = blank_before && content[end + 2..].trim().is_empty();
+            blank_before = false;
+            let span = if standalone {
+                at..at + line.len()
+            } else {
+                at + open..at + end + 2
+            };
+            self.tag(span, t);
+            i = end + 2;
+        }
     }
+}
+
+fn parse(src: &str) -> (Vec<Node>, Vec<String>) {
+    let mut p = Parser {
+        root: vec![],
+        stack: vec![],
+        warnings: vec![],
+        seen: HashSet::new(),
+        too_deep: 0,
+        cursor: 0,
+    };
+    let mut fenced: Option<(char, usize)> = None;
+    let mut at = 0;
+    for line in src.split_inclusive('\n') {
+        match (fenced, fence(line)) {
+            (None, Some(f)) => fenced = Some(f),
+            (Some((c, n)), Some((c2, n2)))
+                if c == c2 && n2 >= n && line.trim().chars().all(|x| x == c) =>
+            {
+                fenced = None
+            }
+            (None, None) if line.contains("{{") => p.line(at, line),
+            _ => {}
+        }
+        at += line.len();
+    }
+    p.text_to(src.len());
     // Unclosed blocks stay as written: their opening tag is text.
-    while let Some(f) = stack.pop() {
-        problems.push(format!(
+    while let Some(f) = p.stack.pop() {
+        p.warn(format!(
             "`{{{{#{} {}}}}}` is not closed with `{{{{/{}}}}}`",
             f.kind.name(),
             f.cond,
             f.kind.name()
         ));
-        let parent = stack.last_mut().map_or(&mut root, |p| &mut p.nodes);
+        let parent = p.nodes();
         parent.push(Node::Text(f.start..f.body_start));
         parent.extend(f.nodes);
     }
-    problems.reverse();
-    (root, problems)
+    (p.root, p.warnings)
 }
 
-fn render(nodes: &[Node], src: &str, ctx: &PromptContext, out: &mut String) -> bool {
-    let mut applied = false;
+struct Out {
+    text: String,
+    /// A block just dropped out: the blank line it leaves goes too.
+    dropped: bool,
+}
+
+impl Out {
+    fn push(&mut self, s: &str) {
+        let s = if self.dropped && (self.text.is_empty() || self.text.ends_with("\n\n")) {
+            s.trim_start_matches('\n')
+        } else {
+            s
+        };
+        if !s.is_empty() {
+            self.dropped = false;
+        }
+        self.text.push_str(s);
+    }
+}
+
+fn render(nodes: &[Node], src: &str, ctx: &PromptContext, out: &mut Out) {
     for n in nodes {
         match n {
-            Node::Text(r) => out.push_str(&src[r.clone()]),
+            Node::Text(r) => out.push(&src[r.clone()]),
             Node::Block {
                 kind,
                 cond,
                 span,
                 body,
             } => match ctx.holds(cond) {
-                None => out.push_str(&src[span.clone()]),
-                Some(holds) => {
-                    applied = true;
-                    if holds == (*kind == Kind::If) {
-                        render(body, src, ctx, out);
-                    }
-                }
+                None => out.push(&src[span.clone()]),
+                Some(holds) if holds == (*kind == Kind::If) => render(body, src, ctx, out),
+                Some(_) => out.dropped = true,
             },
         }
     }
-    applied
 }
 
-/// `text` with its conditional blocks evaluated for `ctx`. Text without
-/// blocks comes back unchanged. Where blocks dropped out, runs of blank lines
-/// are cut to one.
-pub fn apply(text: &str, ctx: &PromptContext) -> String {
+/// `text` with its conditional blocks evaluated for `ctx`, and what was left
+/// as written and why. Text without blocks comes back unchanged.
+pub fn evaluate(text: &str, ctx: &PromptContext) -> (String, Vec<String>) {
     if !text.contains("{{") {
-        return text.to_string();
+        return (text.to_string(), vec![]);
     }
-    let (nodes, _) = parse(text);
-    let mut out = String::with_capacity(text.len());
-    if !render(&nodes, text, ctx, &mut out) {
-        return out;
-    }
-    let mut tidy = String::with_capacity(out.len());
-    let mut newlines = 0;
-    for c in out.chars() {
-        newlines = if c == '\n' { newlines + 1 } else { 0 };
-        if newlines <= 2 {
-            tidy.push(c);
-        }
-    }
-    tidy
+    let (nodes, warnings) = parse(text);
+    let mut out = Out {
+        text: String::with_capacity(text.len()),
+        dropped: false,
+    };
+    render(&nodes, text, ctx, &mut out);
+    (out.text, warnings)
 }
 
-/// What is wrong with the blocks in `text`, one line each: unknown
-/// conditions and tags that open or close nothing. Empty when all is well.
-pub fn check(text: &str) -> Vec<String> {
-    fn unknown(nodes: &[Node], out: &mut Vec<String>) {
-        let ctx = PromptContext::default();
-        for n in nodes {
-            if let Node::Block { cond, body, .. } = n {
-                if ctx.holds(cond).is_none() {
-                    let msg = format!("unknown condition `{cond}`: the block is left as written");
-                    if !out.contains(&msg) {
-                        out.push(msg);
-                    }
-                }
-                unknown(body, out);
-            }
-        }
-    }
-    let (nodes, mut problems) = parse(text);
-    let mut out = vec![];
-    unknown(&nodes, &mut out);
-    out.append(&mut problems);
-    out
+/// `text` with its conditional blocks evaluated for `ctx`.
+pub fn apply(text: &str, ctx: &PromptContext) -> String {
+    evaluate(text, ctx).0
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn check(text: &str) -> Vec<String> {
+        evaluate(text, &PromptContext::default()).1
+    }
 
     fn ctx(orchestrator: bool, load_balancer: bool) -> PromptContext {
         PromptContext {
@@ -346,6 +476,46 @@ mod tests {
         );
         let stray = "A{{/unless}} {{#if worker}}w{{/unless}}{{/if}}";
         assert_eq!(apply(stray, &ctx(false, false)), "A{{/unless}} ");
-        assert_eq!(check(stray).len(), 2);
+        assert_eq!(check(stray), vec!["`{{/unless}}` closes no block"]);
+    }
+
+    #[test]
+    fn blocks_nested_too_deep_stay_as_written_without_overflowing() {
+        let n = 50_000;
+        let text = format!(
+            "{}x{}",
+            "{{#if orchestrator}}".repeat(n),
+            "{{/if}}".repeat(n)
+        );
+        let (out, warnings) = evaluate(&text, &ctx(true, false));
+        let deep = n - MAX_DEPTH;
+        assert_eq!(
+            out,
+            format!(
+                "{}x{}",
+                "{{#if orchestrator}}".repeat(deep),
+                "{{/if}}".repeat(deep)
+            )
+        );
+        assert_eq!(
+            warnings,
+            vec!["blocks nested deeper than 16 are left as written"]
+        );
+    }
+
+    #[test]
+    fn malformed_tags_and_fenced_code_stay_as_written() {
+        for (text, warned) in [
+            // A tag never spans lines, so it cannot swallow the text after it.
+            ("A {{#if orchestrator\nB}} C {{/if}}", true),
+            ("A {{#if {{x}}}} B", true),
+            ("A {{#if agent=bad key}}B{{/if}} C", true),
+            ("A {{#if}}B", true),
+            ("```\n{{#if orchestrator}}x{{/if}}\n```\nB", false),
+        ] {
+            let (out, warnings) = evaluate(text, &ctx(false, false));
+            assert_eq!(out, text);
+            assert_eq!(!warnings.is_empty(), warned, "{text}: {warnings:?}");
+        }
     }
 }

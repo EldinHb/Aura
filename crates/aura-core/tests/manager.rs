@@ -47,11 +47,18 @@ struct Knob {
     /// The user message is shown, then writing the prompt fails, as when
     /// Claude's or an ACP agent's pipe breaks.
     fail_after_echo: bool,
+    /// Agents resume their conversation with the system prompt it began
+    /// with, as ACP agents do.
+    keeps_prompt: bool,
 }
 type Knobs = Arc<Mutex<Knob>>;
 
 #[async_trait::async_trait]
 impl Driver for FakeDriver {
+    fn got_instructions(&self) -> bool {
+        !self.knobs.lock().keeps_prompt
+    }
+
     async fn send(&self, input: Input) -> anyhow::Result<()> {
         self.calls.lock().push(format!("send:{}", input.text));
         if self.knobs.lock().no_echo {
@@ -3729,6 +3736,40 @@ async fn the_effective_prompt_is_what_the_agent_starts_with() {
         .unwrap();
     let e = m.effective_prompt(&plain.id).unwrap();
     assert!(e.pending && e.text.ends_with("New rule"), "{e:?}");
+}
+
+/// An agent that resumes its conversation keeps the prompt it began with:
+/// the new one is pending, for a new conversation.
+#[tokio::test]
+async fn a_resumed_conversation_keeps_its_prompt_and_the_new_one_is_pending() {
+    let (m, knobs) = setup_with_knobs();
+    let dir = tempfile::tempdir().unwrap();
+    let s = m
+        .create_session(CreateSessionOpts {
+            provider: ProviderKind::Claude,
+            cwd: dir.path().to_string_lossy().to_string(),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    let e = m.effective_prompt(&s.id).unwrap();
+    assert!(!e.pending && !e.new_conversation);
+
+    knobs.lock().keeps_prompt = true;
+    m.set_session_prompt(&s.id, Some("New rule".into()))
+        .await
+        .unwrap();
+    m.send(
+        &s.id,
+        Input {
+            text: "hi".into(),
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+    let e = m.effective_prompt(&s.id).unwrap();
+    assert!(e.pending && e.new_conversation, "{e:?}");
 }
 
 #[tokio::test]

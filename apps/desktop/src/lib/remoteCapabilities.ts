@@ -102,6 +102,7 @@ const LOCAL_ONLY_COMMANDS = new Set([
   "session.fork",
   "session.rename",
   "session.system-prompt",
+  "session.full-system-prompt",
   "session.toggle-orchestrator",
   "session.group",
   "session.pin",

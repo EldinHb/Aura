@@ -408,7 +408,11 @@ impl Manager {
     }
 
     /// The parts of the system prompt that explain the session's role.
-    pub(super) fn orchestration_parts(&self, s: &Session) -> Vec<PromptPart> {
+    pub(super) fn orchestration_parts(
+        &self,
+        s: &Session,
+        lb: Option<&crate::load_balancer::Stored>,
+    ) -> Vec<PromptPart> {
         let aura = |label: &str, text: String| PromptPart::new(label, PromptSource::Aura, text);
         if s.orchestrator {
             let tools = self.inner.orchestration.lock().cli.is_some();
@@ -435,12 +439,8 @@ impl Manager {
                     ),
                 ]);
             }
-            // Unreadable settings leave the load balancer off rather than the
-            // orchestrator without a prompt.
-            match self.stored_load_balancer().map(|lb| lb.prompt()) {
-                Ok(Some(lb)) => parts.push(aura("Load balancer", lb)),
-                Ok(None) => {}
-                Err(e) => tracing::warn!("load balancer: {e:#}"),
+            if let Some(p) = lb.and_then(|lb| lb.prompt()) {
+                parts.push(aura("Load balancer", p));
             }
             return parts;
         }

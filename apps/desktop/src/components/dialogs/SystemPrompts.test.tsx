@@ -42,6 +42,7 @@ beforeEach(() => {
     ],
     text: "Sign GitHub posts\n\nWrite markdown\n\nUse pnpm\n\nBreak it",
     pending: false,
+    new_conversation: false,
   };
   Object.assign(navigator, { clipboard: { writeText } });
   prompts = { global: "Sign GitHub posts", global_is_default: true, default_global: "Sign GitHub posts", agents: { "acp:gemini": "Be brief" } };

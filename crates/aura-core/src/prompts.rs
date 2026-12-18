@@ -250,6 +250,10 @@ pub struct EffectivePrompt {
     /// a session in the terminal view, whose agent keeps the prompt it was
     /// opened with.
     pub pending: bool,
+    /// The agent resumed a conversation that keeps the system prompt it
+    /// began with (ACP agents do), so this one reaches it only in a new
+    /// conversation.
+    pub new_conversation: bool,
 }
 
 /// The parts joined with blank lines, as the agent gets them.
@@ -348,10 +352,8 @@ pub struct RenderedPrompt {
 }
 
 pub fn render(text: &str, ctx: &PromptContext) -> RenderedPrompt {
-    RenderedPrompt {
-        text: conditions::apply(text, ctx),
-        warnings: conditions::check(text),
-    }
+    let (text, warnings) = conditions::evaluate(text, ctx);
+    RenderedPrompt { text, warnings }
 }
 
 #[cfg(test)]

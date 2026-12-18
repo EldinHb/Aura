@@ -45,6 +45,7 @@ const effective: EffectivePrompt = {
   ],
   text: "",
   pending: true,
+  new_conversation: false,
 };
 effective.text = effective.parts.map((p) => p.text).join("\n\n");
 
