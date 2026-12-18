@@ -22,6 +22,9 @@
 //   links.remove {sessionId, url}          → true: unlinked, and hidden however it is found, until
 //                                            the agent adds it again with the tool
 //   pulls.sessions {url}                   → ids of the sessions working on the PR
+//   sessions.prs {}                        → {sessionId: PR URLs}: each session's opened, added and
+//                                            linked PRs (not the unlinked) and its folder's known
+//                                            branch PR; the pull-requests mod follows these
 // Notification `changed {sessionIds}`: ask `view` again for those sessions.
 //
 // Agent tool (`pr_status_add_pull_request`, offered to every session): see ADD_PULL_REQUEST.
@@ -49,7 +52,7 @@ function text(params: any, key: string): string {
 export const ADD_PULL_REQUEST: ToolDef = {
   name: "add_pull_request",
   description:
-    "Add a GitHub pull request to your session's PR list in Aura's PR status panel, where the user follows its state, checks, reviews and merge readiness next to your session (and your orchestrator's). Call it right after you open a pull request, and when you start working on an existing pull request that you own (you push to its branch or address its review). Do not call it for pull requests you only read, review or mention. A pull request you opened with `gh pr create` in this session is added by itself; calling this for it too is harmless. A pull request the user removed from the panel is shown again.",
+    "Add a GitHub pull request to your session's PR list in Aura's PR status panel, where the user follows its state, checks, reviews and merge readiness next to your session (and your orchestrator's). Aura then also tells you about new reviews, comments, failing checks, merge conflicts and other changes on it. Call it right after you open a pull request, and when you start working on an existing pull request that you own (you push to its branch or address its review). Do not call it for pull requests you only read, review or mention. A pull request you opened with `gh pr create` in this session is added by itself; calling this for it too is harmless. A pull request the user removed from the panel is shown again.",
   inputSchema: {
     type: "object",
     properties: {
@@ -115,6 +118,7 @@ export function activate(aura: DaemonApi, opts: { gh?: Github; now?: () => numbe
       return true;
     }),
     aura.rpc.handle("pulls.sessions", (p) => poller.sessionsOf(text(p, "url"))),
+    aura.rpc.handle("sessions.prs", () => poller.sessionPrs()),
     // An agent's own PR, at its request: the calling session's.
     aura.orchestrator.tool(ADD_PULL_REQUEST, async (args, ctx) => {
       const { url, result } = await sources.add(ctx.sessionId, args?.url);

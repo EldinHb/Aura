@@ -550,6 +550,24 @@ export class PrPoller {
     return [...ids];
   }
 
+  /**
+   * Every session's PRs as far as this mod knows them without asking GitHub: the ones its
+   * agent opened or added and the user linked (minus the unlinked), and its folder's branch PR
+   * when one was found. For the pull-requests mod, which tells the agents about changes on them.
+   */
+  async sessionPrs(): Promise<Record<string, string[]>> {
+    await this.ready;
+    await this.sources.ready;
+    const out: Record<string, string[]> = {};
+    for (const s of await this.aura.sessions.list()) {
+      const urls = [...this.sources.linkedOf(s.id)];
+      const found = s.cwd && !s.folderless ? this.branches.get(s.cwd) : undefined;
+      if (found?.url && !this.sources.isHidden(s.id, found.url) && !urls.some((u) => prKey(u) === prKey(found.url!))) urls.push(found.url);
+      if (urls.length) out[s.id] = urls;
+    }
+    return out;
+  }
+
   /** Drop a folder's queued lookup; one running for it now is not kept. */
   private dropTarget(cwd: string): void {
     if (!this.discovery.delete(cwd)) return;

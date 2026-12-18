@@ -2,6 +2,7 @@
 import { useMemo, useState } from "react";
 import type { DialogProps } from "@aura/mod-sdk/ui";
 import { Modal, useStore } from "@aura/host";
+import { WAKE_EVENTS, type WakeRules } from "@aura/github-client";
 import { loadLinkPreferences, saveLinkPreferences, useSessionLinkPreferences } from "./links";
 import { folderOf, useGithubRepo } from "./repos";
 import { mentionedSessionLinks, parseSessionLink, sessionLinks, type LinkPreferences, type SessionLink } from "../shared/links";
@@ -85,6 +86,33 @@ function LinkList({ kind, chosen, onChange, candidates, automatic, disabled, onE
   );
 }
 
+/** Per kind of PR event: wake the agent, note it quietly in the chat, or the global default. */
+function WakeRulesList({ rules, onChange, disabled }: { rules: WakeRules; onChange: (rules: WakeRules) => void; disabled: boolean }) {
+  return (
+    <fieldset className="link-list" aria-labelledby="session-wake-label">
+      <div className="link-list-head"><span id="session-wake-label" className="label">When something changes on these PRs</span></div>
+      {WAKE_EVENTS.map((event) => (
+        <div key={event.key} className="link-list-row">
+          <label className="grow" htmlFor={`session-wake-${event.key}`}>{event.label}</label>
+          <select id={`session-wake-${event.key}`} disabled={disabled}
+            value={rules[event.key] === undefined ? "" : rules[event.key] ? "wake" : "quiet"}
+            onChange={(e) => {
+              const next = { ...rules };
+              if (e.target.value === "") delete next[event.key];
+              else next[event.key] = e.target.value === "wake";
+              onChange(next);
+            }}>
+            <option value="">Default</option>
+            <option value="wake">Wake the agent</option>
+            <option value="quiet">Note it quietly</option>
+          </select>
+        </div>
+      ))}
+      <p className="dim">Waking sends the agent a message that starts a turn. A quiet note shows in this chat without starting one; the agent reads it with the next message that wakes it. Default follows Settings › Pull requests.</p>
+    </fieldset>
+  );
+}
+
 function Editor({ sessionId, preferences, close }: { sessionId: string; preferences: LinkPreferences; close: () => void }) {
   const session = useStore((state) => state.sessions[sessionId]);
   const transcript = useStore((state) => state.transcripts[sessionId]);
@@ -92,6 +120,7 @@ function Editor({ sessionId, preferences, close }: { sessionId: string; preferen
   const [issues, setIssues] = useState<string[] | null>(preferences.issues ?? null);
   const [prs, setPrs] = useState<string[] | null>(preferences.prs ?? null);
   const [reviews, setReviews] = useState(preferences.reviews !== false);
+  const [wake, setWake] = useState<WakeRules>(preferences.wake ?? {});
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
   const candidates = useMemo(() => {
@@ -111,6 +140,7 @@ function Editor({ sessionId, preferences, close }: { sessionId: string; preferen
     if (issues) next.issues = issues;
     if (prs) next.prs = prs;
     if (!reviews) next.reviews = false;
+    if (Object.keys(wake).length) next.wake = wake;
     setError("");
     setSaving(true);
     try {
@@ -133,9 +163,10 @@ function Editor({ sessionId, preferences, close }: { sessionId: string; preferen
         automatic={automatic.filter((link) => link.kind === "PR")} disabled={saving} onError={setError} />
       <label className="check-row">
         <input type="checkbox" checked={reviews} disabled={saving} onChange={(event) => setReviews(event.target.checked)} />
-        Hand new reviews and comments on these PRs, and on the PRs of this session's branch, to this session
+        Hand new reviews, comments, checks and other changes on these PRs, and on the PRs of this session's branch, to this session
       </label>
-      <p className="dim">For open PRs you authored, Aura checks GitHub every minute. The agent fixes what needs fixing and pushes; you are notified when activity arrives and when the agent is done.</p>
+      <p className="dim">Aura checks GitHub every minute: PRs you authored, and any PR this session opened, added or works on from its branch. The agent fixes what needs fixing and pushes; you are notified when activity arrives and when the agent is done.</p>
+      <WakeRulesList rules={wake} onChange={setWake} disabled={saving || !reviews} />
       {transcript?.loading && <p className="dim">Loading links from session history…</p>}
       {error && <p role="alert" className="err-text">{error}</p>}
     </Modal>

@@ -913,6 +913,11 @@ declare namespace Aura {
      * then). Needs `sessions: "write"`.
      */
     send(id: string, text: string, opts?: { whenFree?: boolean }): Promise<void>;
+    /**
+     * Put a note in a session's chat without starting a turn (a `system` item titled
+     * `title`, "Note" by default). The user sees it, the agent does not. Needs `sessions: "write"`.
+     */
+    note(id: string, text: string, opts?: { title?: string }): Promise<void>;
     interrupt(id: string): Promise<void>;
     stop(id: string): Promise<void>;
     /** Data this mod keeps per session; deleted with the session. */

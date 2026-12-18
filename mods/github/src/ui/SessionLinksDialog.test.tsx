@@ -77,6 +77,25 @@ it("validates pasted URLs, removes links, turns review follow-ups off, and retai
   expect(saved()).toEqual({ issues: [], prs: [pr2], reviews: false });
 });
 
+it("keeps the session's own wake-up rules, leaving the rest to the default", async () => {
+  await d.host.api.sessions.data("session").set("links", { prs: [pr], wake: { checks_passed: true } });
+  render(dialog());
+  await screen.findByText("owner/repo #2");
+  expect((screen.getByLabelText("Checks passed") as HTMLSelectElement).value).toBe("wake");
+  expect((screen.getByLabelText("Checks failed") as HTMLSelectElement).value).toBe("");
+  fireEvent.change(screen.getByLabelText("Checks failed"), { target: { value: "quiet" } });
+  fireEvent.change(screen.getByLabelText("Checks passed"), { target: { value: "" } });
+  fireEvent.click(screen.getByRole("button", { name: "Save" }));
+  await waitFor(() => expect(saved()).toEqual({ prs: [pr], wake: { checks_failed: false } }));
+  // Turning follow-ups off leaves the rules be, but they cannot be changed meanwhile.
+  resetLinks();
+  cleanup();
+  render(dialog());
+  await screen.findByText("owner/repo #2");
+  fireEvent.click(screen.getByRole("checkbox", { name: /Hand new reviews/ }));
+  expect((screen.getByLabelText("Checks failed") as HTMLSelectElement).disabled).toBe(true);
+});
+
 it("cancels without persisting changes", async () => {
   render(dialog());
   await screen.findByRole("group", { name: "Issues" });

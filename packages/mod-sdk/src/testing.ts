@@ -80,6 +80,8 @@ export function createTestHost(opts: { id: string; settings?: Record<string, Jso
     notifications: [] as Array<{ title: string; body?: string; target?: Json }>,
     inbox: [] as InboxItem[],
     sent: [] as Array<{ id: string; text: string; whenFree: boolean }>,
+    /** `sessions.note` calls: notes put in a session's chat without a turn. */
+    notes: [] as Array<{ id: string; text: string; title: string }>,
     created: [] as unknown[],
     http: [] as HttpRequest[],
     processes: [] as Array<{ bin: string; args: string[]; cwd?: string; stdin?: string }>,
@@ -154,6 +156,7 @@ export function createTestHost(opts: { id: string; settings?: Record<string, Jso
         return s;
       },
       send: async (sid, text, o) => void record.sent.push({ id: sid, text, whenFree: !!o?.whenFree }),
+      note: async (sid, text, o) => void record.notes.push({ id: sid, text, title: o?.title ?? "Note" }),
       interrupt: async () => {},
       stop: async () => {},
       data(sid) {

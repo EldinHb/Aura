@@ -856,6 +856,7 @@ describe("the daemon half", () => {
       "watches.start",
       "watches.remove",
       "watches.check",
+      "follows.feed",
     ]) {
       expect(host.handled()).toContain(name);
     }
@@ -864,6 +865,11 @@ describe("the daemon half", () => {
     expect(text).toContain("The user's pull requests on GitHub as github.com:alice");
     expect(await host.call("reviews.defaults")).toMatchObject({ config: { provider: "codex" } });
     await expect(host.tool("list_pull_requests", {}, "nobody")).rejects.toThrow();
+    // The PR event feed of a session: the PRs whose feed names it.
+    await m.follows.feed.add("o/r#1", { repo: "o/r", number: 1, title: "PR", url: "" }, [
+      { key: "conversation:1", at: "2026-12-18T10:00:00Z", kind: "conversation", summary: "bob commented", author: "bob", url: "", delivery: "quiet", reason: null, session: { id: "lead", title: "lead" }, delivered_at: null },
+    ]);
+    expect(await host.call("follows.feed", { sessionId: "lead" })).toMatchObject([{ id: "o/r#1", entries: [{ summary: "bob commented" }] }]);
     m.stop();
     expect(host.handled()).toEqual([]);
   });

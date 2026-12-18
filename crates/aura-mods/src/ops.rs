@@ -275,6 +275,14 @@ impl ModOps {
                 }
                 Ok(Value::Null)
             }
+            "sessions.note" => {
+                self.need(p.writes_sessions(), "post notes in sessions")?;
+                let sid = str_arg(&a, "id")?;
+                let text = str_arg(&a, "text")?;
+                let title = a["title"].as_str().unwrap_or("Note").to_string();
+                host.manager.post_note(&sid, &title, &text)?;
+                Ok(Value::Null)
+            }
             "sessions.interrupt" => {
                 self.need(p.writes_sessions(), "interrupt sessions")?;
                 host.manager.interrupt(&str_arg(&a, "id")?).await?;

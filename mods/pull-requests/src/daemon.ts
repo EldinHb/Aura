@@ -48,6 +48,18 @@ export async function start(aura: DaemonApi, parts: Parts = {}) {
     ...reviews.methods(),
     ...orchestratorMethods(reviews),
     ...watches.methods(),
+    // The PR event feed of a session's PRs: what the follow-ups detected and where it went.
+    "follows.feed": async (p) => {
+      const sessionId = typeof p?.sessionId === "string" ? p.sessionId : "";
+      if (!sessionId) throw Object.assign(new Error("Missing sessionId"), { code: "invalid" });
+      const ids = new Set([...(follows.followedBy.get(sessionId) ?? []), ...follows.feed.ofSession(sessionId)]);
+      return [...ids]
+        .flatMap((id) => {
+          const doc = follows.feed.get(id);
+          return doc ? [{ id, ...doc }] : [];
+        })
+        .sort((a, b) => (a.updated < b.updated ? 1 : -1));
+    },
   };
   const disposers: Array<() => void> = [];
   for (const [name, fn] of Object.entries(methods)) disposers.push(aura.rpc.handle(name, (p) => fn(p ?? {})));

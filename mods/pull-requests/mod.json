@@ -3,7 +3,7 @@
   "name": "Pull requests",
   "version": "1.0.0",
   "apiVersion": 1,
-  "description": "Pull request inbox and pages, AI pre-reviews in isolated worktrees, reviewer watches, and agents that follow up on review activity.",
+  "description": "Pull request inbox and pages, AI pre-reviews in isolated worktrees, reviewer watches, and agents that follow up on review activity, checks and other changes on their pull requests.",
   "author": "Aura",
   "dependsOn": { "github": "^1" },
   "permissions": {
@@ -12,9 +12,10 @@
     "git": true,
     "agents": true,
     "orchestratorTools": true,
-    "mods": ["github"]
+    "mods": ["github", "pr-status"]
   },
   "settings": [
-    { "key": "pullChangesMuted", "type": "string[]", "label": "PR changes not shown in the inbox", "default": [] }
+    { "key": "pullChangesMuted", "type": "string[]", "label": "PR changes not shown in the inbox", "default": [] },
+    { "key": "followRules", "type": "string[]", "label": "Which pull request events wake the agent (group=wake or group=quiet; the rest take Aura's default)", "default": [] }
   ]
 }

@@ -58,8 +58,12 @@ export function announceReview(watch: PrWatch, review: WatchedReview) {
 type FollowedPr = { repo: string; number: number; title: string; url: string };
 export type FollowActivity = {
   pr: FollowedPr;
-  items: { kind: "review" | "comment" | "conversation"; id: number; author: string; state: string; body: string; url: string; path: string | null; line: number | null }[];
+  /** `summary`: the daemon's one line for the item (absent from older daemons). */
+  items: { kind: string; id: number; author: string; state: string; body: string; url: string; path: string | null; line: number | null; summary?: string }[];
+  /** The session the activity wakes; null when it went to none, or only as a quiet note. */
   session: { id: string; title: string } | null;
+  /** The session it was noted in quietly, without a turn. */
+  quiet?: { id: string; title: string } | null;
 };
 export type FollowHandled = {
   session: { id: string; title: string }; prs: FollowedPr[];
@@ -72,18 +76,23 @@ const handlingReviews = new Set<string>();
 export const isHandlingReview = (sessionId: string) => handlingReviews.has(sessionId);
 export const startHandlingReview = (sessionId: string) => { handlingReviews.add(sessionId); };
 
-export function announceActivity({ pr, items, session }: FollowActivity) {
+const REVIEW_KINDS = ["review", "comment", "conversation"];
+
+export function announceActivity({ pr, items, session, quiet }: FollowActivity) {
   const fresh = items.filter((item) => item.kind !== "review" || !announcedReviews.has(item.id));
   items.forEach((item) => item.kind === "review" && announcedReviews.add(item.id));
   if (!fresh.length && !session) return;
-  const who = [...new Set(fresh.map((item) => item.author))];
+  const who = [...new Set(fresh.map((item) => item.author).filter(Boolean))];
+  const one = (item: FollowActivity["items"][number]) =>
+    item.summary ?? `${item.author} ${item.kind === "review" ? reviewVerb(item.state) : "commented"}`;
   const what = fresh.length === 1
-    ? `${fresh[0].author} ${fresh[0].kind === "review" ? reviewVerb(fresh[0].state) : "commented"}`
-    : fresh.length ? `${fresh.length} new reviews and comments by ${who.join(", ")}` : "Review activity";
-  const body = fresh.length === 1 ? excerpt(fresh[0].body) : "";
-  const handoff = session ? ` — for “${session.title}”` : "";
-  tell(pr.title || `${pr.repo}#${pr.number}`, `${what} on ${pr.repo}#${pr.number}${body ? `: ${body}` : ""}${handoff}`,
-    fresh.some((item) => item.state === "CHANGES_REQUESTED") ? "warn" : "info");
+    ? one(fresh[0])
+    : fresh.length && fresh.every((item) => REVIEW_KINDS.includes(item.kind)) ? `${fresh.length} new reviews and comments by ${who.join(", ")}`
+    : fresh.length ? `${fresh.length} changes` : "Review activity";
+  const body = fresh.length === 1 && REVIEW_KINDS.includes(fresh[0].kind) ? excerpt(fresh[0].body) : "";
+  const handoff = session ? ` — for “${session.title}”` : quiet ? ` — noted in “${quiet.title}”` : "";
+  const bad = fresh.some((item) => item.state === "CHANGES_REQUESTED" || (item.kind === "checks" && item.state !== "SUCCESS") || item.kind === "conflict");
+  tell(pr.title || `${pr.repo}#${pr.number}`, `${what} on ${pr.repo}#${pr.number}${body ? `: ${body}` : ""}${handoff}`, bad ? "warn" : "info");
 }
 
 export function announceHandled({ session, prs, status, reply }: FollowHandled) {

@@ -1,7 +1,9 @@
 // PR activity reads (former aura-github activity.rs). Times are ISO-8601 strings.
 //
 // Reviews, inline comments and conversation of many PRs, a batch per GraphQL query, for the
-// loops that look for new activity: review follow-ups and review watches. Notifications tell
+// loops that look for new activity: review follow-ups and review watches. Along with them, the
+// head commit's checks, mergeability and the latest pushes, review requests and state changes
+// (the follow-ups tell agents about those too; watches ignore them). Notifications tell
 // which PRs changed, so the rest are read on a slower schedule.
 import { buffered, chunks, databaseId, list, messageOf, show, type Github } from "./github";
 import { batchNodes } from "./pulls";
@@ -23,11 +25,46 @@ const COMMENT = " fragment comment on IssueComment{fullDatabaseId body url autho
 const INLINE = " fragment inline on PullRequestReviewComment{fullDatabaseId body url path line originalLine author{__typename login}}";
 const THREADS = "{pageInfo{hasNextPage endCursor} nodes{id comments(last:50){pageInfo{hasPreviousPage startCursor} nodes{...inline}}}}";
 
+/** Who a review was requested from. */
+const REVIEWER = "requestedReviewer{__typename ... on User{login} ... on Team{combinedSlug} ... on Bot{login} ... on Mannequin{login}}";
+/**
+ * The PR's latest pushes, review requests and state changes, for the follow-ups that tell an
+ * agent about them. Only these types are asked for, the latest TIMELINE of them.
+ */
+export const TIMELINE_TYPES = [
+  "PULL_REQUEST_COMMIT",
+  "HEAD_REF_FORCE_PUSHED_EVENT",
+  "REVIEW_REQUESTED_EVENT",
+  "REVIEW_REQUEST_REMOVED_EVENT",
+  "REVIEW_DISMISSED_EVENT",
+  "READY_FOR_REVIEW_EVENT",
+  "CONVERT_TO_DRAFT_EVENT",
+  "MERGED_EVENT",
+  "CLOSED_EVENT",
+  "REOPENED_EVENT",
+];
+export const TIMELINE = 50;
+const EVENTS =
+  `timelineItems(last:${TIMELINE},itemTypes:[${TIMELINE_TYPES.join(",")}]){nodes{__typename ` +
+  "... on PullRequestCommit{id url commit{oid abbreviatedOid messageHeadline author{name user{login}} committer{user{login}}}} " +
+  "... on HeadRefForcePushedEvent{id createdAt actor{login} afterCommit{abbreviatedOid}} " +
+  `... on ReviewRequestedEvent{id createdAt actor{login} ${REVIEWER}} ` +
+  `... on ReviewRequestRemovedEvent{id createdAt actor{login} ${REVIEWER}} ` +
+  "... on ReviewDismissedEvent{id createdAt actor{login} dismissalMessage review{author{login}}} " +
+  "... on ReadyForReviewEvent{id createdAt actor{login}} ... on ConvertToDraftEvent{id createdAt actor{login}} " +
+  "... on MergedEvent{id createdAt actor{login}} ... on ClosedEvent{id createdAt actor{login}} ... on ReopenedEvent{id createdAt actor{login}}}}";
+/** The head commit's checks: GitHub's rollup and the first CHECKS of them, for the names and links of failing ones. */
+export const CHECKS = 100;
+const HEAD =
+  `commits(last:1){nodes{commit{oid abbreviatedOid statusCheckRollup{state contexts(first:${CHECKS}){totalCount pageInfo{hasNextPage} nodes{__typename ` +
+  "... on CheckRun{name status conclusion detailsUrl} ... on StatusContext{context state targetUrl}}}}}}}";
+
 function fragment(): string {
   return (
-    "fragment pull on PullRequest{id number title url state updatedAt author{login} " +
+    "fragment pull on PullRequest{id number title url state isDraft mergeable baseRefName headRefOid updatedAt author{login} " +
     "reviews(last:50){pageInfo{hasPreviousPage startCursor} nodes{...review}} " +
     "comments(last:50){pageInfo{hasPreviousPage startCursor} nodes{...comment}} " +
+    `${HEAD} ${EVENTS} ` +
     `reviewThreads(first:50)${THREADS}}${REVIEW}${COMMENT}${INLINE}`
   );
 }

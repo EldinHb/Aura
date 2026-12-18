@@ -5,7 +5,12 @@
 //   sessions.prs          {}                → Record<sessionId, string[]>
 //   session.followsReviews {sessionId}      → boolean    false when the user turned follow-ups off for it
 //   pulls.record          {sessionId, url}  → records the PR opened from the session's branch
+//   session.wakeRules     {sessionId}       → WakeRules  which PR events wake the session's agent (its own choices)
+// and from the `pr-status` mod, which knows the PRs a session works on:
+//   sessions.prs          {}                → Record<sessionId, string[]>  PRs its agent opened or added, the
+//                                              user linked in the PR panel, and its folder's branch PR
 import type { DaemonApi, Session } from "@aura/mod-sdk";
+import { wakeRules, type WakeRules } from "@aura/github-client";
 import { parsePrUrl } from "./github";
 import { eqi, message } from "./util";
 
@@ -58,6 +63,30 @@ export class Links {
     } catch (e) {
       console.debug(`follow-up preference of ${sessionId} unavailable: ${message(e)}`);
       return true;
+    }
+  }
+
+  /**
+   * Session id -> PR URLs the session works on, as the `pr-status` mod knows them; empty when
+   * that mod is off or not there (the follow-ups then see only the github mod's links).
+   */
+  async worked(): Promise<Record<string, string[]>> {
+    try {
+      const v = await this.aura.mods.call<Record<string, string[]>>("pr-status", "sessions.prs", {});
+      return v && typeof v === "object" && !Array.isArray(v) ? v : {};
+    } catch (e) {
+      console.debug(`PRs sessions work on unavailable: ${message(e)}`);
+      return {};
+    }
+  }
+
+  /** The session's own choices of which PR events wake its agent; none when unavailable. */
+  async wakeRules(sessionId: string): Promise<WakeRules> {
+    try {
+      return wakeRules(await this.call<unknown>("session.wakeRules", { sessionId }));
+    } catch (e) {
+      console.debug(`wake-up rules of ${sessionId} unavailable: ${message(e)}`);
+      return {};
     }
   }
 

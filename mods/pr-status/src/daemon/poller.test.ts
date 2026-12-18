@@ -223,6 +223,10 @@ describe("PrPoller", () => {
     const view = await t.host.call<SessionView>("view", { sessionId: "lead" });
     expect(view.pulls.map((p) => [p.ref.url, p.ref.sources.map((s) => s.title)])).toEqual([[URL1, ["Lead"]], [URL2, ["Worker"]]]);
     expect(t.fake.queries).toEqual([[1], [2]]);
+    // The pull-requests mod follows each session's own PRs, the branch PR included.
+    const own = await t.poller.sessionPrs();
+    expect(own.worker).toContain(URL2);
+    expect(own.lead).toEqual([URL1]);
 
     t.fake.state.nodes[3] = prNode({ number: 3 });
     await t.setLinked("worker", ["https://github.com/acme/api/pull/3"]);

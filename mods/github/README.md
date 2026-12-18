@@ -55,7 +55,7 @@ they are (JSON text of the former settings is read too):
 
 | Key | Shape | Replaces |
 | --- | --- | --- |
-| `links` | `{issues?: string[], prs?: string[], reviews?: false}`; a missing list means automatic, a list (even empty) is fixed. The older `{issue, pr}` form is read too | setting `session.links.v1.<sid>` |
+| `links` | `{issues?: string[], prs?: string[], reviews?: false, wake?: {group: boolean}}`; a missing list means automatic, a list (even empty) is fixed. `wake` holds the session's own choices of which PR events wake its agent (see `session.wakeRules`). The older `{issue, pr}` form is read too | setting `session.links.v1.<sid>` |
 | `detected` | `string[]` of issue and PR URLs detected in the conversation | setting `session.links.detected.v1.<sid>` |
 | `pulls` | `string[]` of PR URLs opened from the session's branch | `Session.pulls` |
 
@@ -70,6 +70,7 @@ they are (JSON text of the former settings is read too):
 | `session.prs` | `{sessionId, following?}` | PR URLs linked to the session: the chosen `prs`, else the older `pr`, else the detected PRs; deduplicated, as `https://github.com/<repo>/pull/<n>` (former `session_prs`). With `following: true`, none when the user turned follow-ups off (former `linked_prs`). Branch PRs are not included: add `session.pulls` for the former `followed_prs` |
 | `sessions.prs` | `{following?}` | `Record<sessionId, string[]>`: `session.prs` of every session that links any PR |
 | `session.followsReviews` | `{sessionId}` | `false` only when the user turned review follow-ups off (`links.reviews === false`; former `follows_reviews`) |
+| `session.wakeRules` | `{sessionId}` | the session's own wake-up rules for PR events (`links.wake`: `{group: true (wake) \| false (note quietly)}`, groups from `WAKE_EVENTS` in `@aura/github-client`); `{}` when it has none |
 | `pulls.sessions` | `{url}` | Session ids that worked on the PR: linking it (as `session.prs`) or with it among their `pulls`. Any host's PR URL is accepted |
 
 ### Notifications
