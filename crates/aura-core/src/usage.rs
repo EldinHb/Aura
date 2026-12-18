@@ -35,6 +35,11 @@ pub struct UsageRecord {
     /// The feature owner's session id, when the session was one or worked for one.
     #[serde(default)]
     pub feature_id: Option<SessionId>,
+    /// `feature_id` was worked out when the turn ran, so None there means
+    /// "no feature" and not "not known". Records from before this was kept
+    /// lack it, and only those are placed through `orchestrator_id`.
+    #[serde(default)]
+    pub attributed: bool,
     /// The orchestrator that started the session, for rolling workers up.
     #[serde(default)]
     pub orchestrator_id: Option<SessionId>,
@@ -658,11 +663,12 @@ pub struct LiveSession {
 /// Whether `r` belongs to the feature `owner`. Each record says what its
 /// session belonged to when the turn ran (`feature_id`), so a worker that was
 /// detached or promoted since does not charge its later turns to the feature.
-/// Only records from before that was kept (no `feature_id`) fall back to who
+/// Only legacy records (not `attributed`) without one fall back to who
 /// started the session (`orchestrator_id`), through `members`.
 fn counts_for(r: &UsageRecord, owner: &str, members: &[String]) -> bool {
     match r.feature_id.as_deref() {
         Some(f) => f == owner,
+        None if r.attributed => false,
         None => r
             .orchestrator_id
             .as_deref()
@@ -775,8 +781,13 @@ impl FeatureCost {
 
     /// A short Markdown "Cost" section: the total, then one line per session.
     pub fn markdown(&self) -> String {
+        format!("## Cost\n\n{}", self.report_text())
+    }
+
+    /// The same without its heading, for a place that has its own label.
+    pub fn report_text(&self) -> String {
         let mut out = format!(
-            "## Cost\n\nTotal: {}\n",
+            "Total: {}\n",
             Self::cost_text(&self.totals, self.totals.unpriced_turns > 0)
         );
         for s in &self.sessions {
@@ -1100,6 +1111,7 @@ mod tests {
             effort: None,
             project: Some("/src/app".into()),
             feature_id: None,
+            attributed: false,
             orchestrator_id: None,
             session_title: format!("title {session}"),
             input_tokens: 1_000_000,

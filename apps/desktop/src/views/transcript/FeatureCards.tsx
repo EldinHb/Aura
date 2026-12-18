@@ -169,6 +169,7 @@ export function ReportBody({ report, cwd }: { report: DeliveryReport; cwd?: stri
     ["How to test", report.how_to_test],
     ["Where to test", report.where_to_test],
     ["Notes", report.notes],
+    ["Cost", report.cost ?? ""],
   ];
   return (
     <>

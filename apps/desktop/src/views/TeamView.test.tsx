@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { Feature, Meeting, MeetingTurn, Session } from "../gen";
 import type { RpcClient } from "../lib/rpc";
@@ -253,4 +253,19 @@ it("refreshes the cost when a turn of the owner or a worker ends, once per burst
     expect(call).toHaveBeenCalledTimes(2);
     await waitFor(() => expect(screen.getByLabelText("Total cost").textContent).toBe("$3.00"));
   }
+});
+
+it("also refreshes for a nested worker that appeared after the last fetch", async () => {
+  const totals = (cost: number) => ({ turns: 1, inputTokens: 10, outputTokens: 10, cachedInputTokens: 0, cacheWriteTokens: 0, costUsd: cost, estimatedCostUsd: 0, unpricedTurns: 0 });
+  const call = vi.fn().mockResolvedValue({ featureId: "owner", title: "Owner", totals: totals(1), sessions: [] });
+  let emit: (ev: unknown) => void = () => {};
+  useStore.setState({ client: { call, onEvent: (fn: (ev: unknown) => void) => { emit = fn; return () => {}; }, autonomy: async () => ({ level: "autonomous", checkpoints: [] }), meetingSettings: async () => ({ mode: "written" }) } as unknown as RpcClient });
+  setFeature(feature());
+  render(<TeamView ownerId="owner" />);
+  await waitFor(() => expect(call).toHaveBeenCalledTimes(1));
+  // A worker of a worker, started with the Team tab open.
+  const grandchild = session("deep", { orchestrator_id: "ux" });
+  await act(async () => { useStore.setState((st) => ({ sessions: { ...st.sessions, deep: grandchild } })); });
+  emit({ type: "turn_completed", session_id: "deep" });
+  await waitFor(() => expect(call).toHaveBeenCalledTimes(2));
 });

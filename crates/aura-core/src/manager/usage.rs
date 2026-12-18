@@ -83,6 +83,7 @@ impl Manager {
             effort: s.effort.clone(),
             project,
             feature_id: self.feature_of(&s),
+            attributed: true,
             orchestrator_id: s.orchestrator_id.clone(),
             session_title: s.title.clone(),
             input_tokens: UsageRecord::new_input(s.provider, u.input_tokens, u.cached_input_tokens),

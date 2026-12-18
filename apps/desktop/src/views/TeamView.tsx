@@ -145,6 +145,23 @@ function Members({ ownerId, feature }: { ownerId: string; feature: Feature }) {
   );
 }
 
+/** Every live session under `owner`, at any depth, by who started whom. */
+function liveDescendants(owner: string, sessions: Record<string, Session>): string[] {
+  const found = new Set<string>();
+  const all = Object.values(sessions);
+  const frontier = [owner];
+  while (frontier.length) {
+    const parent = frontier.pop()!;
+    for (const s of all) {
+      if (s.orchestrator_id === parent && s.id !== owner && !found.has(s.id)) {
+        found.add(s.id);
+        frontier.push(s.id);
+      }
+    }
+  }
+  return [...found];
+}
+
 /** What the feature cost so far: the total, then the owner and each worker (deleted ones too). From the usage records, so it costs the agents nothing. */
 function Cost({ ownerId, team, refreshOn }: { ownerId: string; team: string[]; refreshOn: string }) {
   const client = useStore((st) => st.client);
@@ -154,8 +171,8 @@ function Cost({ ownerId, team, refreshOn }: { ownerId: string; team: string[]; r
   const [error, setError] = useState<string | null>(null);
   const load = useRef<() => void>(() => {});
   const members = useRef(new Set<string>());
-  // Anyone whose turn can change the total: the owner, its team, workers it started ad hoc, and who the cost already lists.
-  members.current = new Set([ownerId, ...team, ...Object.values(sessions).filter((s) => s.orchestrator_id === ownerId).map((s) => s.id), ...(cost?.sessions.map((s) => s.sessionId) ?? [])]);
+  // Anyone whose turn can change the total: the owner, its team, every live session under it at any depth, and who the cost already lists.
+  members.current = new Set([ownerId, ...team, ...liveDescendants(ownerId, sessions), ...(cost?.sessions.map((s) => s.sessionId) ?? [])]);
   useEffect(() => {
     if (!client) return;
     let cancelled = false;

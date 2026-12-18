@@ -8196,6 +8196,7 @@ fn usage_record(
         effort: None,
         project: Some("/tmp".into()),
         feature_id: feature.map(Into::into),
+        attributed: feature.is_some(),
         orchestrator_id: orchestrator.map(Into::into),
         session_title: format!("{session} then"),
         input_tokens: 10,
@@ -8522,11 +8523,15 @@ async fn a_features_cost_rolls_up_its_team_and_goes_into_the_delivery_report() {
             },
         )
         .unwrap();
-    let notes = f.report.unwrap().notes;
-    assert!(notes.starts_with("Known limit.\n\n## Cost"), "{notes}");
+    let report = f.report.unwrap();
+    assert_eq!(
+        report.notes, "Known limit.",
+        "what the owner wrote is left alone"
+    );
     assert!(
-        notes.contains("Total:") && notes.contains("$7.00"),
-        "{notes}"
+        report.cost.starts_with("Total:") && report.cost.contains("$7.00"),
+        "{}",
+        report.cost
     );
 }
 
@@ -8576,8 +8581,21 @@ async fn a_workers_cost_stops_counting_for_the_feature_once_it_is_promoted_and_s
     m.set_orchestrator(&worker.id, true).await.unwrap();
     let sink = provider.knobs.lock().sink.clone().unwrap();
     sink.send(spent_turn(&worker.id, "t2", 50.0)).unwrap();
+    // The promoted worker starts a child of its own, which spends too.
+    let child = m
+        .create_session(CreateSessionOpts {
+            provider: ProviderKind::Claude,
+            cwd: cwd.clone(),
+            orchestrator_id: Some(worker.id.clone()),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    let sink = provider.knobs.lock().sink.clone().unwrap();
+    sink.send(spent_turn(&child.id, "t3", 70.0)).unwrap();
     settle().await;
     assert_eq!(cost(&m).totals.cost_usd, 2.0);
+    assert!(cost(&m).sessions.iter().all(|s| s.session_id != child.id));
 
     // Deleted: the turn before stays, the one after still does not count.
     m.delete(&worker.id, false).await.unwrap();
@@ -8618,7 +8636,7 @@ async fn a_deleted_workers_workers_still_count_when_it_never_spent_anything() {
 }
 
 #[tokio::test]
-async fn delivering_the_same_report_again_keeps_one_cost_section() {
+async fn the_cost_of_a_delivery_is_its_own_field_and_never_touches_the_owners_notes() {
     let store = Arc::new(MemoryStore::default());
     let (m, _calls, _provider) = owner_setup(store.clone());
     let dir = tempfile::tempdir().unwrap();
@@ -8627,8 +8645,9 @@ async fn delivering_the_same_report_again_keeps_one_cost_section() {
     store
         .add_usage_record(&usage_record(&owner.id, "a", None, Some(&owner.id), 1.0))
         .unwrap();
+    let notes = "See the ## Cost of rollback below.\n\n## Cost\nThe flag costs nothing.\n\n## Rollback\nRevert the merge.";
     let spec = ReportSpec {
-        notes: "Known limit.".into(),
+        notes: notes.into(),
         ..report_spec()
     };
     let first = m
@@ -8636,26 +8655,29 @@ async fn delivering_the_same_report_again_keeps_one_cost_section() {
         .unwrap()
         .report
         .unwrap();
+    assert_eq!(
+        first.notes, notes,
+        "authored Cost and Rollback sections stay"
+    );
+    assert!(
+        first.cost.starts_with("Total:") && first.cost.contains("$1.00"),
+        "{}",
+        first.cost
+    );
+    // An identical retry leaves exactly the same record: one cost, notes as written.
     let again = m.deliver_report(&owner.id, spec).unwrap().report.unwrap();
-    assert_eq!(first.notes, again.notes);
-    assert_eq!(again.notes.matches("## Cost").count(), 1, "{}", again.notes);
-    // A retry that carries the section along does not double it either.
+    assert_eq!((&again.notes, &again.cost), (&first.notes, &first.cost));
+    assert_eq!(again.cost.matches("Total:").count(), 1);
+    // A retry that carries the generated text along in its notes keeps it as written.
     let carried = ReportSpec {
-        notes: again.notes.clone(),
+        notes: format!("{notes}\n\n{}", first.cost),
         ..report_spec()
     };
     let third = m
-        .deliver_report(&owner.id, carried)
+        .deliver_report(&owner.id, carried.clone())
         .unwrap()
         .report
         .unwrap();
-    assert_eq!(third.notes.matches("## Cost").count(), 1, "{}", third.notes);
-    assert!(third.notes.starts_with("Known limit."), "{}", third.notes);
-    // Only a cost section: no notes of its own.
-    let bare = m
-        .deliver_report(&owner.id, report_spec())
-        .unwrap()
-        .report
-        .unwrap();
-    assert!(bare.notes.starts_with("## Cost"), "{}", bare.notes);
+    assert_eq!(third.notes, carried.notes.trim());
+    assert_eq!(third.cost, first.cost);
 }

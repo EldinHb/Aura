@@ -23,4 +23,10 @@ where_to_test: string,
 /**
  * Anything else: known limits, follow-ups the user may want.
  */
-notes: string, delivered_at: string, };
+notes: string, 
+/**
+ * What the feature cost, as Markdown Aura wrote when delivering: the
+ * total, then a line per session. Kept apart from `notes`, so what the
+ * owner wrote is never touched. Empty when it could not be worked out.
+ */
+cost: string, delivered_at: string, };

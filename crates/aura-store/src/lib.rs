@@ -1316,6 +1316,7 @@ mod tests {
             effort: None,
             project: None,
             feature_id: None,
+            attributed: false,
             orchestrator_id: None,
             session_title: String::new(),
             input_tokens: 1,

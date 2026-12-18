@@ -182,6 +182,7 @@ const feature: Feature = {
     how_to_test: "1. Open Settings → General\n2. Switch the theme and check the sidebar, chat and dialogs",
     where_to_test: "Branch `dark-mode` in `/Users/sam/code/acme-web/.aura-worktrees/dark-mode`, `pnpm dev`",
     notes: "",
+    cost: "",
     delivered_at: at(19),
   },
   created_at: at(200),
