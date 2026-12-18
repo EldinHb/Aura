@@ -599,14 +599,24 @@ async fn daemon_cmd(data_dir: &std::path::Path, cmd: &DaemonCmd) -> Result<()> {
                 println!("daemon already running");
                 return Ok(());
             }
-            spawn_daemon(data_dir)?;
-            wait_for_daemon(data_dir).await?;
+            start_daemon(data_dir).await?;
             let info = aura_rpc::read_daemon_info(data_dir).unwrap();
             println!("aurad started (pid {}, port {})", info.pid, info.port);
         }
         DaemonCmd::Stop => match aura_rpc::stop_daemon(data_dir).await {
             aura_rpc::DaemonStop::NotRunning => println!("daemon not running"),
-            aura_rpc::DaemonStop::Requested => println!("stop requested"),
+            // It answers before it has stopped its sessions; a `start` right
+            // after must find the data directory free.
+            aura_rpc::DaemonStop::Requested => {
+                if wait_until_free(data_dir, STOP_WAIT).await {
+                    println!("daemon stopped")
+                } else {
+                    println!(
+                        "stop requested; aurad is still stopping after {}s",
+                        STOP_WAIT.as_secs()
+                    )
+                }
+            }
             // Running but not answering (out of open files, say): signalled.
             aura_rpc::DaemonStop::Signalled { pid } => {
                 println!("aurad (pid {pid}) did not answer; stopped it")
@@ -632,8 +642,40 @@ async fn daemon_cmd(data_dir: &std::path::Path, cmd: &DaemonCmd) -> Result<()> {
     Ok(())
 }
 
+/// How long `daemon stop` waits for the daemon to let go of the data
+/// directory, and starting one waits for a stopping one to.
+const STOP_WAIT: std::time::Duration = std::time::Duration::from_secs(20);
+
+/// Wait up to `limit` for no daemon to hold `data_dir`; whether none does.
+async fn wait_until_free(data_dir: &std::path::Path, limit: std::time::Duration) -> bool {
+    let until = std::time::Instant::now() + limit;
+    loop {
+        if aura_rpc::data_dir_free(data_dir) {
+            return true;
+        }
+        if std::time::Instant::now() >= until {
+            return false;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
+}
+
+/// Start aurad and wait until it answers. A daemon still stopping holds
+/// the data directory, and a new one would refuse to start: wait for it.
+async fn start_daemon(data_dir: &std::path::Path) -> Result<()> {
+    if !wait_until_free(data_dir, STOP_WAIT).await {
+        bail!(
+            "another aurad still holds {} after {}s",
+            data_dir.display(),
+            STOP_WAIT.as_secs()
+        );
+    }
+    let child = spawn_daemon(data_dir)?;
+    wait_for_daemon(data_dir, child).await
+}
+
 /// Find `aurad` next to this binary (or on PATH) and start it detached.
-pub fn spawn_daemon(data_dir: &std::path::Path) -> Result<()> {
+pub fn spawn_daemon(data_dir: &std::path::Path) -> Result<std::process::Child> {
     let exe = std::env::current_exe()?;
     let sibling = exe.with_file_name(if cfg!(windows) { "aurad.exe" } else { "aurad" });
     let bin = if sibling.exists() {
@@ -668,8 +710,7 @@ pub fn spawn_daemon(data_dir: &std::path::Path) -> Result<()> {
         cmd.creation_flags(CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP);
     }
     cmd.spawn()
-        .with_context(|| format!("spawn {}", bin.display()))?;
-    Ok(())
+        .with_context(|| format!("spawn {}", bin.display()))
 }
 
 #[cfg(unix)]
@@ -682,10 +723,17 @@ fn libc_setsid() {
     }
 }
 
-async fn wait_for_daemon(data_dir: &std::path::Path) -> Result<()> {
+async fn wait_for_daemon(data_dir: &std::path::Path, mut child: std::process::Child) -> Result<()> {
     for _ in 0..100 {
         if RpcClient::connect_from_dir(data_dir).await.is_ok() {
             return Ok(());
+        }
+        // It gave up (another daemon, an install under way): say so now.
+        if let Some(status) = child.try_wait()? {
+            bail!(
+                "aurad exited at start ({status}); see {}",
+                data_dir.join("aurad.log").display()
+            );
         }
         tokio::time::sleep(std::time::Duration::from_millis(100)).await;
     }
@@ -699,8 +747,7 @@ async fn connect_or_start(data_dir: &std::path::Path) -> Result<RpcClient> {
     let c = match RpcClient::connect_from_dir(data_dir).await {
         Ok(c) => c,
         Err(_) => {
-            spawn_daemon(data_dir)?;
-            wait_for_daemon(data_dir).await?;
+            start_daemon(data_dir).await?;
             RpcClient::connect_from_dir(data_dir).await?
         }
     };
