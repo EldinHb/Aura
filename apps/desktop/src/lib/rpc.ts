@@ -472,13 +472,29 @@ export class RpcClient {
   setPinned(id: string, pinned: boolean) {
     return this.call<Session>("session.set_pinned", { id, pinned });
   }
+  /** Mark the session unread again (`m`): it shows as news until opened. */
+  markUnread(id: string) {
+    return this.call<Session>("session.mark_unread", { id });
+  }
   /** The user opened the session: clear what it wanted them to see (`Session.attention`). */
   markSeen(id: string) {
     return this.call<Session>("session.mark_seen", { id });
   }
-  /** Accept the session's work (`work.accept`); `force` accepts over a blocker (never over something pending). */
-  workAccept(id: string, force = false) {
-    return this.call<Session>("work.accept", { id, force });
+  /**
+   * Accept the session's work (`work.accept`). `force` accepts over a blocker (never over something
+   * pending); `acknowledged_gaps` are the Proof gap kinds the user accepted with, `checked_criteria`
+   * the criteria they ticked.
+   */
+  workAccept(id: string, opts: { force?: boolean; acknowledged_gaps?: string[]; checked_criteria?: number[] } = {}) {
+    return this.call<Session>("work.accept", { id, force: !!opts.force, acknowledged_gaps: opts.acknowledged_gaps ?? [], checked_criteria: opts.checked_criteria ?? [] });
+  }
+  /** Tick or untick criterion `index` of a turn's result; returns the updated result. */
+  workSetCriterion(id: string, turn_id: string, index: number, checked: boolean) {
+    return this.call<TurnResult>("work.set_criterion", { id, turn_id, index, checked });
+  }
+  /** Turn the session's critic on or off (Proof v1); `model` null uses the setting `proof.critic_model`. */
+  workSetCritic(id: string, enabled: boolean, provider: ProviderKind | null = null, model: string | null = null) {
+    return this.call<Session>("work.set_critic", { id, enabled, provider, model });
   }
   /** Undo the user's Accept: the result is back in Ready for review. */
   workUnaccept(id: string) {

@@ -3,6 +3,7 @@ import clsx from "clsx";
 import type { Approval, ApprovalOption } from "../../gen";
 import { useStore } from "../../state/store";
 import { DiffText } from "./Diff";
+import { actedOn, positionOf } from "../../state/workQueue";
 import { prettyJson } from "./format";
 
 type Change = { path?: string; kind?: string; diff?: string };
@@ -37,7 +38,9 @@ export function ApprovalCard({ approval, sessionId, cursor }: { approval: Approv
     if (!client || busy) return;
     setBusy(true);
     try {
+      const from = positionOf(sessionId);
       await client.respondApproval(sessionId, approval.id, { option, updated_input, message });
+      actedOn(sessionId, from);
     } catch (e) {
       toast(`approval: ${e instanceof Error ? e.message : String(e)}`, "error");
     } finally {

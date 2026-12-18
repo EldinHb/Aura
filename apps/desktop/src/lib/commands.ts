@@ -39,6 +39,8 @@ export type CommandContext = {
   previewTab?: boolean;
   /** The window shows a remote computer: commands it cannot run are left out (see lib/remoteCapabilities.ts). */
   remote?: boolean;
+  /** The queue pill shows where the session on screen is in its review queue: ← → step through it. */
+  queue?: boolean;
 };
 
 export type Command = {
@@ -132,7 +134,7 @@ export function setCommandErrorHandler(h: (msg: string) => void) {
  *   mode:terminal      ctx.mode === "terminal"
  *   provider:claude    ctx.provider === "claude"
  *   pending            ctx.pending > 0
- *   hasSelection, hasFolder, orchestrator, featureOwner, worker, hasWorkers, modeLocked, running, terminalFocused, inputFocused, dialogOpen, widgetFocused, paletteOpen, hasTabs, previewTab
+ *   hasSelection, hasFolder, orchestrator, featureOwner, worker, hasWorkers, modeLocked, running, terminalFocused, inputFocused, dialogOpen, widgetFocused, paletteOpen, hasTabs, previewTab, queue
  *   focus:sidebar|main  alternatives with |
  */
 export function evaluateWhen(expr: string | undefined, ctx: CommandContext): boolean {

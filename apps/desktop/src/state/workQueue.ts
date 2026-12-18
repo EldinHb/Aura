@@ -9,6 +9,7 @@ import { create } from "zustand";
 import type { Session, WorkState } from "../gen";
 import { errorCode } from "../lib/rpc";
 import { forestOf } from "./forest";
+import { SERIOUS_GAPS, cachedResult, gapKindText, gapText } from "./results";
 import { useStore, type AppState } from "./store";
 import { QUEUES, nextUpcoming, queuePosition, whenText, workQueues, type QueueKind } from "./work";
 
@@ -46,6 +47,11 @@ export type QueuePill =
 type Nav = { pill: QueuePill | null; timer: ReturnType<typeof setTimeout> | null };
 
 export const useQueueNav = create<Nav>(() => ({ pill: null, timer: null }));
+
+/** Whether the queue pill shows a position: ← → step through the queue. */
+export function queueActive(): boolean {
+  return useQueueNav.getState().pill?.kind === "position";
+}
 
 function st() {
   return useStore.getState();
@@ -128,15 +134,23 @@ export function advanceAfter(id: string, from: { queue: QueueKind; index: number
   useQueueNav.setState({ timer, pill: { kind: "next", queue: from.queue, from: id, to: next.id } });
 }
 
-/** Where `id` is in the queues right now, for `advanceAfter`. */
-export function positionOf(id: string): { queue: QueueKind; index: number } | null {
-  return queuePosition(selectWorkQueues(st()), id);
+/** The leader whose row stands for `id` in the queues. */
+function leaderId(id: string): string {
+  const s = st().sessions[id];
+  return s ? forestOf(st().sessions).leaderOf(s).id : id;
 }
 
-/** The user resolved something in `id` outside the work actions (an approval, an answer): move on if it left its queue. */
+/** Where `id` (or its leader, for a worker) is in the queues right now, for `advanceAfter`. */
+export function positionOf(id: string): { queue: QueueKind; index: number } | null {
+  return queuePosition(selectWorkQueues(st()), leaderId(id));
+}
+
+/**
+ * The user answered an approval or a question in `id` (`from`: where it was
+ * before): once the daemon's update is in, move on if its leader left the queue.
+ */
 export function actedOn(id: string, from: { queue: QueueKind; index: number } | null) {
-  // The daemon's update follows the response; give it a moment to arrive.
-  setTimeout(() => advanceAfter(id, from), 300);
+  setTimeout(() => advanceAfter(leaderId(id), from), 300);
 }
 
 /**
@@ -177,10 +191,12 @@ function failure(e: unknown): string {
 
 /**
  * Accept `id`'s work. A blocker asks first ("The last turn failed. Accept
- * anyway?"); an open approval or question is refused by the daemon. The toast
- * offers Undo for 15 seconds.
+ * anyway?"), and so do serious Proof gaps (failing or weakened tests, a
+ * sensitive path: "Accept with 2 open gaps?"); an open approval or question
+ * is refused. The gaps accepted with and the criteria ticked are stored on
+ * the acceptance. The toast offers Undo for 15 seconds.
  */
-export async function acceptWork(id: string, opts: { force?: boolean } = {}): Promise<void> {
+export async function acceptWork(id: string, opts: { force?: boolean; gapsSeen?: boolean } = {}): Promise<void> {
   const s = st().sessions[id];
   if (!s) return;
   if (s.pending_count > 0) {
@@ -194,13 +210,30 @@ export async function acceptWork(id: string, opts: { force?: boolean } = {}): Pr
       message: "The last turn failed. Accept anyway?",
       confirmLabel: "Accept anyway",
       focusCancel: true,
-      onConfirm: () => void acceptWork(id, { force: true }),
+      onConfirm: () => void acceptWork(id, { ...opts, force: true }),
+    });
+    return;
+  }
+  const turn = s.result?.turn_id;
+  const proof = turn ? cachedResult(id, turn)?.proof ?? null : null;
+  const kinds = proof ? proof.gaps.map((g) => g.kind) : s.result?.gaps ?? [];
+  const serious = proof ? proof.gaps.filter((g) => SERIOUS_GAPS.has(g.kind)).map((g) => gapText(g, (o) => st().sessions[o]?.title ?? o))
+    : kinds.filter((k) => SERIOUS_GAPS.has(k)).map(gapKindText);
+  if (serious.length && !opts.gapsSeen) {
+    st().openDialog({
+      kind: "confirm",
+      title: `Accept with ${serious.length} open ${serious.length === 1 ? "gap" : "gaps"}?`,
+      message: serious.map((g) => `• ${g}`).join("\n"),
+      confirmLabel: "Accept with gaps",
+      focusCancel: true,
+      onConfirm: () => void acceptWork(id, { ...opts, gapsSeen: true }),
     });
     return;
   }
   const from = positionOf(id);
+  const checked = proof ? proof.criteria.filter((c) => c.status === "checked").map((c) => c.index) : [];
   try {
-    st().upsertSession(await client().workAccept(id, !!opts.force));
+    st().upsertSession(await client().workAccept(id, { force: !!opts.force, acknowledged_gaps: kinds, checked_criteria: checked }));
   } catch (e) {
     st().toast(errorCode(e) === "pending_open" ? "Answer the open approval or question first." : `Could not accept: ${failure(e)}`, "error");
     return;
@@ -264,7 +297,7 @@ export function acceptAll(list: Session[]) {
         let failed = 0;
         for (const s of list) {
           try {
-            st().upsertSession(await client().workAccept(s.id));
+            st().upsertSession(await client().workAccept(s.id, { acknowledged_gaps: s.result?.gaps ?? [] }));
           } catch {
             failed++;
           }

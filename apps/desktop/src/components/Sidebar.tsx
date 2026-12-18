@@ -707,7 +707,7 @@ export function Sidebar() {
                     </button>
                   )}
                   {state === "review" && list.length > 1 && (
-                    <button type="button" className="section-action" data-hint data-command="work.accept-all" title="Accept every result in Ready for review, after a confirmation that lists them" onClick={() => acceptAll(list)}>
+                    <button type="button" className="section-action" data-hint title="Accept every result in Ready for review, after a confirmation that lists them" onClick={() => acceptAll(list)}>
                       Accept all…
                     </button>
                   )}

@@ -53,6 +53,8 @@ export const defaultBindings: Binding[] = [
   { keys: "mod+y", command: "approval.accept-oldest" },
   { keys: "mod+shift+y", command: "approval.decline-oldest" },
   { keys: "mod+shift+c", command: "session.interrupt" },
+  // Next needing me. ctrl+j is focus.composer, so off macOS (mod = Ctrl) it is Ctrl+Shift+J.
+  { keys: isMac ? "mod+j" : "ctrl+shift+j", command: "work.next" },
   // mod+shift+t reopens a closed tab, as in browsers; terminal mode stays on mod+t / shift+t (toggle) and leader s m.
   { keys: "mod+shift+s", command: "session.mode-structured" },
   { keys: "mod+shift+o", command: "session.open-window" },
@@ -96,6 +98,10 @@ export const defaultBindings: Binding[] = [
   { keys: "leader s c", command: "schedules.open", label: "Scheduled tasks" },
   { keys: "leader s s", command: "sidebar.tab.next", label: "Sessions / Scheduled tab" },
   { keys: "leader s v", command: "session.move-workspace", label: "Move to workspace" },
+  { keys: "leader s y", command: "work.accept", label: "Accept" },
+  { keys: "leader s u", command: "work.unaccept", label: "Back to Ready for review" },
+  { keys: "leader s z", command: "work.later", label: "Later…" },
+  { keys: "leader n", command: "work.next", label: "Next needing me" },
   { keys: "leader k k", command: "workspace.switch", label: "Switch" },
   { keys: "leader k n", command: "workspace.new", label: "New" },
   { keys: "leader k r", command: "workspace.rename", label: "Rename" },
@@ -164,6 +170,14 @@ export const defaultBindings: Binding[] = [
   { keys: "p", command: "session.pin", when: "!inputFocused,focus:sidebar" },
   { keys: "shift+a", command: "session.archive", when: "!inputFocused,focus:sidebar" },
   { keys: "c", command: "nav.copy", when: "!inputFocused,focus:main" },
+  // work (spec §4.9); left and right step through the review queue while its pill shows
+  { keys: "shift+v", command: "work.accept", when: "!inputFocused" },
+  { keys: "u", command: "work.unaccept", when: "!inputFocused" },
+  { keys: "z", command: "work.later", when: "!inputFocused" },
+  { keys: "shift+f", command: "work.fix", when: "!inputFocused" },
+  { keys: "m", command: "session.toggle-unread", when: "!inputFocused" },
+  { keys: "left", command: "work.queue-prev", when: "!inputFocused,!dialogOpen,!widgetFocused,focus:main,queue" },
+  { keys: "right", command: "work.queue-next", when: "!inputFocused,!dialogOpen,!widgetFocused,focus:main,queue" },
 ];
 
 export const groupLabels: Record<string, string> = {

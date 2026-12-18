@@ -15,6 +15,7 @@ import { describeAutonomy } from "../../lib/features";
 import { DEFAULT_BRANCH_PATTERN, expandBranch, formOf, templateOf, templates as templateApi, useTemplates, type SessionForm } from "../../features/templates/state";
 import type { SessionTemplate } from "../../gen";
 import { NOT_ON_REMOTE } from "../../lib/remoteCapabilities";
+import type { FixPreset } from "../../views/work/fix";
 import { useComputers, computerName } from "../../state/computers";
 
 const RECENT_DIRS_KEY = "aura.recentDirs";
@@ -63,7 +64,7 @@ function parentDir(p: string): string {
   return i <= 0 ? "/" : t.slice(0, i);
 }
 
-export function NewSessionDialog({ preset, cwd: presetCwd, featureOwner: presetOwner }: { preset?: string; cwd?: string; featureOwner?: boolean }) {
+export function NewSessionDialog({ preset, cwd: presetCwd, featureOwner: presetOwner, fix }: { preset?: string; cwd?: string; featureOwner?: boolean; fix?: FixPreset }) {
   // The computer the dialog was opened on: the session is made there or not at all.
   const [origin] = useState(() => useStore.getState().computer);
   // Its client while it is shown; none once another computer is.
@@ -90,7 +91,7 @@ export function NewSessionDialog({ preset, cwd: presetCwd, featureOwner: presetO
   const available = useMemo(() => providerChoices(providers), [providers]);
   // A choice key: a provider kind, or `acp:<agent>` for an ACP agent.
   const [choiceKey, setChoiceKey] = useState<string>(() => {
-    const want = preset === "worktree" ? settings.defaultProvider : preset ?? settings.defaultProvider;
+    const want = fix?.choiceKey ?? (preset === "worktree" ? settings.defaultProvider : preset ?? settings.defaultProvider);
     return available.some((c) => c.key === want) ? want : available[0]?.key ?? "terminal";
   });
   const choice = available.find((c) => c.key === choiceKey) ?? { key: "terminal", kind: "terminal" as const, agent: null, label: "Terminal", version: null };
@@ -116,7 +117,7 @@ export function NewSessionDialog({ preset, cwd: presetCwd, featureOwner: presetO
   const [home, setHome] = useState<string>("");
   const [entries, setEntries] = useState<DirEntry[]>([]);
   const [dirIndex, setDirIndex] = useState(0);
-  const [title, setTitle] = useState("");
+  const [title, setTitle] = useState(fix?.title ?? "");
   const [group, setGroup] = useState("");
   // Until the user edits the group, it follows the group linked to the directory's repository.
   const [groupTouched, setGroupTouched] = useState(false);
@@ -131,7 +132,7 @@ export function NewSessionDialog({ preset, cwd: presetCwd, featureOwner: presetO
   const [repoRoot, setRepoRoot] = useState<string | null>(null);
   const [worktree, setWorktree] = useState(preset === "worktree");
   const [branch, setBranch] = useState("");
-  const [prompt, setPrompt] = useState("");
+  const [prompt, setPrompt] = useState(fix?.brief ?? "");
   const [systemPrompt, setSystemPrompt] = useState("");
   const [orchestrator, setOrchestrator] = useState(false);
   // A feature owner orchestrates too: it owns one feature and staffs a team for it.
@@ -145,7 +146,8 @@ export function NewSessionDialog({ preset, cwd: presetCwd, featureOwner: presetO
   const orchestrates = provider !== "terminal" && (orchestrator || featureOwner);
   // An orchestrator belongs to no folder unless the user gives it one.
   const [orchestratorFolder, setOrchestratorFolder] = useState(false);
-  const noFolder = orchestrates && !orchestratorFolder;
+  // A fix of a merged session works where the daemon puts it: a new branch from the updated base.
+  const noFolder = (orchestrates && !orchestratorFolder) || !!fix;
   // What mods' fields add (picked issues, say), by field: prompt text and data for the new session.
   const [contributions, setContributions] = useState<Record<string, { prompt?: string; data?: unknown }>>({});
   const onContribution = useCallback((key: string, c: { prompt?: string; data?: unknown } | null) => {
@@ -352,6 +354,8 @@ export function NewSessionDialog({ preset, cwd: presetCwd, featureOwner: presetO
         feature_goal: owns ? goal.trim() || null : null,
         autonomy: owns ? autonomy : null,
         workspace: workspace?.id ?? null,
+        follows: fix?.follows ?? null,
+        follow_mode: fix ? "new_branch" : null,
       });
       if (cwd && !remote) pushRecentDir(cwd);
       // Each key of a field's `data` becomes that mod's data on the new session (mods are this computer's).
@@ -371,7 +375,7 @@ export function NewSessionDialog({ preset, cwd: presetCwd, featureOwner: presetO
     } finally {
       setBusy(false);
     }
-  }, [client, origin, remote, busy, expandedDir, home, noFolder, command, provider, choice.agent, title, group, mode, model, effort, permission, sandbox, worktree, repoRoot, branch, prompt, systemPrompt, orchestrates, owns, goal, autonomy, contributions, withExtras, select, closeDialog, toast, workspace]);
+  }, [client, origin, remote, busy, expandedDir, home, noFolder, command, provider, choice.agent, title, group, mode, model, effort, permission, sandbox, worktree, repoRoot, branch, prompt, systemPrompt, orchestrates, owns, goal, autonomy, contributions, withExtras, select, closeDialog, toast, workspace, fix]);
 
   // What the dialog holds, as a template sees it.
   const form = (): SessionForm => ({
@@ -554,7 +558,12 @@ export function NewSessionDialog({ preset, cwd: presetCwd, featureOwner: presetO
         </>
       )}
 
-      {noFolder ? (
+      {fix ? (
+        <div className="field">
+          <label>Directory</label>
+          <span className="dim fix-hint">The PR is merged, so the fix starts on a new branch from {fix.base}.</span>
+        </div>
+      ) : noFolder ? (
         <div className="field">
           <label>Directory</label>
           <div className="no-folder">

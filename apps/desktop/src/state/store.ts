@@ -18,6 +18,7 @@ import type {
   Workspace,
 } from "../gen";
 import type { RpcClient, ConnectionState } from "../lib/rpc";
+import type { FixPreset } from "../views/work/fix";
 /** Sessions from an older daemon may lack `attention`. */
 const normalizeSession = (session: Session): Session => ({ ...session, attention: session.attention ?? null });
 import { folderOf } from "../lib/sessionFolder";
@@ -61,8 +62,8 @@ export type Dialog =
   /** A dialog a mod registered (`ctx.ui.dialog`); `computer`: its instance's, absent for this computer's. */
   | { kind: "mod"; modId: string; id: string; props?: unknown; computer?: string }
   | { kind: "none" }
-  /** `featureOwner` starts on a feature owner. */
-  | { kind: "new-session"; provider?: string; cwd?: string; featureOwner?: boolean }
+  /** `featureOwner` starts on a feature owner; `fix` on a session that fixes a merged one (see views/work/fix.ts). */
+  | { kind: "new-session"; provider?: string; cwd?: string; featureOwner?: boolean; fix?: FixPreset }
   | { kind: "import" }
   | { kind: "settings"; tab?: "general" | "keymap" | "providers" | "prompts" | "orchestrators" | "specialists" | "groups" | "templates" | "usage" }
   /** The usage and cost dashboard (features/usage). */
@@ -86,6 +87,8 @@ export type Dialog =
   | { kind: "sandbox"; sessionId: string }
   | { kind: "slash"; sessionId: string }
   | { kind: "steps"; sessionId: string; groupId: string }
+  /** Park session `sessionId` until a time, or bring it back (the Later menu). */
+  | { kind: "later"; sessionId: string }
   /** `confirmLabel` names the confirm button ("Confirm" by default); `focusCancel` starts on Cancel. */
   | { kind: "confirm"; title: string; message: string; onConfirm: () => void; danger?: boolean; confirmLabel?: string; focusCancel?: boolean }
   /** Create a workspace, or rename `id`. `moveSessionId`: once created, move that session (and its workers) into it. */
@@ -1174,6 +1177,13 @@ function matchesFilter(s: Session, q: string): boolean {
   return s.title.toLowerCase().includes(q) || (folderOf(s) ?? "").toLowerCase().includes(q) || (s.group ?? "").toLowerCase().includes(q) || (s.scheduled_task_name ?? "").toLowerCase().includes(q);
 }
 
+/** Whether the session `s` fixes, or one that fixes `s`, matches: a search finds the original and its fixes together. */
+function matchesLinked(s: Session, q: string, sessions: Record<string, Session>): boolean {
+  const original = s.follows ? sessions[s.follows] : undefined;
+  if (original && original.title.toLowerCase().includes(q)) return true;
+  return Object.values(sessions).some((x) => x.follows === s.id && x.title.toLowerCase().includes(q));
+}
+
 /**
  * The leaders of a sidebar tab, by section, top to bottom. On the Sessions
  * tab: one section per work state (see `rollupOf`), in `WORK_STATES` order,
@@ -1223,7 +1233,7 @@ function buildSections(st: AppState, withCollapsed: boolean, tab: SidebarTab | n
     if (!s || (!st.showArchived && s.archived)) continue;
     if (forest.leaderOf(s) !== s || (forest.scheduledTaskOf(s) ? "scheduled" : "sessions") !== tab) continue;
     if (scoped && !inActiveWorkspace(st, s)) continue;
-    if (q && !matchesFilter(s, q) && !forest.descendantsOf(s.id).some((w) => (st.showArchived || !w.archived) && matchesFilter(w, q))) continue;
+    if (q && !matchesFilter(s, q) && !forest.descendantsOf(s.id).some((w) => (st.showArchived || !w.archived) && matchesFilter(w, q)) && !matchesLinked(s, q, st.sessions)) continue;
     shown.push(s);
   }
   const sections = new Map<string, Session[]>();

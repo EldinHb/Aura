@@ -13,6 +13,7 @@ import { openWorkerThread } from "../state/workerThreads";
 import { FeatureSection } from "./FeatureSection";
 import { InspectorModSections } from "../mods/Slots";
 import { SessionBaseStatus } from "../components/SessionBaseStatus";
+import { WorkSection } from "./work/WorkSection";
 
 function KV({ k, v, mono, title }: { k: string; v: React.ReactNode; mono?: boolean; title?: string }) {
   return (
@@ -207,6 +208,7 @@ export function Inspector({ sessionId }: { sessionId: string | null }) {
       {!s && <div className="empty" style={{ padding: 20 }}><span className="dim">No session selected</span></div>}
       {s && (
         <>
+          <WorkSection s={s} />
           {/* Mods' sections: issue and PR links, reviewer watches, … */}
           <InspectorModSections session={s} />
           <PlanSection sessionId={s.id} />

@@ -4,6 +4,7 @@ import type { Question, UserInputRequest } from "../../gen";
 import { useStore } from "../../state/store";
 import { physicalKey } from "../../lib/keymap";
 import { setFocus } from "../../commands/core";
+import { actedOn, positionOf } from "../../state/workQueue";
 import { useQuestionKey } from "./questionKey";
 
 /** Per question: the options picked, whether "Other" is chosen, and the text typed for it. */
@@ -163,7 +164,9 @@ export function UserInputCard({ request, sessionId, cursor }: { request: UserInp
     sentRef.current = true;
     setBusy(true);
     try {
+      const from = positionOf(sessionId);
       await client.respondInput(sessionId, { request_id: request.id, answers, declined });
+      actedOn(sessionId, from);
       return true;
     } catch (e) {
       sentRef.current = false;

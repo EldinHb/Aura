@@ -27,6 +27,7 @@ import { WorkspaceDeleteDialog, WorkspaceEditDialog, WorkspaceGatherDialog, Work
 import { WorkersCleanupDialog } from "./dialogs/WorkersCleanupDialog";
 import { WorktreeCleanupDialog } from "./dialogs/WorktreeCleanupDialog";
 import { StepsDialog } from "../views/transcript/Steps";
+import { LaterDialog } from "./dialogs/LaterDialog";
 import { ImageDialog } from "../views/ImageThumbs";
 import { getDialog, onDialogsChanged } from "./dialogRegistry";
 
@@ -75,7 +76,7 @@ function CurrentDialog() {
     case "sandbox":
       return <PickerDialog kind={dialog.kind} sessionId={dialog.sessionId} />;
     case "new-session":
-      return <NewSessionDialog key={`${dialog.provider ?? ""}-${dialog.cwd ?? ""}-${dialog.featureOwner ? "owner" : ""}`} preset={dialog.provider} cwd={dialog.cwd} featureOwner={dialog.featureOwner} />;
+      return <NewSessionDialog key={`${dialog.provider ?? ""}-${dialog.cwd ?? ""}-${dialog.featureOwner ? "owner" : ""}-${dialog.fix?.follows ?? ""}`} preset={dialog.provider} cwd={dialog.cwd} featureOwner={dialog.featureOwner} fix={dialog.fix} />;
     case "import":
       return <ImportDialog />;
     case "image":
@@ -86,6 +87,8 @@ function CurrentDialog() {
       return <DiffDialog key={`${dialog.sessionId}-${dialog.path ?? ""}`} sessionId={dialog.sessionId} path={dialog.path} />;
     case "steps":
       return <StepsDialog key={dialog.groupId} sessionId={dialog.sessionId} groupId={dialog.groupId} />;
+    case "later":
+      return <LaterDialog key={dialog.sessionId} sessionId={dialog.sessionId} />;
     case "search":
       return <SearchDialog />;
     case "inbox":

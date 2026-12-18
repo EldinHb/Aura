@@ -43,6 +43,9 @@ import clsx from "clsx";
 import type { Event } from "./gen";
 import { LOCAL, computerName, useComputers, configureSync, follow, setBackgroundNotifier, startComputers, trackSessions, unfollow } from "./state/computers";
 import { registerComputerCommands } from "./commands/computers";
+import { registerWorkCommands } from "./commands/work";
+import { QueuePill } from "./views/work/QueuePill";
+import { useWorkSettingsSync } from "./state/workSettings";
 import { RemoteUnavailable } from "./components/RemoteUnavailable";
 
 const params = new URLSearchParams(location.search);
@@ -61,6 +64,8 @@ export default function App() {
   // Self-update: the main window checks, downloads and offers the restart.
   useUpdateChecks(windowMode !== "session");
   useMarkViewedSeen();
+  // notify.*, sound.ready, sidebar.jk_opens and the work.* settings, from this computer's daemon.
+  useWorkSettingsSync();
   const inbox = useInboxCount();
   const connection = useStore((s) => s.connection);
   const connectionError = useStore((s) => s.connectionError);
@@ -92,7 +97,8 @@ export default function App() {
     const offSchedules = registerScheduleCommands();
     const offUsage = registerUsageCommands();
     const offComputers = registerComputerCommands();
-    return () => { offCore(); offTabs(); offSchedules(); offUsage(); offComputers(); };
+    const offWork = registerWorkCommands();
+    return () => { offCore(); offTabs(); offSchedules(); offUsage(); offComputers(); offWork(); };
   }, []);
 
   // Connect + subscribe. The link moves the window to a new client when the
@@ -232,6 +238,7 @@ export default function App() {
         <div className={clsx("region main", (focus === "main" || focus === "composer") && "focused")} data-region="main" tabIndex={-1}>
           {windowMode !== "session" && <MainTabs />}
           {windowMode !== "session" && <ResumeBanner />}
+          {windowMode !== "session" && <QueuePill />}
           {shownTabs.map((tab) => (
             <TabPane key={tab.key} tabKey={tab.key} active={tab.key === activeTab}>
               <TabContent tab={tab} active={tab.key === activeTab} />

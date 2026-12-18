@@ -276,7 +276,7 @@ code, pre, .mono { font-family: var(--mono); font-size: 12px; }
 .sidebar { background: var(--frame); }
 .inspector { background: var(--frame); overflow: auto; padding: 0 0 8px 8px; gap: 8px; }
 .inspector > * { flex: none; }
-.main { background: var(--panel); border-radius: var(--shape-lg); overflow: hidden; }
+.main { position: relative; background: var(--panel); border-radius: var(--shape-lg); overflow: hidden; }
 
 .statusbar { display: flex; align-items: center; gap: 16px; padding: 0 16px; background: var(--frame); font-size: var(--fs-label-s); color: var(--fg-dim); }
 .statusbar .spacer { flex: 1; }
@@ -1222,3 +1222,48 @@ input[type=checkbox], input[type=radio] { accent-color: var(--md-primary); }
 .team-cost-table td.warn { color: var(--warn); }
 .team-cost-table tr.gone td.label { color: var(--fg-dim); }
 .team-cost-table td.dim { font-size: 11px; max-width: 220px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+/* ---- work states: Result card, blocker banner, iteration divider, Later menu (target-flow-spec §4.3–4.7) */
+.result-card { display: flex; flex-direction: column; gap: 8px; border-color: var(--info); margin: 8px 0; }
+.result-card:focus-visible { outline: 2px solid var(--md-primary); outline-offset: 2px; }
+.result-card.done, .result-card.waiting { border-color: var(--md-outline-variant); }
+.result-card .card-head { display: flex; align-items: center; gap: 8px; font-weight: 500; }
+.result-card .result-state { text-transform: none; }
+.result-card .result-state.review { color: var(--info); border-color: var(--info); }
+.result-card .result-state.done { color: var(--ok); border-color: var(--ok); }
+/* Actions are first in the DOM (focus order) and last on screen. */
+.result-card .result-actions { order: 10; display: flex; flex-wrap: wrap; align-items: center; gap: 6px; padding-top: 4px; }
+.result-card .result-actions kbd { font-size: 10px; padding: 0 4px; }
+.result-card .result-next { margin-left: auto; font-size: var(--fs-label-s); }
+.result-card .result-outcome p { margin: 0; white-space: pre-wrap; }
+.result-card .result-lines { display: grid; gap: 4px; }
+.result-card .result-line { display: flex; flex-wrap: wrap; align-items: baseline; gap: 8px; font-size: var(--fs-label-m); }
+.result-card .result-label { flex: none; min-width: 64px; color: var(--fg-dim); font-size: var(--fs-label-s); }
+.result-card .result-text { min-width: 0; overflow-wrap: anywhere; }
+.result-card .result-line.gap .result-text { color: var(--warn); }
+.result-card .gap-mark { color: var(--warn); margin-right: 4px; }
+.result-card .result-block ul { margin: 4px 0 0; padding-left: 0; list-style: none; display: grid; gap: 3px; font-size: var(--fs-label-m); }
+.result-card .result-gaps li { color: var(--warn); }
+.result-card .criterion { display: flex; align-items: baseline; gap: 6px; }
+.result-card .criterion-tick { border: 0; background: none; color: var(--fg); font-size: 14px; padding: 0 2px; cursor: pointer; }
+.result-card .criterion-tick:focus-visible { outline: 2px solid var(--md-primary); border-radius: var(--shape-xs, 4px); }
+.result-card .verdict.met { color: var(--ok); }
+.result-card .verdict.unmet { color: var(--err); }
+.result-card .verdict.unclear { color: var(--warn); }
+.result-card .result-critic summary { cursor: pointer; display: flex; gap: 8px; }
+.result-card .result-error { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.result-card.actions-only { border-color: var(--md-outline-variant); padding-top: 8px; padding-bottom: 8px; }
+.result-card.actions-only .card-head { display: none; }
+.result-card.inspector { margin: 0; padding: 10px 12px; }
+.blocker-banner { border-color: var(--err); margin: 8px 0; }
+.blocker-banner .card-head { display: flex; align-items: center; gap: 8px; }
+.blocker-banner .work-icon { font-weight: 700; }
+.blocker-banner .row-controls { display: flex; gap: 6px; margin-top: 8px; }
+.turn-divider.iteration { color: var(--info); }
+.work-section .critic-toggle { margin: 8px 0 0; font-size: var(--fs-label-m); }
+.work-section .work-links { margin-top: 6px; font-size: var(--fs-label-m); }
+.later-pick { display: grid; gap: 8px; }
+.later-pick .row-controls { display: flex; gap: 6px; }
+.later-now { margin: 0 0 8px; }
+.fix-hint { font-size: var(--fs-label-m); }
+.queue-pill { position: absolute; top: 44px; left: 50%; transform: translateX(-50%); z-index: 5; display: flex; align-items: center; gap: 6px; padding: 2px 8px; border-radius: var(--shape-full); background: var(--md-secondary-container); color: var(--md-on-secondary-container); box-shadow: var(--elev-1); font-size: var(--fs-label-m); }
