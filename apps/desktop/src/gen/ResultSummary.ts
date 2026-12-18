@@ -12,4 +12,8 @@ outcome_line: string, files: number, added: number, deleted: number, files_trunc
 /**
  * 0: no test ran.
  */
-tests_run: number, tests_failed: number, pr: PrFact | null, };
+tests_run: number, tests_failed: number, pr: PrFact | null, 
+/**
+ * The kinds of the result's Proof gaps (`no_tests_ran`, …), for the row.
+ */
+gaps?: Array<string>, };

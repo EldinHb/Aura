@@ -707,6 +707,8 @@ export const useStore = create<AppState>((set, get) => ({
     }
     // Belong to no session either; features/templates and features/usage follow them.
     if (ev.type === "templates_changed" || ev.type === "usage_report" || ev.type === "resume_plans_changed" || ev.type === "usage_limit_reached") return;
+    // The Airlock, envelopes, collisions and result updates have their own views, not the transcript.
+    if (ev.type === "airlock_changed" || ev.type === "envelope_changed" || ev.type === "collisions_changed" || ev.type === "result_updated") return;
     const sid = ev.session_id;
     const t = st.transcripts[sid] ?? emptyTranscript();
     set({ transcripts: { ...st.transcripts, [sid]: applyToTranscript(t, ev) } });

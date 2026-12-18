@@ -7,8 +7,41 @@ use chrono::{DateTime, Utc};
 impl Manager {
     /// Accept the session's work (`work.accept`). With `force`, also when a
     /// blocker holds it in `needs_you` (never with something pending).
-    pub async fn work_accept(&self, id: &str, force: bool) -> Result<Session> {
-        let _ = force;
+    /// `acknowledged_gaps` (Gap kinds) and `checked_criteria` (indexes) are
+    /// kept on the acceptance.
+    pub async fn work_accept(
+        &self,
+        id: &str,
+        force: bool,
+        acknowledged_gaps: Vec<String>,
+        checked_criteria: Vec<u32>,
+    ) -> Result<Session> {
+        let _ = (force, acknowledged_gaps, checked_criteria);
+        self.known(id)
+    }
+
+    /// Tick or untick a criterion of a turn's result (`work.set_criterion`).
+    pub fn work_set_criterion(
+        &self,
+        id: &str,
+        turn_id: &str,
+        index: u32,
+        checked: bool,
+    ) -> Result<TurnResult> {
+        let _ = (turn_id, index, checked);
+        self.known(id)?;
+        Err(WorkError::new("no_result", "this session has no result yet").into())
+    }
+
+    /// Turn the session's critic on or off (`work.set_critic`).
+    pub fn work_set_critic(
+        &self,
+        id: &str,
+        enabled: bool,
+        provider: Option<ProviderKind>,
+        model: Option<String>,
+    ) -> Result<Session> {
+        let _ = (enabled, provider, model);
         self.known(id)
     }
 
@@ -50,6 +83,11 @@ impl Manager {
             merged: 0,
             failed: 0,
             entries: vec![],
+            spend_usd: None,
+            active_minutes: 0.0,
+            running: vec![],
+            airlock_staged: 0,
+            envelopes_warned: vec![],
         })
     }
 

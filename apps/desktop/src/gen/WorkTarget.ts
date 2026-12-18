@@ -8,4 +8,4 @@ export type WorkTarget = { "kind": "session",
 /**
  * The session holding the card: the worker for `worker_needs_you`.
  */
-session_id: string, card: WorkCard, };
+session_id: string, card: WorkCard, } | { "kind": "airlock", id: string, };
