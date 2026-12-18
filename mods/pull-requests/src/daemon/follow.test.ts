@@ -474,7 +474,7 @@ describe("PR follow-ups beyond reviews", () => {
     expect(kinds(await check(svc, known(svc)))).toEqual([["conflict", "", "main"]]);
   });
 
-  it("tell pushes by someone else, review requests and state changes, whoever made the state change", async () => {
+  it("tell pushes, review requests and state changes, whoever made them", async () => {
     const { world, svc } = fake();
     world.events = [ev("ReviewRequestedEvent", "E0", "me", { requestedReviewer: { __typename: "User", login: "old" } })];
     await check(svc, null);
@@ -494,7 +494,9 @@ describe("PR follow-ups beyond reviews", () => {
     const got = (await check(svc, known(svc)))!;
     expect(got.items.map(summary)).toEqual([
       "bob, Jo Unlinked pushed 2 new commits",
+      "me pushed 2 new commits",
       "me converted it to a draft",
+      "me force-pushed the branch (now 5555555)",
       "carol force-pushed the branch (now 6666666)",
       "me marked it ready for review",
       "alice dismissed erin's review",
@@ -589,16 +591,36 @@ describe("PR follow-ups beyond reviews", () => {
       return host.record.sent.length > sent ? "wake" : host.record.notes.length > notes ? "quiet" : "nothing";
     };
     let n = 100;
-    const push = () => world.events.push(ev("ReviewRequestedEvent", `E${n++}`, "me", { requestedReviewer: { __typename: "User", login: "x" } }));
-    expect(await step(push)).toBe("quiet");
+    const push = (by = "alice") => () => world.events.push(ev("ReviewRequestedEvent", `E${n++}`, by, { requestedReviewer: { __typename: "User", login: "x" } }));
+    expect(await step(push())).toBe("quiet");
     await host.api.settings.set("followRules", ["review_requests=wake"]);
-    expect(await step(push)).toBe("wake");
+    expect(await step(push())).toBe("wake");
+    // The user's own state changes (often the agent's, as the user) are only noted, whatever the rules.
+    expect(await step(push("me"))).toBe("quiet");
+    expect(await step(() => world.events.push(ev("ConvertToDraftEvent", `E${n++}`, "me"), commit(`C${n++}`, "7777777", "me")))).toBe("quiet");
+    expect(svc.feed.get("o/r#1")!.entries.at(-1)!.reason).toBe("Done by your own account");
     links.wake.s1 = { review_requests: false };
-    expect(await step(push)).toBe("quiet");
+    expect(await step(push())).toBe("quiet");
     // Failing checks wake by default; the session can have them noted instead.
     world.sha = "ccccccc";
     links.wake.s1 = { checks_failed: false };
     expect(await step(() => (world.rollup = rollup("FAILURE", run("build", "FAILURE"))))).toBe("quiet");
+  });
+
+  it("follow the PR of a plain session's branch without the UI, one lookup per folder and branch", async () => {
+    const { world, host, svc } = fake();
+    let branch = "feature";
+    host.api.git.remotes = async (cwd) => (cwd === "/repo" ? [{ name: "origin", url: "git@github.com:o/r.git" }] : []);
+    host.api.git.currentBranch = async () => branch;
+    host.state.sessions = [session("plain", { cwd: "/repo" }, 1), session("also-here", { cwd: "/repo" }, 9)];
+    await svc.poll();
+    world.conversation.push(row(5, "carol", "Any news?"));
+    await svc.poll();
+    expect(host.record.sent.map((m) => m.id), "the folder's latest active session").toEqual(["also-here"]);
+    expect(world.heads, "asked once for both sessions and both polls").toEqual(["feature"]);
+    branch = "other";
+    await svc.poll();
+    expect(world.heads, "a new branch is looked up").toEqual(["feature", "other"]);
   });
 
   it("give a failing Actions job's log tail, without colour codes, capped", async () => {

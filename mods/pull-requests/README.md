@@ -117,8 +117,10 @@ a poller in the daemon detects it, and only the message it delivers wakes an age
   linked to or that its conversation mentions), followed when the signed-in user authored them;
   and, whoever authored them, the PRs it works on: the ones the `pr-status` mod lists for it
   (opened with `gh pr create`, added with `pr_status_add_pull_request`, linked in the PR panel,
-  its folder's branch PR) and a worktree's branch PR (looked up here, kept in session data
-  `branchPull`). A session whose follow-ups the user turned off (`links.reviews === false`)
+  its folder's branch PR) and its own branch's PR, looked up here without the UI: a worktree's
+  once (kept in session data `branchPull`); a plain session's in a git folder by its current
+  branch, one lookup per folder and branch for every session there (again after 10 minutes
+  while there is none, after 30 once found, at once when the branch changes). A session whose follow-ups the user turned off (`links.reviews === false`)
   follows nothing. A PR goes to one session (`target`): the latest active, an orchestrator over
   its worker; someone else's PR only to a session that works on it.
 * **How often.** One loop, every 60 s (paced by `gh.pace`, paused while GitHub is blocked).
@@ -134,10 +136,11 @@ a poller in the daemon detects it, and only the message it delivers wakes an age
   link, with the last 60 lines / 4 KB of each failing GitHub Actions job's log, colour codes
   and prefixes stripped, for up to 3 jobs; other checks and commit statuses get their link);
   merge conflicts appearing (MERGEABLE to CONFLICTING; UNKNOWN keeps the last known); commits and
-  force-pushes by someone else; review requested, removed or dismissed; merged (its closing is
-  not told again), closed, reopened, converted to draft, ready for review. Reviews, comments and
-  pushes by the user's own account are skipped (agents post as the user), and so are bots'
-  conversation comments; checks and state changes count whoever caused them.
+  force-pushes; review requested, removed or dismissed; merged (its closing is not told again),
+  closed, reopened, converted to draft, ready for review. Reviews and comments by the user's
+  own account are skipped (agents post as the user), and so are bots' conversation comments.
+  Pushes and state changes by the user's own account (often the agent's) are only ever noted
+  quietly, whatever the rules; checks follow the rules whoever triggered them.
 * **Wake or note.** Each item falls in a group of `WAKE_EVENTS` (`@aura/github-client`). The
   session's own rule (the github mod's links dialog, `links.wake`), else the `followRules`
   setting (`group=wake|quiet` entries, Settings › Pull requests), else Aura's default decides
