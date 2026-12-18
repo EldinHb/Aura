@@ -64,6 +64,18 @@ pub struct UsageRecord {
 }
 
 impl UsageRecord {
+    /// A stored record. One written before `attributed` existed but with a
+    /// `feature_id` key, even a null one, had its feature worked out when the
+    /// turn ran, so it counts as attributed; only a record without the key
+    /// is left to the orchestrator chain.
+    pub fn from_json(json: &str) -> serde_json::Result<UsageRecord> {
+        let v: serde_json::Value = serde_json::from_str(json)?;
+        let keyed = v.get("feature_id").is_some();
+        let mut r: UsageRecord = serde_json::from_value(v)?;
+        r.attributed |= keyed;
+        Ok(r)
+    }
+
     /// A turn's input tokens without its cached ones. Codex counts cached
     /// input inside its input tokens; Claude and ACP agents do not. Records
     /// keep the uncached count, so sums and cache hit rates add up the same
