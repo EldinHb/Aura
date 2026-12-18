@@ -750,6 +750,7 @@ mod tests {
                 usage: None,
                 error: None,
                 stop_reason: None,
+                iteration: None,
             },
         };
         assert_eq!(s.append_event("a", &turn("a")).unwrap(), 1);
@@ -1199,6 +1200,7 @@ mod tests {
                 usage,
                 error: None,
                 stop_reason: None,
+                iteration: None,
             },
         }
     }

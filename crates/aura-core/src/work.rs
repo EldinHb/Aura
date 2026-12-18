@@ -595,6 +595,7 @@ pub fn recap(
         merged: 0,
         failed: 0,
         entries: vec![],
+        spend_by_session: vec![],
     };
     for (id, e) in latest {
         let Some(title) = title_of(&id) else { continue };

@@ -110,6 +110,7 @@ export * from './ScheduledTaskInput';
 export * from './SearchHit';
 export * from './Session';
 export * from './SessionMode';
+export * from './SessionSpend';
 export * from './SessionStatus';
 export * from './SessionTemplate';
 export * from './SessionUsage';

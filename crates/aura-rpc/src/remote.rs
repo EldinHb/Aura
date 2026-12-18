@@ -68,6 +68,7 @@ pub const REMOTE_ALLOWED_METHODS: &[&str] = &[
     "work.bring_back",
     "work.dismiss",
     "work.result",
+    "work.result_from_last_turn",
     "work.recap",
     "feature.list",
     "feature.get",

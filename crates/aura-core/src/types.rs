@@ -688,6 +688,22 @@ pub struct Recap {
     pub merged: u32,
     pub failed: u32,
     pub entries: Vec<RecapEntry>,
+    /// The sessions that spent the most since `since`, most first (at most
+    /// 10), priced as the feature cost is.
+    #[serde(default)]
+    #[ts(as = "Option<Vec<SessionSpend>>", optional)]
+    pub spend_by_session: Vec<SessionSpend>,
+}
+
+/// What one session spent in a period (`Recap::spend_by_session`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct SessionSpend {
+    pub session_id: SessionId,
+    pub title: String,
+    pub cost_usd: f64,
+    /// Part of it is estimated from token counts and model prices.
+    pub estimated: bool,
 }
 
 /// Which card a notification opens the session at.
@@ -812,6 +828,11 @@ pub struct Turn {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub stop_reason: Option<String>,
+    /// The session's iteration this turn belongs to (`Session::iteration`
+    /// when it started). Set by the daemon; None in turns from before.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub iteration: Option<u32>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]

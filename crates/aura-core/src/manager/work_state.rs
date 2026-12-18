@@ -1127,9 +1127,165 @@ impl Manager {
     /// What happened since `since`: leaders only, the latest change per session.
     pub fn work_recap(&self, since: DateTime<Utc>) -> Result<Recap> {
         let entries = self.inner.store.work_log_since(since)?;
-        Ok(wk::recap(since, entries, |id| {
+        let mut recap = wk::recap(since, entries, |id| {
             self.get_session(id).ok().map(|s| s.title)
-        }))
+        });
+        recap.spend_by_session = self.spend_by_session(since)?;
+        Ok(recap)
+    }
+
+    /// The sessions that spent the most since `since`, priced as the
+    /// feature cost is (the agent's own cost, else an estimate from tokens).
+    fn spend_by_session(&self, since: DateTime<Utc>) -> Result<Vec<SessionSpend>> {
+        let mut by: HashMap<String, SessionSpend> = HashMap::new();
+        for r in self.inner.store.usage_records(Some(since), None, None)? {
+            let Some((cost, estimated)) = r.cost() else {
+                continue;
+            };
+            let e = by
+                .entry(r.session_id.clone())
+                .or_insert_with(|| SessionSpend {
+                    title: self
+                        .get_session(&r.session_id)
+                        .map(|s| s.title)
+                        .unwrap_or_else(|_| r.session_title.clone()),
+                    session_id: r.session_id.clone(),
+                    cost_usd: 0.0,
+                    estimated: false,
+                });
+            e.cost_usd += cost;
+            e.estimated |= estimated;
+        }
+        let mut out: Vec<SessionSpend> = by.into_values().filter(|s| s.cost_usd > 0.0).collect();
+        out.sort_by(|a, b| b.cost_usd.total_cmp(&a.cost_usd));
+        out.truncate(10);
+        Ok(out)
+    }
+
+    /// Give a turn the iteration it belongs to: a user's turn after a
+    /// review or an Accept starts the next one (as `work::event_facts`
+    /// counts it); a turn that ends keeps its start's.
+    pub(super) fn number_iteration(&self, id: &str, ev: &mut Event) {
+        match ev {
+            Event::TurnStarted { turn, .. } => {
+                let Ok(s) = self.get_session(id) else { return };
+                let user = self
+                    .inner
+                    .runtimes
+                    .lock()
+                    .get(id)
+                    .and_then(|rt| rt.next_origin)
+                    .unwrap_or(Origin::User)
+                    == Origin::User
+                    && !self.delivering_to(id);
+                let next = user && (s.review.is_some() || s.acceptance.is_some());
+                turn.iteration = Some(s.iteration + u32::from(next));
+            }
+            Event::TurnCompleted { turn, .. } if turn.iteration.is_none() => {
+                turn.iteration = self.inner.runtimes.lock().get(id).and_then(|rt| {
+                    rt.current_turn
+                        .as_ref()
+                        .filter(|t| t.id == turn.id)
+                        .and_then(|t| t.iteration)
+                });
+            }
+            _ => {}
+        }
+    }
+
+    /// Make the session's last turn its result, as it is (`work.result_from_last_turn`):
+    /// "Review what's there", e.g. after an envelope stopped it. The session
+    /// becomes Ready; what stopped it is dismissed.
+    pub async fn work_result_from_last_turn(&self, id: &str) -> Result<Session> {
+        let s = self.known(id)?;
+        if s.archived {
+            return Err(archived());
+        }
+        let _gate = self.gate(id).await;
+        let (busy, last, head) = {
+            let rts = self.inner.runtimes.lock();
+            match rts.get(id) {
+                Some(rt) => (
+                    rt.current_turn.is_some() || rt.awaiting(),
+                    rt.last_turn.clone(),
+                    rt.turn_head.clone(),
+                ),
+                None => (false, None, None),
+            }
+        };
+        if busy {
+            return Err(
+                WorkError::new("working", "it is still working; review it once it stops").into(),
+            );
+        }
+        let (turn, start_seq) = match last {
+            Some(t) => t,
+            None => self.find_last_turn(id).ok_or_else(|| {
+                anyhow::Error::from(WorkError::new("no_turn", "it has no turn to review yet"))
+            })?,
+        };
+        let head_before = head.filter(|(t, _)| *t == turn.id).and_then(|(_, h)| h);
+        let mut open = false;
+        let s = self.change_session_stored(id, false, |x| {
+            if x.pending_count > 0 {
+                open = true;
+                return false;
+            }
+            x.review = Some(ReviewPending {
+                turn_id: turn.id.clone(),
+                since: crate::now(),
+            });
+            x.blocker = None;
+            x.later = None;
+            if x.acceptance
+                .as_ref()
+                .is_some_and(|a| a.by == AcceptedBy::Auto)
+            {
+                x.acceptance = None;
+            }
+            true
+        })?;
+        if open {
+            return Err(WorkError::new(
+                "pending_open",
+                "answer the open approval or question first",
+            )
+            .into());
+        }
+        self.refresh_work(id, Cause::User);
+        self.record_result(&s, turn, head_before, start_seq);
+        self.get_session(id)
+    }
+
+    /// The latest turn that ended, from the stored history (after a restart),
+    /// reading at most [`SCAN_EVENTS`] events a page at a time.
+    fn find_last_turn(&self, id: &str) -> Option<(Turn, Option<u64>)> {
+        const PAGE: usize = 2000;
+        let mut after = 0;
+        let mut read = 0;
+        let mut found: Option<(Turn, Option<u64>)> = None;
+        let mut starts: HashMap<String, u64> = HashMap::new();
+        while read < SCAN_EVENTS {
+            let page = self.inner.store.events(id, after, PAGE).ok()?;
+            let last = page.last().map(|e| e.seq)?;
+            read += page.len();
+            after = last;
+            for e in &page {
+                match &e.event {
+                    Event::TurnStarted { turn, .. } => {
+                        starts.insert(turn.id.clone(), e.seq);
+                    }
+                    Event::TurnCompleted { turn, .. } => {
+                        found = Some((turn.clone(), starts.get(&turn.id).copied()));
+                    }
+                    _ => {}
+                }
+            }
+            if page.len() < PAGE {
+                break;
+            }
+        }
+        found
     }
 
     // ------------------------------------------------------------ PRs

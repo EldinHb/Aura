@@ -133,6 +133,8 @@ struct Runtime {
     /// Where the latest turn starts in the stored history, so its items are
     /// read from there rather than from the session's first event.
     turn_start_seq: Option<u64>,
+    /// The latest turn that ended, and where it starts in the history.
+    last_turn: Option<(Turn, Option<u64>)>,
     /// What made the session need the user at the last derivation, by
     /// identity (see `work::needs_keys`): a parked session wakes for a new one.
     work_basis: Option<std::collections::BTreeSet<String>>,
@@ -2442,6 +2444,7 @@ impl Manager {
             self.keep_conversation_prompt(&sid, native_id);
         }
         self.attach_staged(&mut ev);
+        self.number_iteration(&sid, &mut ev);
         // Bookkeeping only: it must not touch the session row, which would
         // bump `last_activity` and reorder the sidebar.
         if matches!(ev, Event::NoticesCleared { .. }) {
@@ -2506,9 +2509,12 @@ impl Manager {
                     // This turn decides now, not one before it.
                     rt.deferred_review = None;
                 }
-                Event::TurnCompleted { .. } => {
+                Event::TurnCompleted { turn, .. } => {
                     rt.current_turn = None;
                     rt.live_items.clear();
+                    if !replaying {
+                        rt.last_turn = Some((turn.clone(), rt.turn_start_seq));
+                    }
                 }
                 Event::ItemStarted { item, .. } => {
                     rt.live_items.insert(item.id.clone(), item.clone());

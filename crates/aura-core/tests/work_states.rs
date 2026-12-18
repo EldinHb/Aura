@@ -152,6 +152,7 @@ impl World {
             usage: None,
             error: None,
             stop_reason: None,
+            iteration: None,
         };
         self.emit(
             id,
@@ -295,6 +296,22 @@ async fn turns_end_in_review_idle_or_needs_you_by_how_they_finished() {
             message: "overloaded".into()
         }
     );
+    // "Review what's there": the last turn becomes the result, ready.
+    let there = w.m.work_result_from_last_turn(&s.id).await.unwrap();
+    assert_eq!((there.work_state, there.blocker), (WorkState::Review, None));
+    // Each turn carries its iteration: 0 for the first, 1 for the
+    // interrupted one after its review, still 1 for the failed one (no
+    // review in between).
+    let iterations: Vec<Option<u32>> =
+        w.m.history(&s.id, 0, 1000)
+            .unwrap()
+            .into_iter()
+            .filter_map(|e| match e.event {
+                Event::TurnStarted { turn, .. } => Some(turn.iteration),
+                _ => None,
+            })
+            .collect();
+    assert_eq!(iterations, vec![Some(0), Some(1), Some(1)]);
 
     // An ACP agent that hit its token limit stopped without finishing.
     w.m.send(&s.id, Input::default()).await.unwrap();
@@ -409,6 +426,7 @@ async fn an_orchestrator_works_until_its_workers_settle_and_a_workers_question_r
                 usage: None,
                 error: None,
                 stop_reason: None,
+                iteration: None,
             },
         },
     );
@@ -480,6 +498,7 @@ async fn steering_reserves_no_turn_and_a_deferred_review_comes_once_the_tree_set
                 usage: None,
                 error: None,
                 stop_reason: None,
+                iteration: None,
             },
         })
         .unwrap();

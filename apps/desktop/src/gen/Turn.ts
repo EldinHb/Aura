@@ -7,4 +7,9 @@ export type Turn = { id: string, session_id: string, status: TurnStatus, started
  * Why the agent stopped, when the provider says and it is not a plain
  * end of turn: `max_tokens`, `refusal` or `max_turn_requests` (ACP).
  */
-stop_reason?: string, };
+stop_reason?: string, 
+/**
+ * The session's iteration this turn belongs to (`Session::iteration`
+ * when it started). Set by the daemon; None in turns from before.
+ */
+iteration?: number, };

@@ -194,6 +194,7 @@ impl ThreadMapper {
                         usage: None,
                         error: None,
                         stop_reason: None,
+                        iteration: None,
                     },
                 });
             }
@@ -231,6 +232,7 @@ impl ThreadMapper {
                         usage: self.last_usage.as_ref().map(|u| u.since(&self.turn_start_usage)),
                         error,
                         stop_reason: None,
+                        iteration: None,
                     },
                 });
             }

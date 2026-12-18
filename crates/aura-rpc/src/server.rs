@@ -2461,6 +2461,10 @@ async fn dispatch(
             let P { id, turn_id } = params(p)?;
             ok(m.work_result(&id, turn_id.as_deref()).await?)
         }
+        "work.result_from_last_turn" => {
+            let IdParams { id } = params(p)?;
+            ok(m.work_result_from_last_turn(&id).await?)
+        }
         "work.recap" => {
             #[derive(Deserialize)]
             struct P {
