@@ -282,11 +282,27 @@ order:
   version and effort. **Reset to default** brings it back.
 - **Per agent**: Claude Code, Codex and each ACP agent, also in Settings → Prompts.
 - **Per session**: in the new-session dialog, or later with **Prompt** in the
-  inspector (`⌘K` → Session system prompt…). It also shows the complete prompt the
-  agent starts with.
+  inspector (`⌘K` → Session system prompt…).
 
-`{{agent}}`, `{{model}}` and `{{effort}}` are filled in with the values the agent
-starts with. Claude Code gets the prompt through `--append-system-prompt` and Codex
+Aura adds its own parts after the global prompt and after yours: a note asking for
+markdown replies, and the instructions for the session's role (orchestrator, feature
+owner with its autonomy and meetings, load balancer, worker, team, specialist).
+**Full system prompt** in the same dialog (`⌘K` → Show full system prompt…) shows the
+complete prompt read-only, part by part with where each comes from, with **Copy full
+prompt**. When the running agent started with an earlier version, it says the shown
+prompt applies from its next start.
+
+Conditional sections add text only for some sessions:
+`{{#if orchestrator}}…{{/if}}` and `{{#unless load_balancer}}…{{/unless}}`, nested as
+you need, with the conditions `orchestrator`, `worker`, `feature_owner`,
+`load_balancer` and `agent=<key>` (`claude`, `codex` or an ACP agent's id). A block
+with an unknown condition stays as written, and Settings → Prompts warns about it;
+there you can also preview a prompt as a plain session, an orchestrator (with or
+without the load balancer) or a worker. When the load balancer is turned on or off,
+idle agents whose prompt that changes restart with it.
+
+`{{agent}}`, `{{model}}` and `{{effort}}` are filled in, after the conditions, with
+the values the agent starts with. Claude Code gets the prompt through `--append-system-prompt` and Codex
 as developer instructions, in Aura's view and in their own TUI. ACP has no system
 prompt, so ACP agents receive it at the start of the first message of a new
 conversation. After a change, an idle agent restarts with the new prompt on your next

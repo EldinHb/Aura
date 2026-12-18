@@ -73,6 +73,8 @@ struct Runtime {
     /// of an older one (a process stopped while a new one started) are
     /// dropped: its exit must not clear the new driver or its state.
     generation: u64,
+    /// The system prompt the agent in `driver` started with.
+    started_with: Option<String>,
     /// The session is being deleted: an agent that finishes starting
     /// meanwhile is stopped rather than kept.
     deleting: bool,
@@ -432,21 +434,24 @@ impl Manager {
         Ok(self.stored_load_balancer()?.view())
     }
 
-    /// Save the load balancer. When that changes what orchestrators are told,
-    /// idle ones restart with it on their next message.
+    /// Save the load balancer. Idle agents whose system prompt that changes
+    /// restart with the new one on their next message.
     pub async fn set_load_balancer(
         &self,
         update: crate::LoadBalancerUpdate,
     ) -> Result<crate::LoadBalancer> {
-        let before = self.stored_load_balancer().ok().and_then(|lb| lb.prompt());
         let stored = crate::load_balancer::Stored::from(update);
         self.inner.store.set_setting(
             crate::load_balancer::SETTING_KEY,
             &serde_json::to_string(&stored)?,
         )?;
-        if stored.prompt() != before {
-            self.restart_idle_agents(|s| s.orchestrator).await;
-        }
+        // Orchestrators get its prompt, and any prompt may hold a
+        // `load_balancer` condition.
+        self.restart_idle_agents(|s| {
+            self.instructions_for(s)
+                .is_ok_and(|p| self.started_with_other(s, &p))
+        })
+        .await;
         Ok(stored.view())
     }
 
@@ -481,13 +486,16 @@ impl Manager {
         }
     }
 
-    /// The system prompt a session's agent starts with.
-    pub fn instructions_for(&self, s: &Session) -> Result<String> {
+    /// The system prompt a session's agent starts with, part by part. The
+    /// one place it is put together: [`Self::instructions_for`], which every
+    /// start goes through, joins these parts.
+    pub fn prompt_parts(&self, s: &Session) -> Result<Vec<crate::prompts::PromptPart>> {
+        use crate::prompts::PromptSource;
         let stored = self.stored_prompts()?;
-        let global = stored
-            .global
-            .as_deref()
-            .unwrap_or(crate::prompts::DEFAULT_GLOBAL_PROMPT);
+        let (global, source) = match stored.global.as_deref() {
+            Some(g) => (g, PromptSource::User),
+            None => (crate::prompts::DEFAULT_GLOBAL_PROMPT, PromptSource::Default),
+        };
         let key = crate::prompts::agent_key(s);
         let info = self.provider(s.provider).map(|p| p.info()).ok();
         let name = match (s.provider, &info) {
@@ -500,15 +508,66 @@ impl Manager {
             (_, Some(i)) => i.display_name.clone(),
             (_, None) => s.provider.as_str().to_string(),
         };
-        let composed = crate::prompts::compose(
+        let ctx = self.prompt_context(s);
+        let mut parts = crate::prompts::user_parts(
             global,
+            source,
             stored.agents.get(&key).map(String::as_str),
             s,
             &name,
+            &ctx,
         );
-        Ok(match self.orchestration_prompt(s) {
-            Some(extra) => format!("{composed}\n\n{extra}"),
-            None => composed,
+        parts.extend(
+            self.orchestration_parts(s)
+                .into_iter()
+                .filter(|p| !p.text.trim().is_empty()),
+        );
+        Ok(parts)
+    }
+
+    /// What the conditions in the user's prompts are evaluated against for `s`.
+    pub fn prompt_context(&self, s: &Session) -> crate::prompts::PromptContext {
+        crate::prompts::PromptContext {
+            orchestrator: s.orchestrator,
+            worker: !s.orchestrator
+                && s.orchestrator_id
+                    .as_deref()
+                    .is_some_and(|id| self.get_session(id).is_ok()),
+            feature_owner: s.orchestrator && s.feature_owner,
+            // Unreadable settings leave the load balancer off, as for its prompt.
+            load_balancer: self.stored_load_balancer().is_ok_and(|lb| lb.enabled),
+            agent: crate::prompts::agent_key(s),
+        }
+    }
+
+    /// The system prompt a session's agent starts with.
+    pub fn instructions_for(&self, s: &Session) -> Result<String> {
+        Ok(crate::prompts::join(&self.prompt_parts(s)?))
+    }
+
+    /// Whether `s`'s agent runs in the structured view with a system prompt
+    /// other than `prompt`.
+    fn started_with_other(&self, s: &Session, prompt: &str) -> bool {
+        s.mode == SessionMode::Structured
+            && self
+                .inner
+                .runtimes
+                .lock()
+                .get(&s.id)
+                .is_some_and(|rt| rt.driver.is_some() && rt.started_with.as_deref() != Some(prompt))
+    }
+
+    /// The system prompt session `id`'s agent starts with, part by part, and
+    /// whether it differs from the one its running agent started with.
+    pub fn effective_prompt(&self, id: &str) -> Result<crate::prompts::EffectivePrompt> {
+        let s = self.get_session(id)?;
+        let parts = self.prompt_parts(&s)?;
+        let text = crate::prompts::join(&parts);
+        let pending = self.started_with_other(&s, &text);
+        Ok(crate::prompts::EffectivePrompt {
+            parts,
+            text,
+            pending,
         })
     }
 
@@ -1708,6 +1767,7 @@ impl Manager {
                     Err("another agent was started for the session meanwhile")
                 } else {
                     rt.driver = Some(driver.clone());
+                    rt.started_with = s.instructions.clone();
                     Ok(())
                 }
             }

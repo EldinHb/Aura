@@ -204,6 +204,7 @@ export const coreCommands: Command[] = [
   { id: "session.fork", title: "Fork session", group: "Session", when: "hasSelection", run: async () => { const s = await client().fork(selected().id); st().select(s.id); } },
   { id: "session.rename", title: "Rename session…", group: "Session", when: "hasSelection", run: () => st().openDialog({ kind: "rename", sessionId: selected().id }) },
   { id: "session.system-prompt", title: "Session system prompt…", group: "Session", keywords: ["instructions"], when: "hasSelection", run: () => st().openDialog({ kind: "system-prompt", sessionId: selected().id }) },
+  { id: "session.full-system-prompt", title: "Show full system prompt…", group: "Session", keywords: ["instructions", "effective prompt", "orchestrator prompt"], when: "hasSelection", run: () => st().openDialog({ kind: "system-prompt", sessionId: selected().id, view: "full" }) },
   {
     id: "session.toggle-orchestrator",
     title: "Make orchestrator / regular session",

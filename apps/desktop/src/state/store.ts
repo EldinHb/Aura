@@ -73,7 +73,7 @@ export type Dialog =
   | { kind: "computers"; add?: boolean; repair?: string }
   | { kind: "diff"; sessionId: string; path?: string }
   | { kind: "rename"; sessionId: string }
-  | { kind: "system-prompt"; sessionId: string }
+  | { kind: "system-prompt"; sessionId: string; view?: "session" | "full" }
   | { kind: "schedules"; taskId?: string; create?: boolean }
   /** Clean up local branches of the repository at `cwd`, or of the one whose GitHub remote is `repo`. */
   | { kind: "git-cleanup"; cwd?: string; repo?: string }

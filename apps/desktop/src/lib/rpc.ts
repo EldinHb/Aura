@@ -15,6 +15,9 @@ import type {
   SearchHit,
   Session,
   SystemPrompts,
+  EffectivePrompt,
+  PromptContext,
+  RenderedPrompt,
   LoadBalancer,
   LoadBalancerUpdate,
   SessionMode,
@@ -373,9 +376,13 @@ export class RpcClient {
   projects() {
     return this.call<Project[]>("orchestrator.projects");
   }
-  /** The complete system prompt the session's agent starts with. */
+  /** The complete system prompt the session's agent starts with, part by part. */
   effectivePrompt(id: string) {
-    return this.call<string>("prompts.preview", { id });
+    return this.call<EffectivePrompt>("prompts.effective", { id });
+  }
+  /** A prompt being written, with its conditional blocks evaluated for `context`, and what is wrong with them. */
+  renderPrompt(text: string, context: PromptContext) {
+    return this.call<RenderedPrompt>("prompts.render", { text, context });
   }
   setGroup(id: string, group: string | null) {
     return this.call<Session>("session.set_group", { id, group });

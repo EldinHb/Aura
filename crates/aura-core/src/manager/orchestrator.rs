@@ -21,6 +21,7 @@
 //! names the folder of every worker it starts.
 use super::Manager;
 use crate::event::*;
+use crate::prompts::{PromptPart, PromptSource};
 use crate::types::*;
 use anyhow::{anyhow, bail, Context, Result};
 use chrono::{DateTime, Utc};
@@ -406,43 +407,59 @@ impl Manager {
         }]
     }
 
-    /// The part of the system prompt that explains the session's role.
-    pub(super) fn orchestration_prompt(&self, s: &Session) -> Option<String> {
+    /// The parts of the system prompt that explain the session's role.
+    pub(super) fn orchestration_parts(&self, s: &Session) -> Vec<PromptPart> {
+        let aura = |label: &str, text: String| PromptPart::new(label, PromptSource::Aura, text);
         if s.orchestrator {
             let tools = self.inner.orchestration.lock().cli.is_some();
-            let mut p = crate::prompts::orchestrator_prompt(s, tools);
+            let mut parts = vec![aura(
+                "Orchestrator",
+                crate::prompts::orchestrator_prompt(s, tools),
+            )];
             if s.feature_owner {
                 // Unreadable, the feature is the goal-less one its owner starts with.
                 let feature = self.feature(&s.id).unwrap_or_else(|e| {
                     tracing::warn!("feature of {}: {e:#}", s.id);
                     crate::features::Feature::new(&s.id, "", None)
                 });
-                p = format!(
-                    "{p}\n\n{}\n\n{}\n\n{}",
-                    crate::prompts::feature_owner_prompt(&feature.goal),
-                    self.effective_autonomy(&feature).prompt(),
-                    self.meeting_settings()
-                        .prompt(self.effective_meeting_mode(&feature))
-                );
+                parts.extend([
+                    aura(
+                        "Feature owner",
+                        crate::prompts::feature_owner_prompt(&feature.goal),
+                    ),
+                    aura("Autonomy", self.effective_autonomy(&feature).prompt()),
+                    aura(
+                        "Meetings",
+                        self.meeting_settings()
+                            .prompt(self.effective_meeting_mode(&feature)),
+                    ),
+                ]);
             }
             // Unreadable settings leave the load balancer off rather than the
             // orchestrator without a prompt.
             match self.stored_load_balancer().map(|lb| lb.prompt()) {
-                Ok(Some(lb)) => p = format!("{p}\n\n{lb}"),
+                Ok(Some(lb)) => parts.push(aura("Load balancer", lb)),
                 Ok(None) => {}
                 Err(e) => tracing::warn!("load balancer: {e:#}"),
             }
-            return Some(p);
+            return parts;
         }
-        let orchestrator = self.get_session(s.orchestrator_id.as_deref()?).ok()?;
-        let mut worker = crate::prompts::worker_prompt(&orchestrator.title);
+        let Some(orchestrator) = s
+            .orchestrator_id
+            .as_deref()
+            .and_then(|id| self.get_session(id).ok())
+        else {
+            return vec![];
+        };
+        let mut parts = vec![aura(
+            "Worker",
+            crate::prompts::worker_prompt(&orchestrator.title),
+        )];
         if orchestrator.feature_owner && self.inner.orchestration.lock().cli.is_some() {
-            worker = format!("{worker}\n\n{}", crate::prompts::team_prompt());
+            parts.push(aura("Team", crate::prompts::team_prompt()));
         }
-        Some(match self.specialist_prompt(s) {
-            Some(role) => format!("{worker}\n\n{role}"),
-            None => worker,
-        })
+        parts.extend(self.specialist_part(s));
+        parts
     }
 
     /// Make a session an orchestrator or a regular session again. Takes effect

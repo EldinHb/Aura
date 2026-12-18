@@ -35,7 +35,9 @@ pub use features::*;
 pub use load_balancer::{LoadBalancer, LoadBalancerUpdate};
 pub use manager::*;
 pub use meetings::{MeetingMode, MeetingSettings};
-pub use prompts::SystemPrompts;
+pub use prompts::{
+    EffectivePrompt, PromptContext, PromptPart, PromptSource, RenderedPrompt, SystemPrompts,
+};
 pub use provider::*;
 pub use schedule::{
     MissedRuns, RunAs, RunResult, RunTrigger, Schedule, ScheduleSource, ScheduledRun,

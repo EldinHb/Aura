@@ -903,6 +903,25 @@ input[type=checkbox], input[type=radio] { accent-color: var(--md-primary); }
 .prompt-actions { display: flex; gap: 6px; align-items: center; }
 .prompt-effective summary { cursor: pointer; font-size: 12px; color: var(--fg-muted); }
 .prompt-effective pre { margin: 6px 0 0; white-space: pre-wrap; word-break: break-word; max-height: 260px; overflow: auto; background: var(--md-surface-container); padding: 10px 12px; border-radius: var(--shape-sm); font-size: 12px; user-select: text; }
+.prompt-effective { margin-top: 6px; }
+.prompt-warnings { margin: 6px 0 0; padding-left: 18px; color: var(--warn); font-size: 12px; line-height: 1.5; }
+.prompt-syntax { margin-bottom: 12px; }
+.prompt-syntax summary { cursor: pointer; font-size: 12px; color: var(--fg-muted); }
+.prompt-syntax .prompt-help { margin: 6px 0; }
+.prompt-example { margin: 0; white-space: pre-wrap; background: var(--md-surface-container); padding: 8px 12px; border-radius: var(--shape-sm); font-size: 12px; user-select: text; }
+.prompt-preview-as { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-bottom: 16px; font-size: 12px; }
+.prompt-preview-as label { display: inline; margin: 0; font-weight: 500; color: var(--fg-muted); }
+.modal .prompt-preview-as select { width: auto; padding-top: 4px; padding-bottom: 4px; }
+.prompt-tabs { padding: 0; margin-bottom: 12px; }
+.prompt-tabs .tab { cursor: pointer; }
+.prompt-note { margin: 0 0 12px; font-size: 12px; line-height: 1.5; }
+.prompt-note.warn { color: var(--warn); }
+.prompt-full { max-height: 60vh; overflow: auto; }
+.prompt-part { margin-bottom: 12px; }
+.prompt-part-head { display: flex; gap: 8px; align-items: center; margin-bottom: 4px; font-size: 12px; font-weight: 500; }
+.prompt-part pre { margin: 0; white-space: pre-wrap; word-break: break-word; background: var(--md-surface-container); padding: 10px 12px; border-radius: var(--shape-sm); font-size: 12px; user-select: text; }
+.chip.prompt-source-user { border-color: var(--md-primary); color: var(--md-primary); }
+.chip.prompt-source-specialist { border-color: var(--accent); color: var(--accent-2); }
 .keymap-tab { display: flex; flex-direction: column; height: 100%; min-height: 0; }
 .keymap-head { display: flex; gap: 8px; align-items: center; }
 .keymap-head input { flex: 1; }

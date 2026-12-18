@@ -3,8 +3,12 @@
 //! order.
 //!
 //! Prompts may use `{{agent}}`, `{{model}}` and `{{effort}}`, filled in with the
-//! values the agent is started with.
+//! values the agent is started with, and conditional blocks such as
+//! `{{#if orchestrator}}…{{/if}}` (see [`conditions`]), evaluated first.
+pub mod conditions;
+
 use crate::types::{ProviderKind, Session};
+pub use conditions::PromptContext;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use ts_rs::TS;
@@ -198,20 +202,77 @@ pub fn worker_prompt(orchestrator_title: &str) -> String {
 Another agent, the orchestrator session \"{orchestrator_title}\", started this session and sends you tasks. The user can read along and may also message you directly. Your final message of each turn is forwarded to the orchestrator, so end every task with a short report: what you did, which files you changed, how you verified it, and anything that is still open or blocking.")
 }
 
-/// Global prompt, [`FORMAT_PROMPT`], agent and session prompts joined with
-/// blank lines, placeholders filled in.
-pub fn compose(global: &str, agent: Option<&str>, session: &Session, agent_name: &str) -> String {
-    let parts: Vec<&str> = [
-        Some(global),
-        Some(FORMAT_PROMPT),
-        agent,
-        session.system_prompt.as_deref(),
-    ]
-    .into_iter()
-    .flatten()
-    .map(str::trim)
-    .filter(|p| !p.is_empty())
-    .collect();
+/// Where a part of a session's system prompt comes from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "snake_case")]
+#[ts(export)]
+pub enum PromptSource {
+    /// Saved by the user: the global, an agent's or the session's own prompt.
+    User,
+    /// Aura's default global prompt, until the user saves one.
+    Default,
+    /// Added by Aura for the session's role, following the user's settings
+    /// (autonomy, meetings, load balancer) where it has some.
+    Aura,
+    /// The instructions of the specialist a worker was hired as.
+    Specialist,
+}
+
+/// One part of a session's system prompt, placeholders filled in.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct PromptPart {
+    pub label: String,
+    pub source: PromptSource,
+    pub text: String,
+}
+
+impl PromptPart {
+    pub fn new(label: impl Into<String>, source: PromptSource, text: impl Into<String>) -> Self {
+        Self {
+            label: label.into(),
+            source,
+            text: text.into(),
+        }
+    }
+}
+
+/// The complete system prompt a session's agent starts with, part by part.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct EffectivePrompt {
+    /// In the order they are joined; empty parts are left out.
+    pub parts: Vec<PromptPart>,
+    /// The parts joined with blank lines: exactly what the agent is handed.
+    pub text: String,
+    /// The agent is running with another system prompt, so this one reaches
+    /// it only when it next starts. False when no agent is running, and for
+    /// a session in the terminal view, whose agent keeps the prompt it was
+    /// opened with.
+    pub pending: bool,
+}
+
+/// The parts joined with blank lines, as the agent gets them.
+pub fn join(parts: &[PromptPart]) -> String {
+    parts
+        .iter()
+        .map(|p| p.text.as_str())
+        .collect::<Vec<_>>()
+        .join("\n\n")
+}
+
+/// The global prompt, [`FORMAT_PROMPT`], the agent's and the session's own
+/// prompt, with their conditional blocks evaluated for `ctx`, trimmed,
+/// without empty ones and with placeholders filled in. `agent` is the
+/// per-agent prompt, if any; `agent_name` the agent's name.
+pub fn user_parts(
+    global: &str,
+    global_source: PromptSource,
+    agent: Option<&str>,
+    session: &Session,
+    agent_name: &str,
+    ctx: &PromptContext,
+) -> Vec<PromptPart> {
     let model = session
         .model
         .as_deref()
@@ -222,11 +283,75 @@ pub fn compose(global: &str, agent: Option<&str>, session: &Session, agent_name:
         .as_deref()
         .filter(|e| !e.is_empty())
         .unwrap_or("default");
-    parts
-        .join("\n\n")
-        .replace("{{agent}}", agent_name)
-        .replace("{{model}}", model)
-        .replace("{{effort}}", effort)
+    [
+        Some(PromptPart::new("Global prompt", global_source, global)),
+        Some(PromptPart::new(
+            "Formatting",
+            PromptSource::Aura,
+            FORMAT_PROMPT,
+        )),
+        agent.map(|a| PromptPart::new(format!("{agent_name} prompt"), PromptSource::User, a)),
+        session
+            .system_prompt
+            .as_deref()
+            .map(|p| PromptPart::new("Session prompt", PromptSource::User, p)),
+    ]
+    .into_iter()
+    .flatten()
+    .map(|mut p| {
+        if p.source != PromptSource::Aura {
+            p.text = conditions::apply(&p.text, ctx);
+        }
+        p
+    })
+    .filter(|p| !p.text.trim().is_empty())
+    .map(|mut p| {
+        p.text = p
+            .text
+            .trim()
+            .replace("{{agent}}", agent_name)
+            .replace("{{model}}", model)
+            .replace("{{effort}}", effort);
+        p
+    })
+    .collect()
+}
+
+/// Global prompt, [`FORMAT_PROMPT`], agent and session prompts joined with
+/// blank lines, conditions evaluated for `ctx` and placeholders filled in.
+pub fn compose(
+    global: &str,
+    agent: Option<&str>,
+    session: &Session,
+    agent_name: &str,
+    ctx: &PromptContext,
+) -> String {
+    join(&user_parts(
+        global,
+        PromptSource::User,
+        agent,
+        session,
+        agent_name,
+        ctx,
+    ))
+}
+
+/// A prompt the user is writing, with its conditions evaluated for a
+/// context, and what is wrong with its blocks. Placeholders are left: they
+/// are filled in per agent when it starts.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct RenderedPrompt {
+    pub text: String,
+    /// Unknown conditions and unmatched tags, one line each.
+    pub warnings: Vec<String>,
+}
+
+pub fn render(text: &str, ctx: &PromptContext) -> RenderedPrompt {
+    RenderedPrompt {
+        text: conditions::apply(text, ctx),
+        warnings: conditions::check(text),
+    }
 }
 
 #[cfg(test)]
@@ -253,6 +378,7 @@ mod tests {
             Some("Agent rule"),
             &s,
             "Claude Code",
+            &Default::default(),
         );
         assert_eq!(
             out,
@@ -265,10 +391,42 @@ mod tests {
     #[test]
     fn skips_empty_parts_and_names_defaults() {
         let s = session(None, Some("  "));
-        assert_eq!(compose("", None, &s, "Codex"), FORMAT_PROMPT);
         assert_eq!(
-            compose("{{model}}", Some(""), &s, "Codex"),
+            compose("", None, &s, "Codex", &Default::default()),
+            FORMAT_PROMPT
+        );
+        assert_eq!(
+            compose("{{model}}", Some(""), &s, "Codex", &Default::default()),
             format!("default\n\n{FORMAT_PROMPT}")
+        );
+    }
+
+    #[test]
+    fn conditions_are_evaluated_in_the_users_prompts_before_placeholders() {
+        let s = session(Some("opus"), Some("{{#if worker}}Report briefly.{{/if}}"));
+        let ctx = PromptContext {
+            orchestrator: true,
+            load_balancer: true,
+            agent: "claude".into(),
+            ..Default::default()
+        };
+        let parts = user_parts(
+            "Hi {{agent}}.\n{{#if orchestrator}}\n{{#unless load_balancer}}\nAsk which model.\n{{/unless}}\nOrchestrate on {{model}}.\n{{/if}}",
+            PromptSource::User,
+            Some("{{#if agent=codex}}Codex only.{{/if}}"),
+            &s,
+            "Claude Code",
+            &ctx,
+        );
+        // The agent's and the session's prompts drop out entirely.
+        assert_eq!(
+            parts.iter().map(|p| p.label.as_str()).collect::<Vec<_>>(),
+            ["Global prompt", "Formatting"]
+        );
+        assert_eq!(parts[0].text, "Hi Claude Code.\nOrchestrate on opus.");
+        assert_eq!(
+            compose(parts[0].text.as_str(), None, &s, "Codex", &ctx),
+            join(&parts)
         );
     }
 
@@ -276,7 +434,7 @@ mod tests {
     fn every_agent_is_asked_for_markdown_with_clickable_links_paths_and_images() {
         let s = session(None, None);
         for agent in ["Claude Code", "Codex", "Gemini CLI", "Antigravity"] {
-            let out = compose("", None, &s, agent);
+            let out = compose("", None, &s, agent, &Default::default());
             assert!(out.contains("GitHub-flavoured markdown"), "{out}");
             assert!(out.contains("markdown links or full URLs"), "{out}");
             assert!(out.contains("`src/main.rs:42`"), "{out}");
@@ -289,7 +447,13 @@ mod tests {
     #[test]
     fn default_prompt_asks_for_attribution_with_model_and_effort() {
         let s = session(Some("claude-opus-5-5"), None);
-        let out = compose(DEFAULT_GLOBAL_PROMPT, None, &s, "Claude Code");
+        let out = compose(
+            DEFAULT_GLOBAL_PROMPT,
+            None,
+            &s,
+            "Claude Code",
+            &Default::default(),
+        );
         assert!(out.contains("written by an AI agent"));
         assert!(out.contains("model `claude-opus-5-5`"));
         assert!(out.contains("effort high"));

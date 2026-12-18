@@ -2150,14 +2150,19 @@ async fn dispatch(
         }
         "load_balancer.get" => ok(m.load_balancer()?),
         "load_balancer.set" => ok(m.set_load_balancer(params(p)?).await?),
-        "prompts.preview" => {
+        "prompts.effective" => {
+            let IdParams { id } = params(p)?;
+            ok(m.effective_prompt(&id)?)
+        }
+        "prompts.render" => {
+            /// A prompt being written, with its conditions evaluated for `context`.
             #[derive(Deserialize)]
             struct P {
-                id: String,
+                text: String,
+                context: aura_core::PromptContext,
             }
-            let P { id } = params(p)?;
-            let s = m.get_session(&id)?;
-            ok(m.instructions_for(&s)?)
+            let P { text, context } = params(p)?;
+            ok(aura_core::prompts::render(&text, &context))
         }
         "session.set_group" => {
             #[derive(Deserialize)]
