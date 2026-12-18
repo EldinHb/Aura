@@ -27,14 +27,14 @@ export function BehavioursSection({ behaviours, context, previewLabel, onSave }:
     <section className="prompt-section" aria-labelledby="behaviours-head">
       <h4 className="section-head" id="behaviours-head">Behaviours</h4>
       <p className="dim prompt-help">
-        A prompt per kind of work. Every agent gets the ones with text, after its agent's prompt, under <span className="mono">### When you are &lt;name&gt;</span>. A specialist gets its own kinds of work first, as its main work: a tester Testing, a code reviewer Code review, a security reviewer Security, a frontend engineer UI/frontend and Writing code, a backend engineer Writing code, a UX or UI designer Planning &amp; design. Conditional sections and placeholders work here too.
+        A prompt per kind of work. Every agent gets the ones with text, after its agent's prompt, each under a heading of its own, such as <span className="mono">### When you test</span>, or <span className="mono">### &lt;name&gt;</span> for your own. A specialist gets its own kinds of work first, as its main work: a tester Testing, a code reviewer Code review, a security reviewer Security, a frontend engineer UI/frontend and Writing code, a backend engineer Writing code, a UX or UI designer Planning &amp; design. Conditional sections and placeholders work here too.
       </p>
       {shown.map((b) => (
         <PromptEditor
           key={`${b.id}:${b.name}:${b.prompt}`}
           label={b.name}
           initial={b.prompt}
-          placeholder={`What to do when you are ${b.name.toLowerCase()}; empty adds nothing`}
+          placeholder={`${b.name}: what to do; empty adds nothing`}
           context={context}
           previewLabel={previewLabel}
           onSave={async (v) => {

@@ -3697,7 +3697,7 @@ async fn the_effective_prompt_is_what_the_agent_starts_with() {
     let behaviours = m.effective_prompt(&t.id).unwrap().parts[3].clone();
     assert_eq!(
         behaviours.text,
-        "### When you are testing (your main work)\n\nRun the tests."
+        "### When you test (your main work)\n\nRun the tests."
     );
 
     // Conditions in the user's prompts follow the session and the load

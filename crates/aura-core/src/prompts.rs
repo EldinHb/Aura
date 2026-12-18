@@ -76,7 +76,7 @@ impl Stored {
         let saved = |id: &str| self.behaviours.iter().find(|b| b.id == id);
         BUILT_IN_BEHAVIOURS
             .iter()
-            .map(|(id, name)| Behaviour {
+            .map(|(id, name, _)| Behaviour {
                 id: (*id).into(),
                 name: (*name).into(),
                 prompt: saved(id).map(|b| b.prompt.clone()).unwrap_or_default(),
@@ -101,12 +101,12 @@ impl Stored {
         // Built-in names are taken whether or not the list has them.
         let mut names: std::collections::HashSet<String> = BUILT_IN_BEHAVIOURS
             .iter()
-            .map(|(_, n)| n.to_lowercase())
+            .map(|(_, n, _)| n.to_lowercase())
             .collect();
         let mut out: Vec<Behaviour> = vec![];
         for mut b in list {
             b.id = b.id.trim().to_string();
-            if let Some((_, name)) = BUILT_IN_BEHAVIOURS.iter().find(|(id, _)| *id == b.id) {
+            if let Some((_, name, _)) = BUILT_IN_BEHAVIOURS.iter().find(|(id, ..)| *id == b.id) {
                 b.name = (*name).into();
                 b.built_in = true;
                 if out.iter().any(|o| o.id == b.id) {
@@ -155,23 +155,48 @@ impl Stored {
     }
 }
 
-/// Aura's behaviours, as (id, name), in the order they are listed.
-pub const BUILT_IN_BEHAVIOURS: &[(&str, &str)] = &[
-    ("writing-code", "Writing code"),
-    ("testing", "Testing"),
-    ("code-review", "Code review"),
-    ("debugging", "Debugging"),
-    ("refactoring", "Refactoring"),
-    ("ui-frontend", "UI/frontend"),
-    ("research", "Research"),
-    ("documentation", "Documentation"),
-    ("git", "Git & pull requests"),
-    ("security", "Security"),
-    ("planning-design", "Planning & design"),
+/// Aura's behaviours, as (id, name, heading), in the order they are listed.
+pub const BUILT_IN_BEHAVIOURS: &[(&str, &str, &str)] = &[
+    ("writing-code", "Writing code", "When you write code"),
+    ("testing", "Testing", "When you test"),
+    ("code-review", "Code review", "When you review code"),
+    ("debugging", "Debugging", "When you debug"),
+    ("refactoring", "Refactoring", "When you refactor"),
+    (
+        "ui-frontend",
+        "UI/frontend",
+        "When you work on UI or frontend",
+    ),
+    ("research", "Research", "When you research"),
+    (
+        "documentation",
+        "Documentation",
+        "When you write documentation",
+    ),
+    (
+        "git",
+        "Git & pull requests",
+        "When you work with git and pull requests",
+    ),
+    ("security", "Security", "When you work on security"),
+    (
+        "planning-design",
+        "Planning & design",
+        "When you plan or design",
+    ),
 ];
 
+/// The heading a behaviour's text goes under: a built-in one's phrase, or
+/// the name of the user's own.
+fn behaviour_heading(b: &Behaviour) -> &str {
+    BUILT_IN_BEHAVIOURS
+        .iter()
+        .find(|(id, ..)| *id == b.id)
+        .map_or(b.name.as_str(), |(.., heading)| heading)
+}
+
 fn is_built_in_behaviour(id: &str) -> bool {
-    BUILT_IN_BEHAVIOURS.iter().any(|(b, _)| *b == id)
+    BUILT_IN_BEHAVIOURS.iter().any(|(b, ..)| *b == id)
 }
 
 /// `name` as an id: lower case, words joined by `-`.
@@ -201,7 +226,7 @@ pub struct Behaviour {
 }
 
 /// The "Behaviours" part: every behaviour with text, after its conditions,
-/// as `### When you are <name>`. The ones in `main` (by id) come first,
+/// under its heading (see [`behaviour_heading`]). The ones in `main` (by id) come first,
 /// marked as the agent's main work.
 pub fn behaviours_text(list: &[Behaviour], main: &[&str], ctx: &PromptContext) -> String {
     let mut ordered: Vec<(&Behaviour, bool)> = main
@@ -222,8 +247,8 @@ pub fn behaviours_text(list: &[Behaviour], main: &[&str], ctx: &PromptContext) -
             let text = text.trim();
             (!text.is_empty()).then(|| {
                 format!(
-                    "### When you are {}{}\n\n{text}",
-                    b.name.to_lowercase(),
+                    "### {}{}\n\n{text}",
+                    behaviour_heading(b),
                     if main { " (your main work)" } else { "" }
                 )
             })
@@ -640,7 +665,7 @@ mod tests {
         let ctx = PromptContext::default();
         assert_eq!(
             behaviours_text(&stored.behaviours(), &["data-work"], &ctx),
-            "### When you are data work (your main work)\n\nBack up first.\n\n### When you are testing\n\nRun the tests."
+            "### Data work (your main work)\n\nBack up first.\n\n### When you test\n\nRun the tests."
         );
     }
 

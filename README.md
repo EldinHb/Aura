@@ -308,7 +308,8 @@ code, Testing, Code review, Debugging, Refactoring, UI/frontend, Research,
 Documentation, Git & pull requests, Security and Planning & design, plus your own
 (add, rename, delete). Built-in ones can stay empty or be hidden. Every agent gets
 the ones with text in one **Behaviours** part, after its agent's prompt and before
-the session's, each as `### When you are <name>`. A worker hired as a built-in
+the session's, each under its own heading (`### When you test`, `### When you write
+code` and so on; `### <Name>` for your own). A worker hired as a built-in
 specialist gets its own kinds of work first, marked "(your main work)": a tester
 Testing, a code reviewer Code review, a security reviewer Security, a frontend
 engineer UI/frontend and Writing code, a backend engineer Writing code, a UX or UI
