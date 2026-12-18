@@ -17,6 +17,7 @@ import { computerEntries, slots } from "./mods/registry";
 import "./mods/mods.css";
 import { useEffect } from "react";
 import { useStore, selectSelected } from "./state/store";
+import { selectNeedsYouCount } from "./state/workQueue";
 import { inboxCount, quietReportTurn, useInboxCount, useMarkViewedSeen } from "./state/attention";
 import { discoverDaemon, isTauri, windowClient, type ConnInfo } from "./lib/connection";
 import { DaemonLink, connectWindow } from "./lib/daemonLink";
@@ -185,16 +186,18 @@ export default function App() {
     if (selectedId) useStore.getState().loadTranscript(selectedId);
   }, [selectedId, connection, client]);
 
-  // The Dock badge (the title in a browser) counts what the inbox lists, like the top bar.
-  // The main window owns the badge.
+  // The Dock badge (the title in a browser) counts the leaders that need the user; against a
+  // daemon from before work states, what the inbox lists. The main window owns the badge.
+  const needsYou = useStore(selectNeedsYouCount);
+  const badge = needsYou ?? inbox;
   useEffect(() => {
     if (!isTauri()) {
-      document.title = inbox > 0 ? `(${inbox}) Aura` : "Aura";
+      document.title = badge > 0 ? `(${badge}) Aura` : "Aura";
       return;
     }
     if (windowMode === "session") return;
-    import("@tauri-apps/api/core").then(({ invoke }) => invoke("set_badge", { count: inbox })).catch(() => {});
-  }, [inbox]);
+    import("@tauri-apps/api/core").then(({ invoke }) => invoke("set_badge", { count: badge })).catch(() => {});
+  }, [badge]);
 
   // Global summon from the tray hotkey opens the inbox when something waits. The
   // hotkey brings up the main window, so only the main window answers it.

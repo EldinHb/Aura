@@ -55,23 +55,18 @@ afterEach(cleanup);
 const rail = () => screen.queryByRole("group", { name: "Other workspaces" });
 const railRows = (name: string) => [...(screen.queryByRole("group", { name })?.querySelectorAll<HTMLElement>("[data-session-id-rail]") ?? [])].map((el) => el.dataset.sessionIdRail);
 
-it("shows what needs the user elsewhere, leaders only, most urgent first, and folds Idle", () => {
-  setup();
+it("shows what needs the user elsewhere and what is ready for review, leaders only, most urgent first", () => {
+  setup([session("ready", "Docs pass", { workspace: "infra", work_state: "review", work_reason: { kind: "result_ready" }, review: { turn_id: "t1", since: "2026-11-20T09:00:00Z" } })]);
   render(<Sidebar />);
-  // Pending first, then the leader whose worker waits on the user; never a worker, a scheduled run or a working leader.
-  expect(railRows("Other workspaces")).toEqual(["needs", "lead"]);
+  // Pending first, then the leader whose worker waits on the user, then Ready; never a worker, a scheduled run, an idle or a working leader.
+  expect(railRows("Other workspaces")).toEqual(["needs", "lead", "ready"]);
   const lead = rail()!.querySelector<HTMLElement>('[data-session-id-rail="lead"]')!;
   // The title first; workspace and reason in one suffix that gives way before it, all of it in the tooltip.
   expect(lead.querySelector(".title")?.textContent).toBe("Login revamp");
   expect(lead.querySelector(".rail-suffix")?.textContent).toBe(" · Infra · Tester needs you");
   expect(lead.title).toBe("Login revamp · in Infra · Tester needs you");
   expect(lead.getAttribute("aria-label")).toBe("Login revamp, Infra, Tester needs you");
-  // Idle is folded with its count; unfolding it is remembered.
-  const idle = screen.getByRole("button", { name: /^Idle elsewhere, 1 session/ });
-  expect(idle.getAttribute("aria-expanded")).toBe("false");
-  fireEvent.click(idle);
-  expect(railRows("Other workspaces")).toEqual(["needs", "lead", "quiet"]);
-  expect(localStorage.getItem("aura.rail-idle-open.v1")).toBe("1");
+  expect(screen.getByText("Ready")).toBeTruthy();
 });
 
 it("opens the worker that waits, in its workspace, from the rail", () => {
@@ -105,7 +100,7 @@ it("keeps scheduled runs out of the state sections and Elsewhere, in a block of 
   expect(listed).toEqual(["h"]);
   expect(selectSessionSections(st).map(([k]) => k)).toEqual([STATE_SECTION + "idle"]);
   const elsewhere = selectRail(st)!;
-  expect([...elsewhere.needsYou, ...elsewhere.idle].map((r) => r.leader.id)).not.toContain("run1");
+  expect([...elsewhere.needsYou, ...elsewhere.ready].map((r) => r.leader.id)).not.toContain("run1");
   // Runs that wait or work, waiting first; idle runs only on the Scheduled tab.
   expect(selectScheduledRail(st).map((r) => r.leader.id)).toEqual(["run1", "run2"]);
   const run1 = screen.getByRole("group", { name: "Scheduled runs" }).querySelector<HTMLElement>('[data-session-id-rail="run1"]')!;

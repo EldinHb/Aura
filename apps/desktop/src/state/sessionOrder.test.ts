@@ -123,7 +123,7 @@ describe("session order", () => {
     const st = useStore.getState();
     expect(selectListedSessions(st).map((s) => s.id)).toEqual(["a", "b", "c", "d"]);
     expect(treeOf("a", st.sessions).map((s) => s.id)).toEqual(["b", "c"]);
-    expect(rollupOf(st.sessions.a, st.sessions)).toBe("waiting");
+    expect(rollupOf(st.sessions.a, st.sessions)).toBe("needs_you");
     // b's own report of the loop changes nothing: the cycle still breaks at a.
     useStore.getState().upsertSession(session("b", { orchestrator_id: "a", status: "running" }));
     expect(visible()).toEqual(["a", "d"]);

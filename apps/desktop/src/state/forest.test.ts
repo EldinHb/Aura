@@ -37,7 +37,7 @@ describe("scheduled runs keep their provenance", () => {
     ]);
     const outOfStatus = () => {
       const rail = selectRail(st())!;
-      expect([...rail.needsYou, ...rail.idle].map((r) => r.leader.id)).toEqual(["hand"]);
+      expect(rail.needsYou.map((r) => r.leader.id)).toEqual(["hand"]);
       useStore.setState({ activeWorkspace: "two" });
       expect(selectSessionSections(st()).flatMap(([, list]) => ids(list))).toEqual(["hand"]);
       useStore.setState({ activeWorkspace: "one" });
@@ -72,7 +72,7 @@ describe("archived workers in the tree", () => {
 
   it("keeps a live worker under an archived one reachable, collapsed and expanded", () => {
     setup();
-    expect(selectSessionSections(st()).map(([k]) => k)).toEqual([STATE_SECTION + "waiting"]);
+    expect(selectSessionSections(st()).map(([k]) => k)).toEqual([STATE_SECTION + "needs_you"]);
     expect(nested("lead")).toEqual([["grand", 1]]);
     st().setOrchestraExpanded("lead", true);
     // The archived orchestrator is hidden; its worker takes its place.

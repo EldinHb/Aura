@@ -13,7 +13,9 @@ import type {
   ProviderInfo,
   ProviderKind,
   SearchHit,
+  Recap,
   Session,
+  TurnResult,
   SystemPrompts,
   AgentFile,
   AgentFileSaved,
@@ -75,6 +77,12 @@ export class RpcError extends Error {
   constructor(message: string, public code: number, public data?: unknown) {
     super(message);
   }
+}
+
+/** The stable code a daemon error carries in `data.code` (`pending_open`, `needs_force`, …), if any. */
+export function errorCode(e: unknown): string | null {
+  const data = e instanceof RpcError ? e.data : null;
+  return data && typeof data === "object" && typeof (data as { code?: unknown }).code === "string" ? (data as { code: string }).code : null;
 }
 
 export class RpcClient {
@@ -467,6 +475,33 @@ export class RpcClient {
   /** The user opened the session: clear what it wanted them to see (`Session.attention`). */
   markSeen(id: string) {
     return this.call<Session>("session.mark_seen", { id });
+  }
+  /** Accept the session's work (`work.accept`); `force` accepts over a blocker (never over something pending). */
+  workAccept(id: string, force = false) {
+    return this.call<Session>("work.accept", { id, force });
+  }
+  /** Undo the user's Accept: the result is back in Ready for review. */
+  workUnaccept(id: string) {
+    return this.call<Session>("work.unaccept", { id });
+  }
+  /** Park the session until `until` (RFC 3339), or until brought back when null. */
+  workLater(id: string, until: string | null) {
+    return this.call<Session>("work.later", { id, until });
+  }
+  workBringBack(id: string) {
+    return this.call<Session>("work.bring_back", { id });
+  }
+  /** Clear the blocker (a failed turn, a crash, …) that holds the session in Needs you. */
+  workDismiss(id: string) {
+    return this.call<Session>("work.dismiss", { id });
+  }
+  /** The full Result card of a turn: the latest result's when `turn_id` is absent. */
+  workResult(id: string, turn_id?: string) {
+    return this.call<TurnResult>("work.result", turn_id ? { id, turn_id } : { id });
+  }
+  /** What happened to the leaders since `since` (RFC 3339), the latest change per session. */
+  workRecap(since: string) {
+    return this.call<Recap>("work.recap", { since });
   }
   setArchived(id: string, archived: boolean) {
     return this.call<Session>("session.set_archived", { id, archived });

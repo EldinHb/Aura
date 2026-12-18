@@ -14,6 +14,7 @@ import type {
   StoredEvent,
   Turn,
   UserInputRequest,
+  WorkState,
   Workspace,
 } from "../gen";
 import type { RpcClient, ConnectionState } from "../lib/rpc";
@@ -21,6 +22,7 @@ import type { RpcClient, ConnectionState } from "../lib/rpc";
 const normalizeSession = (session: Session): Session => ({ ...session, attention: session.attention ?? null });
 import { folderOf } from "../lib/sessionFolder";
 import { categoryOf, forestOf, waitsOnUser, type SessionCategory } from "./forest";
+import { WORK_STATES, foldedByDefault, hasWorkState, reasonOf, reasonUrgency, sortSection } from "./work";
 import { planContent, type SessionPlan } from "../views/sessionPlans";
 import { dropFeature, setFeature, setRoleSuggestions } from "./features";
 import * as T from "./tabs";
@@ -578,7 +580,7 @@ export const useStore = create<AppState>((set, get) => ({
     // A mod's tab stays shown: the session's list shows when the user goes back to the lists.
     const tab = s ? tabOf(s, st.sessions) : st.sidebarTab;
     const key = s ? groupKey(tab, sectionIn(s, st)) : null;
-    const groups = key && st.collapsedGroups.includes(key) ? saveIds(GROUPS_KEY, st.collapsedGroups.filter((g) => g !== key)) : st.collapsedGroups;
+    const groups = key && sectionFolded(st, tab, sectionIn(s!, st)) ? saveIds(GROUPS_KEY, unfold(st.collapsedGroups, key)) : st.collapsedGroups;
     // Its tab shows, opened as a preview tab when it has none (see state/tabs.ts).
     const tabs = id ? T.openTab(tabsOf(st), { kind: "session", sessionId: id }, true) : T.activateTab(tabsOf(st), null);
     const ws = s && st.workspaces.length ? s.workspace : null;
@@ -797,8 +799,8 @@ export const useStore = create<AppState>((set, get) => ({
   },
   setGroupCollapsed: (tab, section, collapsed) => {
     const key = groupKey(tab, section);
-    const rest = get().collapsedGroups.filter((g) => g !== key);
-    set({ collapsedGroups: saveIds(GROUPS_KEY, collapsed ? [...rest, key] : rest) });
+    const rest = get().collapsedGroups.filter((g) => g !== key && g !== OPENED + key);
+    set({ collapsedGroups: saveIds(GROUPS_KEY, collapsed ? [...rest, key] : unfold(rest, key)) });
   },
   setSettings: (patch) => {
     const settings = { ...get().settings, ...patch };
@@ -1025,15 +1027,14 @@ function saveSettings(s: UiSettings) {
 
 // ---- selectors --------------------------------------------------------------
 
-/** Key of the sidebar section of the orchestrators that are in no group, with their workers. */
-export const ORCHESTRATORS_SECTION = "\u0000orchestrators";
 /** Start of the key of a section of the Scheduled tab: the sessions one task started. */
 export const TASK_SECTION = "\u0000task:";
-/** Start of the key of a section of the Sessions tab: the sessions in one state (see `categoryOf`). */
+/** Start of the key of a section of the Sessions tab: the leaders in one work state (see `rollupOf`). */
 export const STATE_SECTION = "\u0000state:";
 
 /**
- * Where a session stands for the user, which sorts the Sessions tab:
+ * Where a session stands at runtime, for a daemon from before work states
+ * (see `rollupOf`) and the sound it plays:
  * - `waiting`: it needs the user — a question or approval is open, or its work
  *   finished (or failed) and the user has not looked since;
  * - `working`: its agent is busy (a worker under an orchestrator counts on its own);
@@ -1041,12 +1042,36 @@ export const STATE_SECTION = "\u0000state:";
  */
 export type { SessionCategory };
 export { categoryOf, waitsOnUser };
-export const CATEGORIES: SessionCategory[] = ["waiting", "working", "idle"];
-export const CATEGORY_LABEL: Record<SessionCategory, string> = { waiting: "Waiting for you", working: "Working", idle: "Idle" };
 
 /** The key a folded section is saved under: the tab, then the section. */
 export function groupKey(tab: SidebarTab, section: string): string {
   return `${tab}:${section}`;
+}
+
+/** Marks a section that folds by default (Done, a long Idle) as unfolded by the user: `OPENED + groupKey`. */
+const OPENED = "+";
+
+/** `collapsedGroups` with the section `key` unfolded. */
+function unfold(groups: string[], key: string): string[] {
+  return [...groups.filter((g) => g !== key && g !== OPENED + key), OPENED + key];
+}
+
+/** The work state of a Sessions tab section, or null for another section. */
+export function sectionState(section: string): WorkState | null {
+  return section.startsWith(STATE_SECTION) ? (section.slice(STATE_SECTION.length) as WorkState) : null;
+}
+
+/**
+ * Whether a section is folded: the user folded it, or it folds by default
+ * (Done; Idle past a few rows) and the user has not unfolded it.
+ */
+export function sectionFolded(st: Pick<AppState, "collapsedGroups" | "sessions" | "sessionOrder" | "sidebarFilter" | "showArchived" | "workspaces" | "activeWorkspace" | "sidebarTab">, tab: SidebarTab, section: string, rows?: number): boolean {
+  const key = groupKey(tab, section);
+  if (st.collapsedGroups.includes(key)) return true;
+  const state = sectionState(section);
+  if (!state || st.collapsedGroups.includes(OPENED + key)) return false;
+  const n = rows ?? sectionsOf(st as AppState, true, tab, true).find(([g]) => g === section)?.[1].length ?? 0;
+  return foldedByDefault(state, n);
 }
 
 /**
@@ -1072,14 +1097,6 @@ function sectionIn(s: Session, st: AppState): string {
 }
 
 /**
- * Whether a section has a heading, and so can be folded: every section but
- * the ungrouped sessions at the top when no orchestrators section is above them.
- */
-export function hasHeading(section: string, sections: string[]): boolean {
-  return section !== "" || sections.includes(ORCHESTRATORS_SECTION);
-}
-
-/**
  * The leader of `s`: the top of its `orchestrator_id` chain, or `s` itself
  * when it has no orchestrator. A worker whose orchestrator is gone leads;
  * orchestrators that point at each other are led by the oldest of them.
@@ -1099,12 +1116,14 @@ export function treeOf(id: string, sessions: Record<string, Session>): Session[]
 }
 
 /**
- * The state a leader's row is sectioned by, for its whole tree: it needs the
- * user if it does itself, or a worker waits on the user (a finished or failed
- * worker reports to its orchestrator, not to the user); it works while anyone
- * in the tree does; it is idle otherwise. Archived workers do not count.
+ * The work state a leader's row is sectioned by, for its whole tree: the
+ * daemon's `work_state`, which rolls workers up. Against an old daemon, from
+ * the runtime: it needs the user if it does itself, or a worker waits on the
+ * user (a finished or failed worker reports to its orchestrator, not to the
+ * user); it works while anyone in the tree does; it is idle otherwise.
+ * Archived workers do not count.
  */
-export function rollupOf(leader: Session, sessions: Record<string, Session>): SessionCategory {
+export function rollupOf(leader: Session, sessions: Record<string, Session>): WorkState {
   return forestOf(sessions).rollupOf(leader);
 }
 
@@ -1130,8 +1149,10 @@ function matchesFilter(s: Session, q: string): boolean {
 
 /**
  * The leaders of a sidebar tab, by section, top to bottom. On the Sessions
- * tab: waiting for you, working, idle, by each leader's roll-up (see
- * `rollupOf`); within a section, pinned leaders come first, then the saved
+ * tab: one section per work state (see `rollupOf`), in `WORK_STATES` order,
+ * each sorted its own way (see `sortSection`); Needs you and Ready for review
+ * are listed empty too, so they can say so, unless the tab is empty or
+ * filtered. Against an old daemon, pinned leaders come first, then the saved
  * order. On the Scheduled tab: a section per task, the one that ran last
  * first, each with its newest run first. Workers have no rows here (see
  * `selectNestedRows`). Only the active workspace's leaders are listed. A
@@ -1188,15 +1209,16 @@ function buildSections(st: AppState, withCollapsed: boolean, tab: SidebarTab | n
       sections.get(key)!.push(s);
     }
   } else {
-    // By the state of the leader's whole tree: what waits on the user, what works, what is idle.
-    for (const c of CATEGORIES) sections.set(STATE_SECTION + c, []);
+    // By the work state of the leader's whole tree.
+    for (const w of WORK_STATES) sections.set(STATE_SECTION + w, []);
     for (const s of shown) sections.get(STATE_SECTION + forest.rollupOf(s))!.push(s);
   }
-  const keys = [...sections].filter(([, list]) => list.length > 0).map(([g]) => g);
-  const folded = new Set(withCollapsed || q ? [] : st.collapsedGroups);
+  // An old daemon has no reasons or times to sort by: its sections keep the saved order.
+  const derived = shown.some(hasWorkState);
+  const keepEmpty = (g: string) => derived && !q && (g === STATE_SECTION + "needs_you" || g === STATE_SECTION + "review");
   return [...sections]
-    .filter(([g, list]) => list.length > 0 && !(hasHeading(g, keys) && folded.has(groupKey(tab, g))))
-    .map(([g, list]) => [g, [...list.filter((s) => s.pinned), ...list.filter((s) => !s.pinned)]]);
+    .filter(([g, list]) => (list.length > 0 || keepEmpty(g)) && (withCollapsed || q || list.length === 0 || !sectionFolded(st, tab, g, list.length)))
+    .map(([g, list]) => [g, derived && sectionState(g) ? sortSection(sectionState(g)!, list) : [...list.filter((s) => s.pinned), ...list.filter((s) => !s.pinned)]]);
 }
 
 /** The nested list stops at this many rows; past it, a row opens the workers panel. */
@@ -1272,12 +1294,14 @@ export function selectListedSessions(st: AppState): Session[] {
 
 /**
  * What the sessions on `tab` in the active workspace need from the user, for
- * the tab's badge: their pending approvals and questions, and the most urgent
- * attention marker.
+ * the tab's badge: their pending approvals and questions, the most urgent
+ * attention marker, and the leaders in Needs you or Ready for review (the
+ * "attention" total).
  */
-export function selectTabActivity(st: AppState, tab: SidebarTab, viewedId: string | null = null): { count: number; pending: number; working: number; attention: Session["attention"] } {
-  let count = 0, pending = 0, working = 0;
+export function selectTabActivity(st: AppState, tab: SidebarTab, viewedId: string | null = null): { count: number; pending: number; working: number; attention: Session["attention"]; attentionTotal: number } {
+  let count = 0, pending = 0, working = 0, attentionTotal = 0;
   let attention: Session["attention"] = null;
+  const forest = forestOf(st.sessions);
   for (const s of Object.values(st.sessions)) {
     if (s.archived || tabOf(s, st.sessions) !== tab || !inActiveWorkspace(st, s)) continue;
     count++;
@@ -1285,19 +1309,30 @@ export function selectTabActivity(st: AppState, tab: SidebarTab, viewedId: strin
     if (s.status === "running") working++;
     const a = s.id === viewedId ? null : s.attention;
     if (rankAttention(a) > rankAttention(attention)) attention = a;
+    if (forest.leaderOf(s) === s) {
+      const w = forest.rollupOf(s);
+      if (w === "needs_you" || w === "review") attentionTotal++;
+    }
   }
-  return { count, pending, working, attention };
+  return { count, pending, working, attention, attentionTotal };
 }
 
 const rankAttention = (a: Session["attention"]) => (a === "waiting" ? 3 : a === "failed" ? 2 : a ? 1 : 0);
 
 /** What a workspace holds, scheduled runs left out: its leaders, how many work, what waits on the user. */
-export type WorkspaceActivity = { sessions: number; working: number; pending: number; attention: Session["attention"] };
+export type WorkspaceActivity = {
+  sessions: number;
+  working: number;
+  pending: number;
+  attention: Session["attention"];
+  /** Leaders in Needs you or Ready for review: what waits on the user's move. */
+  attentionTotal: number;
+};
 
 /** The activity of every workspace, by id, for the switcher. */
 export function selectWorkspaceActivity(st: AppState, viewedId: string | null = null): Record<string, WorkspaceActivity> {
   const out: Record<string, WorkspaceActivity> = {};
-  for (const w of st.workspaces) out[w.id] = { sessions: 0, working: 0, pending: 0, attention: null };
+  for (const w of st.workspaces) out[w.id] = { sessions: 0, working: 0, pending: 0, attention: null, attentionTotal: 0 };
   for (const s of Object.values(st.sessions)) {
     const a = out[s.workspace];
     if (!a || s.archived || scheduledTaskOf(s, st.sessions)) continue;
@@ -1306,7 +1341,9 @@ export function selectWorkspaceActivity(st: AppState, viewedId: string | null = 
     if (rankAttention(att) > rankAttention(a.attention)) a.attention = att;
     if (!isLeader(s, st.sessions)) continue;
     a.sessions++;
-    if (rollupOf(s, st.sessions) === "working") a.working++;
+    const w = rollupOf(s, st.sessions);
+    if (w === "working") a.working++;
+    if (w === "needs_you" || w === "review") a.attentionTotal++;
   }
   return out;
 }
@@ -1327,7 +1364,9 @@ export type RailRow = {
 function railRow(st: AppState, leader: Session, viewedId: string | null): RailRow {
   const tree = treeOf(leader.id, st.sessions);
   const waitingWorkers = tree.filter(waitsOnUser).sort((a, b) => (urgencyOf(a) ?? 9) - (urgencyOf(b) ?? 9) || b.last_activity.localeCompare(a.last_activity));
-  const own = categoryOf(leader) === "waiting" ? urgencyOf(leader) : null;
+  // The daemon's reason says how urgent the leader is; an old daemon's attention stands in for it.
+  const own = hasWorkState(leader) ? (leader.work_state === "needs_you" && leader.work_reason?.kind !== "worker_needs_you" ? reasonUrgency(reasonOf(leader)) : null)
+    : categoryOf(leader) === "waiting" ? urgencyOf(leader) : null;
   const first = waitingWorkers[0];
   const target = own === null && first ? first : leader;
   let attention: Session["attention"] = null;
@@ -1345,39 +1384,42 @@ function railRow(st: AppState, leader: Session, viewedId: string | null): RailRo
 
 /**
  * The status rail's Elsewhere block: leaders in the other workspaces that
- * need the user, by urgency then latest activity, and those whose whole tree
- * is idle, latest first. Scheduled runs and archived sessions are left out.
+ * need the user, in Needs you order (see `sortSection`), and those ready for
+ * review, oldest first. Scheduled runs and archived sessions are left out.
  * Null while there is only one workspace.
  */
-export function selectRail(st: AppState, viewedId: string | null = null): { needsYou: RailRow[]; idle: RailRow[] } | null {
+export function selectRail(st: AppState, viewedId: string | null = null): { needsYou: RailRow[]; ready: RailRow[] } | null {
   if (st.workspaces.length < 2) return null;
-  const needsYou: RailRow[] = [];
-  const idle: RailRow[] = [];
+  const needsYou: Session[] = [];
+  const ready: Session[] = [];
   for (const s of Object.values(st.sessions)) {
     if (s.archived || s.workspace === st.activeWorkspace || !isLeader(s, st.sessions) || scheduledTaskOf(s, st.sessions)) continue;
     const state = rollupOf(s, st.sessions);
-    if (state === "waiting") needsYou.push(railRow(st, s, viewedId));
-    else if (state === "idle") idle.push(railRow(st, s, viewedId));
+    if (state === "needs_you") needsYou.push(s);
+    else if (state === "review") ready.push(s);
   }
-  needsYou.sort((a, b) => a.urgency - b.urgency || b.leader.last_activity.localeCompare(a.leader.last_activity) || a.leader.id.localeCompare(b.leader.id));
-  idle.sort((a, b) => b.leader.last_activity.localeCompare(a.leader.last_activity) || a.leader.id.localeCompare(b.leader.id));
-  return { needsYou, idle };
+  const rows = (list: Session[]) => list.map((s) => railRow(st, s, viewedId));
+  // An old daemon has no reasons: by its attention, then the latest activity.
+  const needs = needsYou.some(hasWorkState) ? rows(sortSection("needs_you", needsYou))
+    : rows(needsYou).sort((a, b) => a.urgency - b.urgency || b.leader.last_activity.localeCompare(a.leader.last_activity) || a.leader.id.localeCompare(b.leader.id));
+  return { needsYou: needs, ready: rows(sortSection("review", ready)) };
 }
 
 /**
  * The status rail's Scheduled runs block: top-level runs in every workspace
- * that need the user (by urgency) or work (newest first). Idle runs are on the
- * Scheduled tab only.
+ * that need the user (by urgency), are ready for review, or work (each newest
+ * first). The others are on the Scheduled tab only.
  */
 export function selectScheduledRail(st: AppState, viewedId: string | null = null): RailRow[] {
-  const rows: { row: RailRow; state: SessionCategory }[] = [];
+  const rank: Partial<Record<WorkState, number>> = { needs_you: 0, review: 1, working: 2 };
+  const rows: { row: RailRow; state: WorkState }[] = [];
   for (const s of Object.values(st.sessions)) {
     if (s.archived || !isLeader(s, st.sessions) || !scheduledTaskOf(s, st.sessions)) continue;
     const state = rollupOf(s, st.sessions);
-    if (state !== "idle") rows.push({ row: railRow(st, s, viewedId), state });
+    if (rank[state] !== undefined) rows.push({ row: railRow(st, s, viewedId), state });
   }
-  rows.sort((a, b) => (a.state === b.state ? 0 : a.state === "waiting" ? -1 : 1)
-    || (a.state === "waiting" ? a.row.urgency - b.row.urgency : 0)
+  rows.sort((a, b) => rank[a.state]! - rank[b.state]!
+    || (a.state === "needs_you" ? a.row.urgency - b.row.urgency : 0)
     || b.row.leader.created_at.localeCompare(a.row.leader.created_at)
     || a.row.leader.id.localeCompare(b.row.leader.id));
   return rows.map((r) => r.row);

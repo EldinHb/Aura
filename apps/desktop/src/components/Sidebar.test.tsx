@@ -9,6 +9,8 @@ import { setFeature, useFeatures } from "../state/features";
 import { resetResolutionForTests, setInstanceLive, setShownComputer, setTabBadge, slots } from "../mods/registry";
 import { localName } from "../state/computers";
 import { Sidebar } from "./Sidebar";
+import { useWorkSettings } from "../state/workSettings";
+import { registerTranscriptCommands } from "../commands/transcript";
 
 const settings = new Map<string, string>();
 const values = new Map<string, string>();
@@ -24,7 +26,8 @@ function session(id: string, title: string, patch: Partial<Session> = {}): Sessi
 const rows = () => [...document.querySelectorAll<HTMLElement>("[data-session-id]")].map((el) => el.dataset.sessionId);
 const toggle = (id: string) => document.querySelector<HTMLButtonElement>(`[data-session-id="${id}"] .orchestra-toggle`);
 const press = (command: string) => act(() => { void runCommand(command); });
-const current = () => useStore.getState().selectedId;
+// The row the sidebar keyboard is on: moving moves the cursor, not the selection (see `sidebar.jk_opens`).
+const current = () => useStore.getState().sidebarCursor;
 
 /**
  * Two orchestras between plain sessions of one group: o1 with w1 and w2 (which
@@ -299,7 +302,8 @@ it("shows the session's agent, orchestrator mark and the workers chip on the sec
   const workers = row.querySelector<HTMLElement>(".sub .workers")!;
   expect(workers.textContent).toBe("3 workers · 1 working");
   expect(workers.getAttribute("title")).toBe("Worker 1 · working\nWorker 2 · idle\nWorker 3 · idle");
-  expect(row.getAttribute("aria-label")).toBe("Lead, idle. 3 workers: 1 working. Collapsed.");
+  // "{title}, {state}, {reason}, {age}": an old daemon gives no reason, and the tree's work makes it working.
+  expect(row.getAttribute("aria-label")).toMatch(/^Lead, working, \d+d\. 3 workers: 1 working\. Collapsed\.$/);
   expect(document.querySelector('[data-session-id="p"] [aria-label=Orchestrator]')).toBeNull();
   expect(document.querySelector('[data-session-id="p"] .chip.workers')).toBeNull();
 });
@@ -317,7 +321,7 @@ it("sections leaders by the state of their tree, and never gives a worker its ow
   render(<Sidebar />);
   // The idle orchestrator works through its worker; its finished worker does not make it wait.
   expect(rows()).toEqual(["ask", "o", "p", "g"]);
-  expect([...document.querySelectorAll(".section-label")].map((el) => el.textContent)).toEqual(["Waiting for you", "Working", "Idle"]);
+  expect([...document.querySelectorAll(".section-label")].map((el) => el.textContent)).toEqual(["Needs you", "Working", "Idle"]);
   expect(document.querySelector(".chip.lead")).toBeNull();
   expect(document.querySelector('[data-session-id="g"] .chip.group')?.textContent).toBe("G");
   // Section headings count leaders, and carry what their workers have.
@@ -330,7 +334,7 @@ it("sections leaders by the state of their tree, and never gives a worker its ow
   // A leader that starts working moves up to Working, in its saved place: above the orchestra.
   act(() => useStore.getState().upsertSession({ ...useStore.getState().sessions.p, status: "running" }));
   expect(rows()).toEqual(["ask", "p", "o", "g"]);
-  // A worker that asks the user puts its leader in Waiting for you, and peeks out while it is collapsed.
+  // A worker that asks the user puts its leader in Needs you, and peeks out while it is collapsed.
   act(() => useStore.getState().upsertSession({ ...useStore.getState().sessions.done, status: "waiting_approval", pending_count: 2 }));
   expect(rows()).toEqual(["o", "done", "ask", "p", "g"]);
   const peek = document.querySelector('[data-session-id="done"]')!;
@@ -491,7 +495,8 @@ it("folds a section by its heading, says what is in it, and keeps that across a 
   act(() => useStore.getState().select("g1"));
   expect(useStore.getState().sidebarTab).toBe("sessions");
   expect(rows()).toEqual(["g2", "a", "g1"]);
-  expect(useStore.getState().collapsedGroups).toEqual(["scheduled:\u0000task:t1"]);
+  // Unfolded by the user: marked as such, so a section that folds by default stays open too.
+  expect(useStore.getState().collapsedGroups).toEqual(["scheduled:\u0000task:t1", "+sessions:\u0000state:idle"]);
 });
 
 it("folds and unfolds sections with left and right, and steps past a folded one", () => {
@@ -683,5 +688,31 @@ it("a mod's tab that fails shows its error; another tab chosen after it shows th
     cleanup();
     off.forEach((f) => f());
     vi.mocked(console.error).mockRestore();
+  }
+});
+
+it("moves only the cursor with j/k, leaving rows unread, and opens with Enter; the setting brings back opening on move", () => {
+  orchestras();
+  useStore.setState({ sessions: { ...useStore.getState().sessions, q: { ...useStore.getState().sessions.q, attention: "done", work_state: "idle", work_reason: { kind: "none" } } } });
+  render(<Sidebar />);
+  act(() => useStore.getState().select("o2"));
+  press("sidebar.nav.down");
+  expect(useStore.getState().sidebarCursor).toBe("q");
+  expect(useStore.getState().selectedId).toBe("o2");
+  const row = document.querySelector('[data-session-id="q"]')!;
+  expect(row.classList.contains("cursor")).toBe(true);
+  expect(row.getAttribute("aria-selected")).toBe("true");
+  expect(row.classList.contains("unseen")).toBe(true);
+  const off = registerTranscriptCommands();
+  press("nav.activate");
+  off();
+  expect(useStore.getState().selectedId).toBe("q");
+
+  act(() => useWorkSettings.setState({ "sidebar.jk_opens": true }));
+  try {
+    press("sidebar.nav.up");
+    expect(useStore.getState().selectedId).toBe("o2");
+  } finally {
+    act(() => useWorkSettings.setState({ "sidebar.jk_opens": false }));
   }
 });

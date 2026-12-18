@@ -385,14 +385,30 @@ kbd { font-family: var(--mono); font-size: 10.5px; line-height: 1.4; padding: 1p
 .section-toggle .chip { text-transform: none; letter-spacing: 0; padding: 0 6px; font-size: 10px; line-height: 14px; }
 .section-toggle .badge { text-transform: none; letter-spacing: 0; height: 16px; min-width: 16px; padding: 0 5px; font-size: 10px; }
 .section-toggle .dot { flex: none; width: 6px; height: 6px; }
-/* The three state sections each carry a small indicator in their own role colour:
-   waiting on you = tertiary (attention), working = primary with a pulse, idle = neutral. */
+/* The work sections each carry a small indicator in their own role colour: needs you = tertiary
+   (attention), ready for review = info, working = primary with a pulse, the rest neutral. */
 .state-section > .section-heading .section-label::before { content: ""; display: inline-block; width: 8px; height: 8px; margin-right: 8px; border-radius: 50%; vertical-align: 0; background: var(--md-outline); }
-.state-section.waiting > .section-heading .section-toggle { color: var(--md-tertiary); }
-.state-section.waiting > .section-heading .section-label::before { background: var(--md-tertiary); box-shadow: 0 0 0 3px color-mix(in srgb, var(--md-tertiary) 22%, transparent); }
+.state-section.needs_you > .section-heading .section-toggle { color: var(--md-tertiary); }
+.state-section.needs_you > .section-heading .section-label::before { background: var(--md-tertiary); box-shadow: 0 0 0 3px color-mix(in srgb, var(--md-tertiary) 22%, transparent); }
+.state-section.review > .section-heading .section-toggle { color: var(--info); }
+.state-section.review > .section-heading .section-label::before { background: var(--info); }
 .state-section.working > .section-heading .section-toggle { color: var(--md-primary); }
 .state-section.working > .section-heading .section-label::before { background: var(--md-primary); animation: pulse 1.2s ease-in-out infinite; }
-.state-section.idle > .section-heading .section-toggle { color: var(--fg-muted); }
+.state-section.idle > .section-heading .section-toggle, .state-section.done > .section-heading .section-toggle, .state-section.later > .section-heading .section-toggle { color: var(--fg-muted); }
+.section-empty { padding: 2px 16px 8px 28px; font-size: var(--fs-label-s); }
+.done-subheading { padding: 6px 16px 2px 28px; font-size: var(--fs-label-s); }
+/* A leader's work state: a glyph whose colour follows it, never colour alone. */
+.session-row > .work-icon { width: 12px; margin-top: 1px; font-size: 11px; line-height: 16px; text-align: center; font-weight: 700; color: var(--fg-dim); }
+.session-row > .work-icon.dot { width: 8px; height: 8px; margin: 5px 2px 0; }
+.work-icon.warn { color: var(--warn); }
+.work-icon.err { color: var(--err); }
+.work-icon.info { color: var(--info); }
+.work-icon.ok { color: var(--ok); }
+.session-row:has(> .work-icon) { grid-template-columns: 12px 1fr; }
+.session-row .sub .reason { flex-shrink: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; color: var(--fg-muted); }
+.session-row .sub .reason.needs_you { color: var(--warn); }
+.session-row .sub .reason + .agent::before { content: "· "; color: var(--fg-dim); }
+.session-row .sub .follows { flex-shrink: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .section-action { flex: none; padding: 4px 10px; border-radius: var(--shape-full); font-size: var(--fs-label-s); font-weight: 500; color: var(--md-primary); opacity: 0; transition: opacity 0.12s, background-color 0.12s; }
 .section-heading:hover .section-action, .section-action:focus-visible { opacity: 1; }
 .section-action:hover { background: color-mix(in srgb, var(--md-primary) 8%, transparent); }
