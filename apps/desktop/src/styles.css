@@ -1350,3 +1350,5 @@ input[type=checkbox], input[type=radio] { accent-color: var(--md-primary); }
 .handover-big { font-size: 24px; }
 .airlock-history { display: grid; gap: 8px; }
 .envelope-section { display: grid; gap: 6px; }
+.airlock-repos { width: 100%; border-collapse: collapse; font-size: var(--fs-label-m); }
+.airlock-repos th, .airlock-repos td { text-align: left; padding: 4px 6px; border-bottom: 1px solid var(--border); }

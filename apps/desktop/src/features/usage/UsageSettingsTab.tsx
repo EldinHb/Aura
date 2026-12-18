@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { useStore } from "../../state/store";
 import type { DailyUsageSettings, UserModelPrice } from "../../gen";
+import { EnvelopeDefaults } from "../../components/dialogs/WorkSettingsTabs";
 import { openUsage, usage } from "./state";
 
 const message = (e: unknown) => (e instanceof Error ? e.message : String(e));
@@ -33,6 +34,7 @@ export function UsageSettingsTab() {
         </div>
         <button type="button" className="btn small" data-command="usage.open" onClick={() => openUsage()}>Open usage and cost…</button>
       </div>
+      <EnvelopeDefaults />
       <div className="field">
         <label>
           <input type="checkbox" checked={!!daily?.enabled} disabled={!daily} onChange={(e) => daily && void save({ ...daily, enabled: e.target.checked })} style={{ marginRight: 6 }} />

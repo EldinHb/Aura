@@ -133,6 +133,10 @@ export function NewSessionDialog({ preset, cwd: presetCwd, featureOwner: presetO
   const [worktree, setWorktree] = useState(preset === "worktree");
   const [branch, setBranch] = useState("");
   const [prompt, setPrompt] = useState(fix?.brief ?? "");
+  // An envelope for the new session (or feature), and its critic (addendum §2.4, §4.4).
+  const [capUsd, setCapUsd] = useState("");
+  const [capMinutes, setCapMinutes] = useState("");
+  const [critic, setCritic] = useState(false);
   const [systemPrompt, setSystemPrompt] = useState("");
   const [orchestrator, setOrchestrator] = useState(false);
   // A feature owner orchestrates too: it owns one feature and staffs a team for it.
@@ -367,6 +371,15 @@ export function NewSessionDialog({ preset, cwd: presetCwd, featureOwner: presetO
             toast(`Session created, but ${modId} could not store ${k}: ${e instanceof Error ? e.message : e}`, "error"));
         }
       }
+      // A cap and the critic are set on the session once it exists; a failure leaves the session.
+      const capOf = (v: string) => (v.trim() && Number(v) > 0 ? Number(v) : null);
+      if (provider !== "terminal" && (capOf(capUsd) !== null || capOf(capMinutes) !== null)) {
+        const scope = owns ? { kind: "feature" as const, owner_id: s.id } : { kind: "session" as const, session_id: s.id };
+        await client.envelopeSet(scope, { cap_usd: capOf(capUsd), cap_minutes: capOf(capMinutes) }).catch((e) => toast(`Session created, but its envelope was not set: ${e instanceof Error ? e.message : e}`, "error"));
+      }
+      if (critic && provider !== "terminal") {
+        await client.workSetCritic(s.id, true).catch((e) => toast(`Session created, but its critic is off: ${e instanceof Error ? e.message : e}`, "error"));
+      }
       select(s.id);
       closeDialog();
       setFocus("main");
@@ -375,7 +388,7 @@ export function NewSessionDialog({ preset, cwd: presetCwd, featureOwner: presetO
     } finally {
       setBusy(false);
     }
-  }, [client, origin, remote, busy, expandedDir, home, noFolder, command, provider, choice.agent, title, group, mode, model, effort, permission, sandbox, worktree, repoRoot, branch, prompt, systemPrompt, orchestrates, owns, goal, autonomy, contributions, withExtras, select, closeDialog, toast, workspace, fix]);
+  }, [client, origin, remote, busy, expandedDir, home, noFolder, command, provider, choice.agent, title, group, mode, model, effort, permission, sandbox, worktree, repoRoot, branch, prompt, systemPrompt, orchestrates, owns, goal, autonomy, contributions, withExtras, select, closeDialog, toast, workspace, fix, capUsd, capMinutes, critic]);
 
   // What the dialog holds, as a template sees it.
   const form = (): SessionForm => ({
@@ -714,6 +727,20 @@ export function NewSessionDialog({ preset, cwd: presetCwd, featureOwner: presetO
         <div className="field">
           <label>Initial prompt (optional)</label>
           <textarea rows={3} value={prompt} onChange={(e) => setPrompt(e.target.value)} placeholder="First message to the agent… (⌘↩ to create)" />
+        </div>
+      )}
+
+      {provider !== "terminal" && (
+        <div className="field new-session-work">
+          <label>Cap {owns ? "for the feature" : "(optional)"}</label>
+          <div className="row-controls">
+            <label>$ <input type="number" min={0} step={0.5} value={capUsd} onChange={(e) => setCapUsd(e.target.value)} placeholder="none" aria-label="Cap in dollars" /></label>
+            <label><input type="number" min={0} step={5} value={capMinutes} onChange={(e) => setCapMinutes(e.target.value)} placeholder="none" aria-label="Cap in active minutes" /> min</label>
+          </div>
+          <span className="dim" style={{ fontSize: 11 }}>At 80 % the agent is asked to wrap up; at 100 % it is stopped and you decide.</span>
+          <label className="check-row">
+            <input type="checkbox" checked={critic} onChange={(e) => setCritic(e.target.checked)} /> Review results with a critic (read-only; costs tokens)
+          </label>
         </div>
       )}
 

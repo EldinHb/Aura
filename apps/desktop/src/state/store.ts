@@ -65,7 +65,7 @@ export type Dialog =
   /** `featureOwner` starts on a feature owner; `fix` on a session that fixes a merged one (see views/work/fix.ts). */
   | { kind: "new-session"; provider?: string; cwd?: string; featureOwner?: boolean; fix?: FixPreset }
   | { kind: "import" }
-  | { kind: "settings"; tab?: "general" | "keymap" | "providers" | "prompts" | "orchestrators" | "specialists" | "groups" | "templates" | "usage" }
+  | { kind: "settings"; tab?: "general" | "keymap" | "providers" | "prompts" | "orchestrators" | "specialists" | "groups" | "templates" | "review" | "airlock" | "usage" }
   /** The usage and cost dashboard (features/usage). */
   | { kind: "usage" }
   /** One session's usage, with its workers. */
