@@ -80,6 +80,7 @@ impl Manager {
             provider: s.provider,
             agent: s.agent.clone(),
             model: s.model.clone(),
+            effort: s.effort.clone(),
             project,
             feature_id: self.feature_of(&s),
             orchestrator_id: s.orchestrator_id.clone(),
@@ -157,6 +158,45 @@ impl Manager {
             &parents,
             &self.usage_labels(),
         ))
+    }
+
+    /// `feature.cost`: what a feature cost, its owner and every worker whose
+    /// orchestrator chain leads to it, deleted ones included.
+    pub fn feature_cost(&self, owner: &str) -> Result<usage::FeatureCost> {
+        let store = &self.inner.store;
+        let mut parents: Vec<(String, Option<String>)> = vec![];
+        let mut known: HashSet<String> = HashSet::new();
+        let mut live: HashMap<String, usage::LiveSession> = HashMap::new();
+        for s in self.list_sessions() {
+            known.insert(s.id.clone());
+            parents.push((s.id.clone(), s.orchestrator_id.clone()));
+            live.insert(
+                s.id,
+                usage::LiveSession {
+                    title: s.title,
+                    agent: s.agent,
+                    model: s.model,
+                    effort: s.effort,
+                },
+            );
+        }
+        for (id, parent) in store.usage_parents()? {
+            if known.insert(id.clone()) {
+                parents.push((id, parent));
+            }
+        }
+        let mut ids = vec![owner.to_string()];
+        ids.extend(usage::descendants(owner, &parents));
+        let records = store.usage_records(None, None, Some(&ids))?;
+        let title = match live.get(owner) {
+            Some(l) => l.title.clone(),
+            None => match records.iter().find(|r| r.session_id == owner) {
+                Some(r) => r.session_title.clone(),
+                None if ids.len() > 1 && !records.is_empty() => "deleted feature".into(),
+                None => bail!("unknown feature {owner}: no live session and no usage kept for it or its workers"),
+            },
+        };
+        Ok(usage::feature_cost(owner, title, &records, &parents, &live))
     }
 
     /// `usage.report`: a written summary of a period, against the one before.

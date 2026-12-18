@@ -1313,6 +1313,7 @@ mod tests {
             provider: ProviderKind::Claude,
             agent: None,
             model: None,
+            effort: None,
             project: None,
             feature_id: None,
             orchestrator_id: None,

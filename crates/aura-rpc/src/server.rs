@@ -1938,13 +1938,20 @@ async fn dispatch(
             let f = m.feature(&owner)?;
             let autonomy = m.effective_autonomy(&f);
             let meeting_mode = m.effective_meeting_mode(&f);
-            ok(json!({ "feature": f, "autonomy": autonomy, "meeting_mode": meeting_mode }))
+            let cost = m.feature_cost(&owner).ok();
+            ok(
+                json!({ "feature": f, "autonomy": autonomy, "meeting_mode": meeting_mode, "cost": cost }),
+            )
         }
         "feature.get" => {
             let IdParams { id } = params(p)?;
             ok(m.feature(&id)?)
         }
         "feature.list" => ok(m.features()?),
+        "feature.cost" => {
+            let IdParams { id } = params(p)?;
+            ok(m.feature_cost(&id)?)
+        }
         "feature.answer" => {
             #[derive(Deserialize)]
             struct P {

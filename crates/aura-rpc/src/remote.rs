@@ -61,6 +61,7 @@ pub const REMOTE_ALLOWED_METHODS: &[&str] = &[
     "session.create",
     "feature.list",
     "feature.get",
+    "feature.cost",
     "feature.answer",
     // Usage history, read only. Its daily-summary setting is the desktop's.
     "usage.summary",

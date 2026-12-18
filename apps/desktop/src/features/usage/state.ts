@@ -7,7 +7,7 @@
 import { useEffect } from "react";
 import { create } from "zustand";
 import type {
-  DailyUsageSettings, SessionUsage, UsageGroupBy, UsageReport, UsageSummary, Event,
+  DailyUsageSettings, FeatureCost, SessionUsage, UsageGroupBy, UsageReport, UsageSummary, Event,
 } from "../../gen";
 import { registerCommands } from "../../lib/commands";
 import { rpc, shownRpc } from "../../lib/call";
@@ -27,6 +27,8 @@ export const usage = {
       ...(q.splitBy ? { splitBy: q.splitBy } : {}), ...(q.limit ? { limit: q.limit } : {}),
       tzOffsetMinutes: tzOffsetMinutes(q.from), timeZone: timeZone(),
     }),
+  /** A feature's cost: its owner and every worker under it, deleted ones included. */
+  feature: (id: string) => shownRpc<FeatureCost>("feature.cost", { id }),
   session: (id: string, includeWorkers = false) => shownRpc<SessionUsage>("usage.session", { id, includeWorkers }),
   report: (from: Date, to: Date, title: string) =>
     shownRpc<UsageReport>("usage.report", { from: from.toISOString(), to: to.toISOString(), title, tzOffsetMinutes: tzOffsetMinutes(from), timeZone: timeZone() }),

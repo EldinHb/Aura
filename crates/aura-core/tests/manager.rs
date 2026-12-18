@@ -8193,6 +8193,7 @@ fn usage_record(
         provider: ProviderKind::Claude,
         agent: None,
         model: Some("claude-opus-5-5".into()),
+        effort: None,
         project: Some("/tmp".into()),
         feature_id: feature.map(Into::into),
         orchestrator_id: orchestrator.map(Into::into),
@@ -8486,4 +8487,45 @@ async fn session_templates_are_kept_listed_by_name_and_announced() {
         .collect();
     assert_eq!(announced.len(), 4);
     assert_eq!(announced.last().unwrap(), &m.list_templates().unwrap());
+}
+
+#[tokio::test]
+async fn a_features_cost_rolls_up_its_team_and_goes_into_the_delivery_report() {
+    let store = Arc::new(MemoryStore::default());
+    let (m, _calls, _provider) = owner_setup(store.clone());
+    let dir = tempfile::tempdir().unwrap();
+    let cwd = dir.path().to_string_lossy().to_string();
+    let owner = m.create_session(owner_opts(&cwd, "Ship")).await.unwrap();
+    let worker = m.hire(&owner.id, hire_spec("ux-designer")).await.unwrap();
+    for r in [
+        usage_record(&owner.id, "a", None, Some(&owner.id), 1.0),
+        usage_record(&worker.id, "b", Some(&owner.id), Some(&owner.id), 2.0),
+        // A deleted worker's worker: only the records know it.
+        usage_record("gone", "c", Some(&worker.id), Some(&owner.id), 4.0),
+        usage_record("unrelated", "d", None, None, 99.0),
+    ] {
+        store.add_usage_record(&r).unwrap();
+    }
+    let c = m.feature_cost(&owner.id).unwrap();
+    assert_eq!(c.totals.cost_usd, 7.0);
+    let ids: Vec<_> = c.sessions.iter().map(|s| s.session_id.as_str()).collect();
+    assert_eq!(ids, [owner.id.as_str(), "gone", worker.id.as_str()]);
+    assert!(c.sessions[1].deleted && !c.sessions[2].deleted);
+    assert!(m.feature_cost("nobody").is_err());
+
+    let f = m
+        .deliver_report(
+            &owner.id,
+            ReportSpec {
+                notes: "Known limit.".into(),
+                ..report_spec()
+            },
+        )
+        .unwrap();
+    let notes = f.report.unwrap().notes;
+    assert!(notes.starts_with("Known limit.\n\n## Cost"), "{notes}");
+    assert!(
+        notes.contains("Total:") && notes.contains("$7.00"),
+        "{notes}"
+    );
 }

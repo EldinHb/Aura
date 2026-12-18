@@ -36,6 +36,7 @@ export const REMOTE_ALLOWED_METHODS: readonly string[] = [
   "session.create",
   "feature.list",
   "feature.get",
+  "feature.cost",
   "feature.answer",
   "usage.summary",
   "usage.session",

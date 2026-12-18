@@ -31,6 +31,8 @@ export * from './DirEntry';
 export * from './Event';
 export * from './Feature';
 export * from './FeatureCardKind';
+export * from './FeatureCost';
+export * from './FeatureCostSession';
 export * from './FeatureStatus';
 export * from './FileStatus';
 export * from './Group';

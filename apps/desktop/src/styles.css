@@ -1162,3 +1162,10 @@ input[type=checkbox], input[type=radio] { accent-color: var(--md-primary); }
 .pair-body .field { align-self: stretch; margin-bottom: 0; }
 .pair-qr { background: #fff; border-radius: var(--shape-md); }
 .pair-code { font-family: var(--mono); font-size: 32px; font-weight: 600; letter-spacing: 0.12em; user-select: text; }
+
+/* Feature cost on the Team tab: reuses .usage-table; tokens and colors from the design system. */
+.team-cost-total { display: flex; align-items: baseline; gap: 10px; flex-wrap: wrap; }
+.team-cost-value { font-size: var(--fs-headline-s); font-weight: 600; font-variant-numeric: tabular-nums; color: var(--fg); }
+.team-cost-table td.warn { color: var(--warn); }
+.team-cost-table tr.gone td.label { color: var(--fg-dim); }
+.team-cost-table td.dim { font-size: 11px; max-width: 220px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

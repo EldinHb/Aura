@@ -643,14 +643,18 @@ impl Server {
                     autonomy: Autonomy,
                     #[serde(default)]
                     meeting_mode: MeetingMode,
+                    #[serde(default)]
+                    cost: Option<aura_core::usage::FeatureCost>,
                 }
                 let s: Status =
                     serde_json::from_value(self.rpc("owner.status", json!({ "owner": o })).await?)?;
-                Ok(aura_core::features::describe(
-                    &s.feature,
-                    &s.autonomy,
-                    s.meeting_mode,
-                ))
+                let mut text =
+                    aura_core::features::describe(&s.feature, &s.autonomy, s.meeting_mode);
+                if let Some(c) = &s.cost {
+                    text.push('\n');
+                    text.push_str(&c.markdown());
+                }
+                Ok(text)
             }
             _ => bail!("unknown tool {tool}"),
         }
@@ -922,7 +926,7 @@ fn owner_tools() -> Value {
         },
         {
             "name": "feature_status",
-            "description": "The feature's status, autonomy level, team, the questions still open with the user, meetings collecting answers and teammates waiting on you, as Aura has them.",
+            "description": "The feature's status, autonomy level, team, what it has cost so far (tokens and estimated cost, owner and each worker), the questions still open with the user, meetings collecting answers and teammates waiting on you, as Aura has them.",
             "inputSchema": { "type": "object", "properties": {} },
             "annotations": { "readOnlyHint": true },
         },

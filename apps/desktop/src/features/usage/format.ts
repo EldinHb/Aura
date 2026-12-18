@@ -20,6 +20,12 @@ export function fmtCost(c: number | null | undefined, estimated = false): string
   return estimated ? `~${s}` : s;
 }
 
+/** One session's or a whole feature's cost cell: "~$1.20", "$3.00 + unknown price" or "unknown price" when no turn has a price. */
+export function fmtFeatureCost(t: Pick<UsageTotals, "costUsd" | "estimatedCostUsd">, unknownPrice: boolean): string {
+  if (!unknownPrice) return fmtCost(t.costUsd, t.estimatedCostUsd > 0);
+  return t.costUsd > 0 ? `${fmtCost(t.costUsd, t.estimatedCostUsd > 0)} + unknown price` : "unknown price";
+}
+
 export function fmtPct(x: number | null): string {
   return x === null ? "—" : `${Math.round(x * 100)}%`;
 }

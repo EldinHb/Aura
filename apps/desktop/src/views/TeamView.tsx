@@ -11,6 +11,9 @@ import { MeetingModePicker } from "../components/MeetingModePicker";
 import { Markdown } from "./transcript/MarkdownView";
 import { ReportBody } from "./transcript/FeatureCards";
 import { agentLine } from "./WorkerThreads";
+import type { FeatureCost } from "../gen";
+import { fmtFeatureCost, fmtTokens, totalTokens } from "../features/usage/format";
+import { usage } from "../features/usage/state";
 
 function When({ at }: { at: string | null | undefined }) {
   if (!at) return null;
@@ -88,6 +91,7 @@ export function TeamView({ ownerId }: { ownerId: string }) {
           <div className="team-goal">{feature.goal || <span className="dim">No goal given yet; the owner asks for one.</span>}</div>
         </section>
         <Members ownerId={ownerId} feature={feature} />
+        <Cost ownerId={ownerId} refreshOn={`${owner?.status}:${feature.team.length}:${feature.status}`} />
         <Meetings ownerId={ownerId} meetings={meetings} feature={feature} focus={focusMeeting} cwd={owner?.cwd} />
         <OneOnOnes list={oneOnOnes} cwd={owner?.cwd} />
         <Decisions feature={feature} />
@@ -137,6 +141,50 @@ function Members({ ownerId, feature }: { ownerId: string; feature: Feature }) {
           );
         })}
       </div>
+    </section>
+  );
+}
+
+/** What the feature cost so far: the total, then the owner and each worker (deleted ones too). From the usage records, so it costs the agents nothing. */
+function Cost({ ownerId, refreshOn }: { ownerId: string; refreshOn: string }) {
+  const client = useStore((st) => st.client);
+  const select = useStore((st) => st.select);
+  const sessions = useStore((st) => st.sessions);
+  const [cost, setCost] = useState<FeatureCost | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  useEffect(() => {
+    if (!client) return;
+    let cancelled = false;
+    Promise.resolve().then(() => usage.feature(ownerId)).then((c) => { if (!cancelled) { setCost(c); setError(null); } }, (e) => { if (!cancelled) setError(e instanceof Error ? e.message : String(e)); });
+    return () => { cancelled = true; };
+  }, [client, ownerId, refreshOn]);
+  if (!cost) return error ? <section className="team-section"><h4 className="section-head">Cost</h4><div className="usage-error">Could not load the cost: {error}</div></section> : null;
+  const t = cost.totals;
+  return (
+    <section className="team-section team-cost">
+      <h4 className="section-head">Cost <span className="dim">{cost.sessions.length} session{cost.sessions.length === 1 ? "" : "s"}</span></h4>
+      <div className="team-cost-total">
+        <span className="team-cost-value" aria-label="Total cost">{fmtFeatureCost(t, t.unpricedTurns > 0)}</span>
+        <span className="dim">{fmtTokens(totalTokens(t))} tokens · {fmtTokens(t.inputTokens)} in · {fmtTokens(t.outputTokens)} out · {fmtTokens(t.cachedInputTokens)} cache · {t.turns} turns</span>
+      </div>
+      <table className="usage-table team-cost-table">
+        <thead>
+          <tr><th>Session</th><th>Agent · model · effort</th><th className="num">Input</th><th className="num">Output</th><th className="num">Cache</th><th className="num">Cost</th><th /></tr>
+        </thead>
+        <tbody>
+          {cost.sessions.map((s) => (
+            <tr key={s.sessionId} className={s.deleted ? "gone" : undefined}>
+              <td className="label">{s.title}{s.owner && <span className="dim"> · owner</span>}{s.deleted && <span className="dim"> · deleted</span>}</td>
+              <td className="dim">{[s.agent, s.model, s.effort].filter(Boolean).join(" · ") || "—"}</td>
+              <td className="num">{fmtTokens(s.totals.inputTokens)}</td>
+              <td className="num">{fmtTokens(s.totals.outputTokens)}</td>
+              <td className="num">{fmtTokens(s.totals.cachedInputTokens)}</td>
+              <td className={s.unknownPrice ? "num warn" : "num"}>{fmtFeatureCost(s.totals, s.unknownPrice)}</td>
+              <td className="num">{!s.owner && sessions[s.sessionId] && <button type="button" className="btn small" data-hint onClick={() => select(s.sessionId)}>Open ↗</button>}</td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
     </section>
   );
 }

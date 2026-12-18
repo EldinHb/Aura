@@ -26,6 +26,9 @@ pub struct UsageRecord {
     pub agent: Option<String>,
     #[serde(default)]
     pub model: Option<String>,
+    /// The reasoning effort the session ran with, when it had one set.
+    #[serde(default)]
+    pub effort: Option<String>,
     /// The repository (a worktree's main one) or folder the session ran in.
     #[serde(default)]
     pub project: Option<String>,
@@ -607,6 +610,172 @@ pub fn session_usage(
 }
 
 // ---------------------------------------------------------------------------
+// One feature
+
+/// One session's share of a feature's cost: the owner, or a worker at any depth.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct FeatureCostSession {
+    pub session_id: SessionId,
+    pub title: String,
+    /// The feature owner itself, not a worker.
+    pub owner: bool,
+    /// No live session any more; only its usage records remain.
+    pub deleted: bool,
+    pub agent: Option<String>,
+    /// The model of its latest turn (the live session's, when it has one).
+    pub model: Option<String>,
+    pub effort: Option<String>,
+    pub totals: UsageTotals,
+    /// Some of its turns have neither a reported cost nor a known price, so
+    /// `totals.costUsd` is only part of what it spent.
+    pub unknown_price: bool,
+}
+
+/// What a feature cost: its owner and every worker whose orchestrator chain
+/// leads to it, deleted ones included.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct FeatureCost {
+    pub feature_id: SessionId,
+    pub title: String,
+    pub totals: UsageTotals,
+    /// The owner first, then workers, the costliest first.
+    pub sessions: Vec<FeatureCostSession>,
+}
+
+/// What each session is now, for what its records do not keep.
+#[derive(Debug, Clone, Default)]
+pub struct LiveSession {
+    pub title: String,
+    pub agent: Option<String>,
+    pub model: Option<String>,
+    pub effort: Option<String>,
+}
+
+/// Build a feature's cost from `records` (the owner's and its descendants'),
+/// `parents` (who started whom) and the sessions still alive.
+pub fn feature_cost(
+    owner: &str,
+    title: String,
+    records: &[UsageRecord],
+    parents: &[(String, Option<String>)],
+    live: &HashMap<String, LiveSession>,
+) -> FeatureCost {
+    let mut ids = vec![owner.to_string()];
+    ids.extend(descendants(owner, parents));
+    let mut sessions = vec![];
+    let mut totals = UsageTotals::default();
+    for id in &ids {
+        let mut mine: Vec<&UsageRecord> = records.iter().filter(|r| r.session_id == *id).collect();
+        let alive = live.get(id);
+        if mine.is_empty() && (id != owner || alive.is_none()) {
+            continue;
+        }
+        mine.sort_by(|a, b| a.at.cmp(&b.at).then(a.turn_id.cmp(&b.turn_id)));
+        let mut t = UsageTotals::default();
+        for r in &mine {
+            t.add(r);
+        }
+        totals.merge(&t);
+        let last = mine.last();
+        let from_records =
+            |f: fn(&UsageRecord) -> Option<String>| mine.iter().rev().find_map(|r| f(r));
+        sessions.push(FeatureCostSession {
+            session_id: id.clone(),
+            title: alive
+                .map(|l| l.title.clone())
+                .or_else(|| last.map(|r| r.session_title.clone()))
+                .unwrap_or_else(|| "deleted worker".into()),
+            owner: id == owner,
+            deleted: alive.is_none(),
+            agent: alive
+                .and_then(|l| l.agent.clone())
+                .or_else(|| from_records(|r| r.agent.clone())),
+            model: alive
+                .and_then(|l| l.model.clone())
+                .or_else(|| from_records(|r| r.model.clone())),
+            effort: alive
+                .and_then(|l| l.effort.clone())
+                .or_else(|| from_records(|r| r.effort.clone())),
+            unknown_price: t.unpriced_turns > 0,
+            totals: t,
+        });
+    }
+    sessions.sort_by(|a, b| {
+        b.owner.cmp(&a.owner).then_with(|| {
+            b.totals
+                .cost_usd
+                .partial_cmp(&a.totals.cost_usd)
+                .unwrap_or(std::cmp::Ordering::Equal)
+                .then(b.totals.tokens().cmp(&a.totals.tokens()))
+        })
+    });
+    FeatureCost {
+        feature_id: owner.to_string(),
+        title,
+        totals,
+        sessions,
+    }
+}
+
+impl FeatureCost {
+    fn cost_text(t: &UsageTotals, unknown: bool) -> String {
+        let tokens = format!(
+            "{} in, {} out, {} cached",
+            format_tokens(t.input_tokens),
+            format_tokens(t.output_tokens),
+            format_tokens(t.cached_input_tokens)
+        );
+        let est = t.estimated_cost_usd > 0.0;
+        match (unknown, t.cost_usd > 0.0) {
+            (true, false) => format!("{tokens} · unknown price"),
+            (true, true) => format!(
+                "{tokens} · {}{} + unknown price",
+                if est { "~" } else { "" },
+                format_cost(t.cost_usd)
+            ),
+            _ => format!(
+                "{tokens} · {}{}",
+                if est { "~" } else { "" },
+                format_cost(t.cost_usd)
+            ),
+        }
+    }
+
+    /// A short Markdown "Cost" section: the total, then one line per session.
+    pub fn markdown(&self) -> String {
+        let mut out = format!(
+            "## Cost\n\nTotal: {}\n",
+            Self::cost_text(&self.totals, self.totals.unpriced_turns > 0)
+        );
+        for s in &self.sessions {
+            let mut who = s.title.clone();
+            let detail: Vec<&str> = [s.agent.as_deref(), s.model.as_deref(), s.effort.as_deref()]
+                .into_iter()
+                .flatten()
+                .collect();
+            if !detail.is_empty() {
+                who += &format!(" ({})", detail.join(" · "));
+            }
+            if s.deleted {
+                who += " [deleted]";
+            }
+            out += &format!(
+                "\n- {}{}: {}",
+                if s.owner { "Owner " } else { "" },
+                who,
+                Self::cost_text(&s.totals, s.unknown_price)
+            );
+        }
+        out.push('\n');
+        out
+    }
+}
+
+// ---------------------------------------------------------------------------
 // Summaries in words
 
 /// `usage.report`'s parameters.
@@ -900,6 +1069,7 @@ mod tests {
             provider: ProviderKind::Codex,
             agent: None,
             model: model.map(Into::into),
+            effort: None,
             project: Some("/src/app".into()),
             feature_id: None,
             orchestrator_id: None,
@@ -1086,5 +1256,103 @@ mod tests {
             (q.group_by, q.tz_offset_minutes),
             (UsageGroupBy::Model, -300)
         );
+    }
+
+    #[test]
+    fn a_features_cost_covers_nested_and_deleted_workers_and_marks_unknown_prices() {
+        let mut lead = rec(
+            "lead",
+            "2026-11-01T10:00:00Z",
+            Some("claude-opus-5-5"),
+            Some(1.0),
+        );
+        lead.effort = Some("high".into());
+        let mut w1 = rec(
+            "w1",
+            "2026-11-01T10:01:00Z",
+            Some("claude-opus-5-5"),
+            Some(2.0),
+        );
+        w1.orchestrator_id = Some("lead".into());
+        // w2 is deleted, w3 (its worker) too; w3's model has no known price.
+        let mut w2 = rec(
+            "w2",
+            "2026-11-01T10:02:00Z",
+            Some("claude-opus-5-5"),
+            Some(3.0),
+        );
+        w2.orchestrator_id = Some("lead".into());
+        let mut w3 = rec("w3", "2026-11-01T10:03:00Z", Some("mystery-1"), None);
+        w3.orchestrator_id = Some("w2".into());
+        let records = [
+            lead,
+            w1,
+            w2,
+            w3,
+            rec("other", "2026-11-01T10:04:00Z", None, Some(9.0)),
+        ];
+        let parents: Vec<(String, Option<String>)> = vec![
+            ("lead".into(), None),
+            ("w1".into(), Some("lead".into())),
+            ("w2".into(), Some("lead".into())),
+            ("w3".into(), Some("w2".into())),
+            ("other".into(), None),
+        ];
+        let live = HashMap::from([
+            (
+                "lead".to_string(),
+                LiveSession {
+                    title: "Checkout".into(),
+                    agent: Some("claude".into()),
+                    model: Some("claude-opus-5-5".into()),
+                    effort: Some("high".into()),
+                },
+            ),
+            (
+                "w1".to_string(),
+                LiveSession {
+                    title: "Backend".into(),
+                    agent: None,
+                    model: None,
+                    effort: None,
+                },
+            ),
+        ]);
+        let c = feature_cost("lead", "Checkout".into(), &records[..4], &parents, &live);
+        assert_eq!(c.totals.cost_usd, 6.0);
+        assert_eq!(c.totals.unpriced_turns, 1);
+        let rows: Vec<_> = c
+            .sessions
+            .iter()
+            .map(|s| {
+                (
+                    s.session_id.as_str(),
+                    s.deleted,
+                    s.unknown_price,
+                    s.totals.cost_usd,
+                )
+            })
+            .collect();
+        assert_eq!(
+            rows,
+            [
+                ("lead", false, false, 1.0),
+                ("w2", true, false, 3.0),
+                ("w1", false, false, 2.0),
+                ("w3", true, true, 0.0)
+            ]
+        );
+        assert_eq!(c.sessions[0].effort.as_deref(), Some("high"));
+        assert_eq!(c.sessions[3].model.as_deref(), Some("mystery-1"));
+        let md = c.markdown();
+        assert!(md.starts_with("## Cost"), "{md}");
+        assert!(md.contains("Total:"), "{md}");
+        assert!(md.contains("unknown price"), "{md}");
+        assert!(
+            md.contains("Owner Checkout (claude · claude-opus-5-5 · high)"),
+            "{md}"
+        );
+        assert!(md.contains("[deleted]"), "{md}");
+        assert!(!md.contains("other"), "{md}");
     }
 }

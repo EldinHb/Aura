@@ -204,3 +204,27 @@ it("shows a live meeting's outcome and how the feature's meetings are held", asy
   fireEvent.change(picker, { target: { value: "setting" } });
   await waitFor(() => expect(setFeatureMeetingMode).toHaveBeenCalledWith("owner", null));
 });
+
+it("shows what the feature cost: the total and each session, deleted and unpriced ones marked", async () => {
+  const totals = (cost: number, unpriced = 0) => ({ turns: 2, inputTokens: 1200, outputTokens: 300, cachedInputTokens: 5000, cacheWriteTokens: 0, costUsd: cost, estimatedCostUsd: 0, unpricedTurns: unpriced });
+  const call = vi.fn().mockResolvedValue({
+    featureId: "owner", title: "Owner", totals: totals(4.5, 1),
+    sessions: [
+      { sessionId: "owner", title: "Owner", owner: true, deleted: false, agent: "claude", model: "claude-opus-5-5", effort: "high", totals: totals(3), unknownPrice: false },
+      { sessionId: "ux", title: "UX designer", owner: false, deleted: false, agent: "claude", model: "mystery-1", effort: null, totals: totals(0, 1), unknownPrice: true },
+      { sessionId: "old", title: "Scout", owner: false, deleted: true, agent: null, model: null, effort: null, totals: totals(1.5), unknownPrice: false },
+    ],
+  });
+  useStore.setState({ client: { call, autonomy: async () => ({ level: "autonomous", checkpoints: [] }), meetingSettings: async () => ({ mode: "written" }) } as unknown as RpcClient });
+  setFeature(feature());
+  const { container } = render(<TeamView ownerId="owner" />);
+  await waitFor(() => expect(call).toHaveBeenCalledWith("feature.cost", { id: "owner" }));
+  expect((await screen.findByLabelText("Total cost")).textContent).toBe("$4.50 + unknown price");
+  const rows = [...container.querySelectorAll<HTMLElement>(".team-cost-table tbody tr")];
+  expect(rows).toHaveLength(3);
+  expect(within(rows[0]).getByText("claude · claude-opus-5-5 · high")).toBeTruthy();
+  expect(within(rows[0]).getByText("$3.00")).toBeTruthy();
+  expect(within(rows[1]).getByText("unknown price")).toBeTruthy();
+  expect(within(rows[2]).getByText(/deleted/)).toBeTruthy();
+  expect(within(rows[2]).queryByRole("button")).toBeNull();
+});
