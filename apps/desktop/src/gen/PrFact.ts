@@ -14,7 +14,12 @@ repo: string, number: number, title: string, state: PrState, checks: ChecksState
 /**
  * None while GitHub has not worked it out.
  */
-mergeable: boolean | null, merge_queued: boolean, head_sha: string | null, merge_commit: string | null, 
+mergeable: boolean | null, merge_queued: boolean, head_sha: string | null, 
+/**
+ * The pull request's head branch: with the repository, whether it is
+ * a session's own.
+ */
+head_ref?: string | null, merge_commit: string | null, 
 /**
  * The id of the mod that reported it, e.g. `pr-status`. Set by the host.
  */

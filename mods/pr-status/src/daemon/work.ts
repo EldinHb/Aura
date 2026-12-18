@@ -34,6 +34,7 @@ export function toPrFact(status: PrStatus, readAt: number): PrFact {
     mergeable,
     merge_queued: false,
     head_sha: status.merge.headSha || null,
+    head_ref: status.merge.headRef || null,
     merge_commit: status.mergeCommit ?? null,
     // Set by Aura to this mod's id.
     source: "",

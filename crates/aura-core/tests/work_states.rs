@@ -236,6 +236,7 @@ fn pr(state: PrState, checks: ChecksState) -> PrFact {
         mergeable: Some(true),
         merge_queued: false,
         head_sha: None,
+        head_ref: None,
         merge_commit: (state == PrState::Merged).then(|| "abc".into()),
         source: String::new(),
         checked_at: now(),
@@ -512,8 +513,21 @@ async fn steering_reserves_no_turn_and_a_deferred_review_comes_once_the_tree_set
 async fn accept_and_merge_close_the_loop_and_viewing_changes_nothing() {
     let w = world();
     let s = w.session(Default::default()).await;
-    w.turn(&s.id, false, vec![reply("Ready.")], TurnStatus::Completed)
-        .await;
+    // Its agent opened the PR: `gh pr create` printed its URL.
+    let opened = Item::new("x", None, ItemKind::CommandExec)
+        .with_data(serde_json::json!({
+            "command": "bash -lc 'gh pr create --fill'",
+            "output": "https://github.com/o/r/pull/7\n",
+            "exit_code": 0
+        }))
+        .completed();
+    w.turn(
+        &s.id,
+        false,
+        vec![opened, reply("Ready.")],
+        TurnStatus::Completed,
+    )
+    .await;
     w.until(&s.id, WorkState::Review).await;
 
     // Opening it is not reviewing it.
@@ -539,9 +553,30 @@ async fn accept_and_merge_close_the_loop_and_viewing_changes_nothing() {
     let err = w.m.work_bring_back(&s.id).unwrap_err();
     assert_eq!(err.downcast_ref::<WorkError>().unwrap().code, "not_later");
 
+    // A merged PR an agent only added (not its branch, not opened by it)
+    // accepts nothing.
+    let other = w.session(Default::default()).await;
+    w.turn(
+        &other.id,
+        false,
+        vec![reply("Ready.")],
+        TurnStatus::Completed,
+    )
+    .await;
+    w.until(&other.id, WorkState::Review).await;
+    w.m.report_pr(
+        &other.id,
+        pr(PrState::Merged, ChecksState::Passing),
+        "pr-status",
+    )
+    .await
+    .unwrap();
+    assert_eq!(w.m.get_session(&other.id).unwrap().acceptance, None);
+
     // A merge of a never-accepted result counts as Accept, and is news.
     let mut rx = w.m.subscribe();
     w.m.report_pr(&s.id, pr(PrState::Open, ChecksState::Pending), "pr-status")
+        .await
         .unwrap();
     assert_eq!(
         w.m.get_session(&s.id).unwrap().work_state,
@@ -552,6 +587,7 @@ async fn accept_and_merge_close_the_loop_and_viewing_changes_nothing() {
         pr(PrState::Merged, ChecksState::Passing),
         "pr-status",
     )
+    .await
     .unwrap();
     let done = w.m.get_session(&s.id).unwrap();
     assert_eq!(done.work_state, WorkState::Done);
@@ -572,13 +608,13 @@ async fn accept_and_merge_close_the_loop_and_viewing_changes_nothing() {
     // An older report than the one kept is ignored.
     let mut stale = pr(PrState::Open, ChecksState::Failing);
     stale.checked_at = now() - chrono::Duration::hours(1);
-    w.m.report_pr(&s.id, stale, "pr-status").unwrap();
+    w.m.report_pr(&s.id, stale, "pr-status").await.unwrap();
     assert_eq!(w.m.get_session(&s.id).unwrap().work_state, WorkState::Done);
-    // The recap has it, once.
+    // The recap has it, once, and the other one still ready.
     let recap =
         w.m.work_recap(now() - chrono::Duration::minutes(5))
             .unwrap();
-    assert_eq!((recap.done, recap.merged, recap.entries.len()), (1, 1, 1));
+    assert_eq!((recap.done, recap.merged, recap.review), (1, 1, 1));
 }
 
 #[tokio::test]
@@ -625,7 +661,7 @@ async fn accept_refuses_what_is_open_and_its_undo_survives_a_restart() {
     let since = w.m.get_session(&s.id).unwrap().review.unwrap().since;
     let mut ready = pr(PrState::Open, ChecksState::Passing);
     ready.review = ReviewState::Approved;
-    w.m.report_pr(&s.id, ready, "pr-status").unwrap();
+    w.m.report_pr(&s.id, ready, "pr-status").await.unwrap();
     assert!(matches!(
         w.m.get_session(&s.id).unwrap().work_reason,
         WorkReason::PrReadyToMerge { .. }

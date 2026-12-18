@@ -69,6 +69,10 @@ pub trait WorktreeBackend: Send + Sync {
     fn commits_between(&self, _cwd: &str, _from: &str, _to: &str) -> Option<u32> {
         None
     }
+    /// The GitHub repository (`owner/name`) of `cwd`'s remotes. Blocking.
+    fn github_repo(&self, _cwd: &str) -> Option<String> {
+        None
+    }
 }
 
 /// Feature-record namespace of the group registry, keyed by group name.

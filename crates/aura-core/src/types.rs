@@ -566,6 +566,11 @@ pub struct PrFact {
     pub merge_queued: bool,
     #[serde(default)]
     pub head_sha: Option<String>,
+    /// The pull request's head branch: with the repository, whether it is
+    /// a session's own.
+    #[serde(default)]
+    #[ts(optional = nullable)]
+    pub head_ref: Option<String>,
     #[serde(default)]
     pub merge_commit: Option<String>,
     /// The id of the mod that reported it, e.g. `pr-status`. Set by the host.

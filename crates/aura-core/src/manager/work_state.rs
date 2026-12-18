@@ -1013,13 +1013,22 @@ impl Manager {
     /// A mod reports a pull request's state for a session. `source` is the
     /// mod's id; it replaces whatever the fact says. An older report than
     /// the one kept (by `checked_at`) is ignored. A merge counts as Accept.
-    pub fn report_pr(&self, id: &str, mut pr: PrFact, source: &str) -> Result<Session> {
-        self.known(id)?;
+    pub async fn report_pr(&self, id: &str, mut pr: PrFact, source: &str) -> Result<Session> {
+        let s = self.known(id)?;
         if pr.url.trim().is_empty() {
             bail!("a pull request needs its url");
         }
         pr.source = source.to_string();
-        let merged = pr.state == PrState::Merged;
+        // A merge counts as Accept only when it is news (not a report of a
+        // merge already known, which comes again after a new turn) and the
+        // pull request is the session's own: from its branch, or opened by
+        // its agent. Never for the sessions above it: they have their own.
+        let newly_merged = pr.state == PrState::Merged
+            && !s
+                .prs
+                .iter()
+                .any(|p| p.url.eq_ignore_ascii_case(&pr.url) && p.state == PrState::Merged);
+        let owned = newly_merged && self.owns_pr(&s, &pr).await;
         let merge_commit = pr.merge_commit.clone();
         self.change_session(id, false, |s| {
             if let Some(old) = s.prs.iter().find(|p| p.url == pr.url) {
@@ -1029,29 +1038,50 @@ impl Manager {
             }
             s.prs.retain(|p| p.url != pr.url);
             s.prs.push(pr.clone());
-            if merged {
+            if owned {
                 merge_accept(s, merge_commit.clone());
             }
             true
         })?;
-        // A leader whose every pull request is merged or closed, one merged, is accepted too.
-        if merged {
-            let mut cur = self.get_session(id)?.orchestrator_id;
-            for _ in 0..MAX_DEPTH {
-                let Some(o) = cur else { break };
-                let prs: Vec<PrFact> = self.tree(&o).into_iter().flat_map(|m| m.prs).collect();
-                let all_landed = prs
-                    .iter()
-                    .all(|p| matches!(p.state, PrState::Merged | PrState::Closed))
-                    && prs.iter().any(|p| p.state == PrState::Merged);
-                if all_landed {
-                    let _ = self.change_session(&o, false, |s| merge_accept(s, None));
-                }
-                cur = self.get_session(&o).ok().and_then(|s| s.orchestrator_id);
-            }
-        }
         self.refresh_work(id, Cause::Event);
         self.get_session(id)
+    }
+
+    /// Whether `pr` is the session's own: its repository and head branch are
+    /// the session's folder's, or the session's agent opened it (`gh pr
+    /// create` printed its URL). A URL an agent merely added is not.
+    async fn owns_pr(&self, s: &Session, pr: &PrFact) -> bool {
+        let me = self.clone();
+        let (s, pr) = (s.clone(), pr.clone());
+        tokio::task::spawn_blocking(move || {
+            if let (Some(b), false) = (&me.inner.worktrees, s.folderless) {
+                let branch = s
+                    .worktree
+                    .as_ref()
+                    .map(|w| w.branch.clone())
+                    .or_else(|| b.branch(&s.cwd));
+                let same_repo = b
+                    .github_repo(&s.cwd)
+                    .is_some_and(|r| r.eq_ignore_ascii_case(&pr.repo));
+                if same_repo && branch.is_some() && branch == pr.head_ref {
+                    return true;
+                }
+            }
+            let url = pr.url.to_ascii_lowercase();
+            me.items(&s.id).is_ok_and(|items| {
+                items.iter().any(|i| {
+                    i.kind == ItemKind::CommandExec
+                        && wk::exit_code_of(i) == Some(0)
+                        && wk::command_of(i).is_some_and(|c| wk::runs_command(&c, "gh pr create"))
+                        && i.data
+                            .get("output")
+                            .and_then(|o| o.as_str())
+                            .is_some_and(|o| o.to_ascii_lowercase().contains(&url))
+                })
+            })
+        })
+        .await
+        .unwrap_or(false)
     }
 
     /// A mod forgets a pull request of a session (Unlink).
