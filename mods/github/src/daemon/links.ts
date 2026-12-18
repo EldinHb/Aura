@@ -6,7 +6,7 @@
 //   detected  string[]  issue and PR URLs found in the conversation
 //   pulls     string[]  PR URLs opened from the session's branch
 import type { DaemonApi } from "@aura/mod-sdk/daemon";
-import { decodeDetected, decodePreferences, followsReviews, linkedPrs, prUrl, pullOfUrl, samePr, sessionPrs, type StoredLinks } from "../shared/links";
+import { decodeDetected, decodePreferences, followsReviews, linkedPrs, prUrl, pullOfUrl, samePr, sessionPrs, sessionWakeRules, type StoredLinks } from "../shared/links";
 
 export const LINKS = "links";
 export const DETECTED = "detected";
@@ -121,6 +121,8 @@ export function registerLinks(aura: DaemonApi, handle: Handle) {
   });
 
   handle("session.followsReviews", async (p) => followsReviews((await data(sessionIdOf(p)).get(LINKS)) ?? null));
+
+  handle("session.wakeRules", async (p) => sessionWakeRules((await data(sessionIdOf(p)).get(LINKS)) ?? null));
 
   handle("pulls.sessions", async (p) => {
     const pr = typeof p?.url === "string" ? pullOfUrl(p.url) : null;

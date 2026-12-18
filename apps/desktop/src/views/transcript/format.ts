@@ -73,11 +73,21 @@ export function itemLabel(item: Item): string {
       return item.title ?? "plan";
     case "error":
       return truncate(String(d.message ?? item.text ?? item.title ?? "error"), 120);
-    case "system":
-      return truncate(String(d.message ?? item.title ?? firstLine(item.text) ?? "system"), 120);
+    case "system": {
+      const text = String(d.message ?? item.title ?? firstLine(item.text) ?? "system");
+      const from = noteSource(item);
+      return truncate(from ? `${from} · ${firstLine(text)}` : text, 120);
+    }
     default:
       return item.title ?? item.kind;
   }
+}
+
+/** The mod that put a note in the chat (`data.mod.label`, set by Aura's mod host), or null. */
+export function noteSource(item: Item): string | null {
+  if (item.kind !== "system") return null;
+  const from = (item.data as Record<string, unknown> | null)?.mod as { label?: unknown } | undefined;
+  return from && typeof from.label === "string" && from.label ? from.label : null;
 }
 
 export function kindIcon(kind: Item["kind"]): string {

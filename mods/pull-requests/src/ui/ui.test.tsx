@@ -34,7 +34,7 @@ it("fills Aura's slots, registers its commands and loads what it stored", async 
   deactivate = activate(fake.api);
   expect(Object.fromEntries(Object.entries(fake.slots).map(([slot, defs]) => [slot, defs.map((d: any) => d.id ?? "renderer")]))).toEqual({
     sidebarSection: ["pulls"], view: ["pull", "history"], dialog: ["review-settings", "review-submit", "pr-watch"],
-    inspectorSection: ["watches"], inboxRenderer: ["renderer"], settingsTab: ["pull-requests"],
+    inspectorSection: ["watches", "pr-events"], inboxRenderer: ["renderer"], settingsTab: ["pull-requests"],
   });
   expect([...fake.commands.keys()].sort()).toEqual([
     "pull-requests.pr.watch", "pull-requests.pr.watch-check", "pull-requests.pr.watch-stop",

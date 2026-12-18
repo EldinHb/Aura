@@ -1762,6 +1762,11 @@ impl Inner {
         Ok(())
     }
 
+    /// The name a mod goes by (its manifest's `name`), for labels Aura shows the user.
+    pub(crate) fn mod_name(&self, id: &str) -> Option<String> {
+        self.mods.read().get(id).map(|e| e.manifest.name.clone())
+    }
+
     pub(crate) async fn call_mod(
         &self,
         id: &str,

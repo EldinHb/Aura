@@ -1,7 +1,9 @@
 // PR activity reads (former aura-github activity.rs). Times are ISO-8601 strings.
 //
 // Reviews, inline comments and conversation of many PRs, a batch per GraphQL query, for the
-// loops that look for new activity: review follow-ups and review watches. Notifications tell
+// loops that look for new activity: review follow-ups and review watches. Along with them, the
+// head commit's checks, mergeability and the latest pushes, review requests and state changes
+// (the follow-ups tell agents about those too; watches ignore them). Notifications tell
 // which PRs changed, so the rest are read on a slower schedule.
 import { buffered, chunks, databaseId, list, messageOf, show, type Github } from "./github";
 import { batchNodes } from "./pulls";
@@ -23,11 +25,55 @@ const COMMENT = " fragment comment on IssueComment{fullDatabaseId body url autho
 const INLINE = " fragment inline on PullRequestReviewComment{fullDatabaseId body url path line originalLine author{__typename login}}";
 const THREADS = "{pageInfo{hasNextPage endCursor} nodes{id comments(last:50){pageInfo{hasPreviousPage startCursor} nodes{...inline}}}}";
 
+/** Who a review was requested from. */
+const REVIEWER = "requestedReviewer{__typename ... on User{login} ... on Team{combinedSlug} ... on Bot{login} ... on Mannequin{login}}";
+/**
+ * The PR's latest pushes, review requests and state changes, for the follow-ups that tell an
+ * agent about them. Only these types are asked for, the latest TIMELINE of them.
+ */
+export const TIMELINE_TYPES = [
+  "PULL_REQUEST_COMMIT",
+  "HEAD_REF_FORCE_PUSHED_EVENT",
+  "REVIEW_REQUESTED_EVENT",
+  "REVIEW_REQUEST_REMOVED_EVENT",
+  "REVIEW_DISMISSED_EVENT",
+  "READY_FOR_REVIEW_EVENT",
+  "CONVERT_TO_DRAFT_EVENT",
+  "MERGED_EVENT",
+  "CLOSED_EVENT",
+  "REOPENED_EVENT",
+];
+export const TIMELINE = 50;
+/** Older timeline pages read at most, looking back for the events a reader already saw. */
+const TIMELINE_PAGES = 10;
+const EVENT =
+  "__typename " +
+  "... on PullRequestCommit{id url commit{oid abbreviatedOid messageHeadline author{name user{login}} committer{user{login}}}} " +
+  "... on HeadRefForcePushedEvent{id createdAt actor{login} afterCommit{oid abbreviatedOid}} " +
+  `... on ReviewRequestedEvent{id createdAt actor{login} ${REVIEWER}} ` +
+  `... on ReviewRequestRemovedEvent{id createdAt actor{login} ${REVIEWER}} ` +
+  "... on ReviewDismissedEvent{id createdAt actor{login} dismissalMessage review{author{login}}} " +
+  "... on ReadyForReviewEvent{id createdAt actor{login}} ... on ConvertToDraftEvent{id createdAt actor{login}} " +
+  "... on MergedEvent{id createdAt actor{login}} ... on ClosedEvent{id createdAt actor{login}} ... on ReopenedEvent{id createdAt actor{login}}";
+const TYPES = `itemTypes:[${TIMELINE_TYPES.join(",")}]`;
+const EVENTS = `timelineItems(last:${TIMELINE},${TYPES}){pageInfo{hasPreviousPage startCursor} nodes{${EVENT}}}`;
+/**
+ * The head commit's checks: GitHub's rollup and the first CHECKS of them, for the names and links
+ * of failing ones, and for a check run its suite's app, repository and commit (whether it is a
+ * GitHub Actions job of the PR's own repository and head, whose log may be read).
+ */
+export const CHECKS = 100;
+const HEAD =
+  `commits(last:1){nodes{commit{oid abbreviatedOid statusCheckRollup{state contexts(first:${CHECKS}){totalCount pageInfo{hasNextPage} nodes{__typename ` +
+  "... on CheckRun{databaseId name status conclusion detailsUrl checkSuite{app{slug} repository{nameWithOwner} commit{oid}}} " +
+  "... on StatusContext{context state targetUrl}}}}}}}";
+
 function fragment(): string {
   return (
-    "fragment pull on PullRequest{id number title url state updatedAt author{login} " +
+    "fragment pull on PullRequest{id number title url state isDraft mergeable baseRefName headRefName headRefOid headRepository{nameWithOwner} updatedAt author{login} " +
     "reviews(last:50){pageInfo{hasPreviousPage startCursor} nodes{...review}} " +
     "comments(last:50){pageInfo{hasPreviousPage startCursor} nodes{...comment}} " +
+    `${HEAD} ${EVENTS} ` +
     `reviewThreads(first:50)${THREADS}}${REVIEW}${COMMENT}${INLINE}`
   );
 }
@@ -37,6 +83,8 @@ export interface Since {
   reviews: number | null;
   comments: number | null;
   conversation: number | null;
+  /** Timeline event ids the reader saw: older pages are read until one of them shows. Null or absent: none. */
+  events?: string[] | null;
 }
 
 /** A PR as read: its node, complete back to what the reader saw, and when it was read. */
@@ -126,6 +174,24 @@ async function complete(gh: Github, node: any, since: Since): Promise<void> {
   for (const thread of list(node.reviewThreads?.nodes)) {
     const threadId = typeof thread?.id === "string" ? thread.id : "";
     await older(gh, threadId, "PullRequestReviewThread", "comments", "...inline", INLINE, thread.comments, since.comments);
+  }
+  await olderEvents(gh, id, node.timelineItems, since.events ?? null);
+}
+
+/**
+ * Prepend older timeline pages while none of the events shown is one the reader saw, so a burst
+ * of more than a page since the last look is read whole (up to TIMELINE_PAGES pages).
+ */
+async function olderEvents(gh: Github, id: string, conn: any, seen: string[] | null): Promise<void> {
+  if (seen === null || !conn || typeof conn !== "object") return;
+  const known = new Set(seen);
+  const reached = () => list(conn.nodes).some((n) => typeof n?.id === "string" && known.has(n.id));
+  for (let pages = 0; pages < TIMELINE_PAGES && conn.pageInfo?.hasPreviousPage === true && !reached(); pages++) {
+    const query = `query($id:ID!,$cursor:String){node(id:$id){... on PullRequest{timelineItems(last:100,before:$cursor,${TYPES}){pageInfo{hasPreviousPage startCursor} nodes{${EVENT}}}}}}`;
+    const r = await gh.request("POST", "graphql", { query, variables: { id, cursor: conn.pageInfo.startCursor ?? null } });
+    const p = r?.data?.node?.timelineItems;
+    if (!p || typeof p !== "object" || (Array.isArray(r?.errors) && r.errors.length > 0)) throw new Error(`Unable to read more timelineItems: ${show(r?.errors)}`);
+    append(conn, p, true);
   }
 }
 

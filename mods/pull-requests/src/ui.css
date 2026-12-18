@@ -152,3 +152,19 @@
 .watch-review:focus-visible { outline: 1px solid var(--accent); outline-offset: 2px; border-radius: 2px; }
 .watch-review .grow { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .pr-watch .dim { margin: 2px 0; font-size: 11.5px; }
+/* Inspector "PR events": theme colours only (--fg, --fg-dim, --accent, --border, the dot colours), so light and dark both hold. */
+.pr-events-pr { margin: 4px 0; }
+.pr-events-pr > summary { display: flex; align-items: center; gap: 6px; cursor: pointer; font-size: 12px; padding: 2px 0; list-style-position: inside; }
+.pr-events-pr > summary:focus-visible { outline: 1px solid var(--accent); outline-offset: 2px; border-radius: 2px; }
+.pr-events-title { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pr-events-list { list-style: none; margin: 2px 0 4px; padding: 0 0 0 4px; border-left: 1px solid var(--border); }
+.pr-events-row { display: flex; align-items: baseline; gap: 8px; padding: 3px 0 3px 6px; font-size: 12px; }
+.pr-events-row .dot { flex-shrink: 0; transform: translateY(-1px); }
+.pr-events-row .grow { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.pr-events-row a { color: var(--fg); text-decoration: none; }
+.pr-events-row a:hover { text-decoration: underline; }
+.pr-events-row a:focus-visible { outline: 1px solid var(--accent); outline-offset: 2px; border-radius: 2px; }
+.pr-events-row.skipped a, .pr-events-row.skipped > .grow { color: var(--fg-dim); }
+.pr-events-outcome { display: block; font-size: 11px; color: var(--fg-dim); }
+.pr-events-row time { flex-shrink: 0; font-size: 11px; }
+.pr-wake-row { display: flex; align-items: center; gap: 8px; margin: 2px 0; font-size: 12px; }

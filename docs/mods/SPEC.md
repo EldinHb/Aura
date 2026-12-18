@@ -198,7 +198,8 @@ export default function activate(aura: DaemonApi): void | (() => void | Promise<
 | `aura.sessions.lastReply(id)` | `sessions: read` | |
 | `aura.sessions.data(id).get/set` | `sessions: read` / `write` | Per-session, per-mod data, deleted with the session. **Replaces `Session.pulls`** |
 | `aura.sessions.create(opts)` | `sessions: write` | Same options as `CreateSessionOpts` (worktree, initial prompt, provider, …) |
-| `aura.sessions.send(id, text, {whenFree})` | `sessions: write` | `whenFree` maps to `Manager::send_when_free` |
+| `aura.sessions.send(id, text, {whenFree})` | `sessions: write` | `whenFree` maps to `Manager::send_when_free` and resolves with its answer (false: not free, nothing sent) |
+| `aura.sessions.note(id, text, {title})` | `sessions: write` | `Manager::post_note`: a `system` item (`data.note: true`, `data.mod: {id, label}`; title `<mod name>: <title>`, the label from the manifest, not the mod) in the chat, no turn |
 | `aura.sessions.stop/interrupt(id)` | `sessions: write` | |
 | `aura.git.*` | `git` | Core local-git operations: `repoRoot`, `status`, `branchStatus`, `diff`, `log`, `remotes`, `worktrees`, `worktree.create/remove` (paths limited to session cwds and the mod's `dataDir`) |
 | `aura.process.run(bin, args, {cwd, env, stdin, timeoutMs})` | `process: [bin]` | `bin` must be listed. Resolved with `find_binary`, spawned with the hidden-window flags, killed on timeout. Returns `{code, stdout, stderr}` |

@@ -2,6 +2,7 @@
 // transcript. Pure, so both halves use it (former views/issueLinks.ts, the decoding of
 // state/sessionLinkPreferences.ts, and parse_pr_url / session_prs of aura-review follow.rs).
 import type { Item } from "@aura/mod-sdk";
+import { isWakeKey, type WakeRules } from "@aura/github-client";
 
 export type SessionLink = { url: string; kind: "Issue" | "PR"; repo: string; number: string };
 
@@ -9,8 +10,10 @@ export type SessionLink = { url: string; kind: "Issue" | "PR"; repo: string; num
  * Links the user chose for a session. A missing list follows the conversation
  * (automatic); a list, empty or not, is fixed until the user changes it.
  * `reviews: false` stops Aura handing review activity on the PRs to the session.
+ * `wake`: which kinds of PR event wake the session's agent (true) or are only noted in its
+ * chat (false); groups left out take the global default (Settings › Pull requests).
  */
-export type LinkPreferences = { issues?: string[]; prs?: string[]; reviews?: boolean };
+export type LinkPreferences = { issues?: string[]; prs?: string[]; reviews?: boolean; wake?: WakeRules };
 
 /** What the github mod keeps per session (session data keys `links`, `detected`, `pulls`), as stored. */
 export type StoredLinks = { links: unknown; detected: unknown; pulls: string[] };
@@ -286,6 +289,17 @@ export function decodePreferences(raw: unknown): LinkPreferences {
     if (typeof value.reviews !== "boolean") throw new Error("Invalid saved review follow-up setting");
     if (!value.reviews) preferences.reviews = false;
   }
+  if (value.wake !== undefined) {
+    const wake = value.wake;
+    if (!wake || typeof wake !== "object" || Array.isArray(wake)) throw new Error("Invalid saved wake-up rules");
+    const rules: WakeRules = {};
+    for (const [key, choice] of Object.entries(wake)) {
+      if (typeof choice !== "boolean") throw new Error("Invalid saved wake-up rule");
+      // Groups a later version added or dropped are left out rather than refused.
+      if (isWakeKey(key)) rules[key] = choice;
+    }
+    if (Object.keys(rules).length) preferences.wake = rules;
+  }
   return preferences;
 }
 
@@ -359,6 +373,15 @@ export function followsReviews(links: unknown): boolean {
     return !(prefs && typeof prefs === "object" && prefs.reviews === false);
   } catch {
     return true;
+  }
+}
+
+/** The session's own wake-up rules for PR events (see LinkPreferences.wake); lenient like followsReviews. */
+export function sessionWakeRules(links: unknown): WakeRules {
+  try {
+    return decodePreferences(links).wake ?? {};
+  } catch {
+    return {};
   }
 }
 

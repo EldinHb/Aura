@@ -11,7 +11,7 @@ import { reportedWorkers } from "../../lib/orchestration";
 import { openWorkerThread } from "../../state/workerThreads";
 import { featureCard } from "../../lib/features";
 import { FeatureCard } from "./FeatureCards";
-import { commandOutput, contextBoundary, durationMs, firstLine, fmtDuration, isCardKind, isSlashCommand, itemChanges, itemLabel, kindIcon, prettyJson, truncate } from "./format";
+import { commandOutput, contextBoundary, durationMs, firstLine, fmtDuration, isCardKind, isSlashCommand, itemChanges, itemLabel, kindIcon, noteSource, prettyJson, truncate } from "./format";
 
 const JSON_LIMIT = 4000;
 
@@ -115,8 +115,16 @@ function CardBody({ item, cwd }: { item: Item; cwd: string | undefined }) {
         </>
       );
     case "error":
-    case "system":
       return <pre>{String(d.message ?? item.text ?? "")}</pre>;
+    case "system": {
+      const from = noteSource(item);
+      return (
+        <>
+          {from && <div className="dim">From the {from} mod</div>}
+          <pre>{String(d.message ?? item.text ?? "")}</pre>
+        </>
+      );
+    }
     default:
       return (
         <>

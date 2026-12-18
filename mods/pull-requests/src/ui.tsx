@@ -1,6 +1,6 @@
 /**
  * The pull-requests mod's UI half: the PR section of the sidebar, the PR page and review
- * history, pre-review dialogs, review watches in the inspector, PR changes in the inbox, and
+ * history, pre-review dialogs, review watches and the PR event feed in the inspector, PR changes in the inbox, and
  * the mod's settings. It talks to its daemon half with the former core method names.
  */
 import { defineUi, type DialogProps } from "@aura/mod-sdk/ui";
@@ -19,6 +19,7 @@ import { useReviews } from "./ui/reviews/state";
 import { usePrSettings } from "./ui/settings";
 import { PullSettingsTab } from "./ui/SettingsTab";
 import { startSync } from "./ui/sync";
+import { SessionPrEvents } from "./ui/follows/FeedSection";
 import { WatchDialog } from "./ui/watches/WatchDialog";
 import { isHandlingReview } from "./ui/watches/state";
 import { SessionWatches } from "./ui/watches/WatchSection";
@@ -36,6 +37,7 @@ export default defineUi((ctx) => {
     ctx.ui.dialog({ id: DIALOG_REVIEW_SUBMIT, component: ({ props, close }: DialogProps<{ preview: SubmissionPreview }>) => <ReviewSubmit preview={props.preview} close={close} /> }),
     ctx.ui.dialog({ id: DIALOG_WATCH, component: ({ props, close }: DialogProps<{ repo: string; number: number }>) => <WatchDialog key={`${props.repo}#${props.number}`} target={{ repo: props.repo, number: props.number }} close={close} /> }),
     ctx.ui.inspectorSection({ id: "watches", order: 10, component: SessionWatches }),
+    ctx.ui.inspectorSection({ id: "pr-events", order: 11, component: SessionPrEvents }),
     ctx.ui.inboxRenderer({ component: PullChangeItem, open: openInboxItem }),
     ctx.ui.settingsTab({ id: "pull-requests", title: "Pull requests", component: PullSettingsTab }),
     registerReviewCommands(ctx),

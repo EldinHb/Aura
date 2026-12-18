@@ -207,11 +207,15 @@ export function session(id: string, over: Partial<Session> = {}, minutes = 0): S
   } as unknown as Session;
 }
 
-/** The github mod's session links, as a test sets them. */
+/** The github mod's session links (and the pr-status mod's list of PRs sessions work on), as a test sets them. */
 export class TestLinks {
   prs: Record<string, string[]> = {};
   muted = new Set<string>();
   recorded: Array<{ sessionId: string; url: string }> = [];
+  /** The session's own wake-up rules (`links.wake`). */
+  wake: Record<string, Record<string, boolean>> = {};
+  /** pr-status's `sessions.prs`: PRs each session opened, added or the user linked, and the ones the user unlinked. */
+  worked: Record<string, { prs: string[]; hidden: string[] }> = {};
   serve = (name: string, p: any): unknown => {
     switch (name) {
       case "sessions.prs":
@@ -220,12 +224,18 @@ export class TestLinks {
         return this.prs[p.sessionId] ?? [];
       case "session.followsReviews":
         return !this.muted.has(p.sessionId);
+      case "session.wakeRules":
+        return this.wake[p.sessionId] ?? {};
       case "pulls.record":
+        // As the github mod: kept with the session's `pulls`, which `sessions.prs` does not list.
         this.recorded.push(p);
-        this.prs[p.sessionId] = [...(this.prs[p.sessionId] ?? []), p.url];
         return true;
       default:
         throw new Error(`unexpected github mod call ${name}`);
     }
+  };
+  servePrStatus = (name: string): unknown => {
+    if (name === "sessions.prs") return this.worked;
+    throw new Error(`unexpected pr-status mod call ${name}`);
   };
 }

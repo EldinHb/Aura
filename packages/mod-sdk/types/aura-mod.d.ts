@@ -908,11 +908,17 @@ declare namespace Aura {
     /** Start a session. Needs `sessions: "write"`. */
     create(opts: CreateSessionOpts): Promise<Session>;
     /**
-     * Send a message to a session's agent. With `whenFree`, the message is
-     * delivered once the agent finishes its current turn (and the call resolves
-     * then). Needs `sessions: "write"`.
+     * Send a message to a session's agent. Resolves true once sent. With `whenFree`, it is
+     * sent only if the session is free to take it now (no turn running, nothing waiting on
+     * the user); otherwise nothing is sent and it resolves false: keep the message and try
+     * again later (after its `turn_completed`, say). Needs `sessions: "write"`.
      */
-    send(id: string, text: string, opts?: { whenFree?: boolean }): Promise<void>;
+    send(id: string, text: string, opts?: { whenFree?: boolean }): Promise<boolean>;
+    /**
+     * Put a note in a session's chat without starting a turn (a `system` item titled
+     * `title`, "Note" by default). The user sees it, the agent does not. Needs `sessions: "write"`.
+     */
+    note(id: string, text: string, opts?: { title?: string }): Promise<void>;
     interrupt(id: string): Promise<void>;
     stop(id: string): Promise<void>;
     /** Data this mod keeps per session; deleted with the session. */

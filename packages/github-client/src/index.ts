@@ -18,5 +18,6 @@ export * from "./timeline";
 export * from "./branch";
 export * from "./issues";
 export * from "./activity";
+export * from "./follow";
 export * from "./pace";
 export * from "./remote";

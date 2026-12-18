@@ -80,6 +80,8 @@ export function createTestHost(opts: { id: string; settings?: Record<string, Jso
     notifications: [] as Array<{ title: string; body?: string; target?: Json }>,
     inbox: [] as InboxItem[],
     sent: [] as Array<{ id: string; text: string; whenFree: boolean }>,
+    /** `sessions.note` calls: notes put in a session's chat without a turn. */
+    notes: [] as Array<{ id: string; text: string; title: string }>,
     created: [] as unknown[],
     http: [] as HttpRequest[],
     processes: [] as Array<{ bin: string; args: string[]; cwd?: string; stdin?: string }>,
@@ -88,6 +90,8 @@ export function createTestHost(opts: { id: string; settings?: Record<string, Jso
   const state = {
     sessions: [] as Session[],
     lastReplies: new Map<string, string>(),
+    /** Sessions not free to take a message sent `whenFree` (a turn runs, or one waits on the user). */
+    busy: new Set<string>(),
     agent: (async () => ({ output: null, text: "", modelId: null })) as (o: AgentRunOptions) => Promise<AgentRunResult>,
     git: (async () => "") as (cwd: string, args: string[]) => Promise<string>,
   };
@@ -153,7 +157,13 @@ export function createTestHost(opts: { id: string; settings?: Record<string, Jso
         state.sessions.push(s);
         return s;
       },
-      send: async (sid, text, o) => void record.sent.push({ id: sid, text, whenFree: !!o?.whenFree }),
+      send: async (sid, text, o) => {
+        // A busy session takes nothing sent `whenFree`.
+        if (o?.whenFree && state.busy.has(sid)) return false;
+        record.sent.push({ id: sid, text, whenFree: !!o?.whenFree });
+        return true;
+      },
+      note: async (sid, text, o) => void record.notes.push({ id: sid, text, title: o?.title ?? "Note" }),
       interrupt: async () => {},
       stop: async () => {},
       data(sid) {

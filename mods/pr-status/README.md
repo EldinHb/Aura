@@ -39,6 +39,11 @@ status words --md-success/-tertiary/-error; classes `prs-`. Blocked: a reason, c
   comes from the caller's token). Same URL rules as "Link PR…"; agents are told to call it
   right after opening a PR, or when they start on an existing PR they own. A worker's PR
   shows on its orchestrator's cards too.
+- `sessions.prs {}` (RPC, for the `pull-requests` mod): `{sessionId: {prs, hidden}}`, each
+  session's opened, added and linked PRs (not the unlinked) and the ones the user unlinked. The
+  `pull-requests` mod follows the first and leaves out the second, however else it finds them,
+  and tells the session's agent about new reviews, comments, checks and state changes (see its
+  README, "Follow-ups"), also on PRs another account opened. It resolves branch PRs itself.
 - Status: one batched GraphQL query (`batchNodes`, 20 PRs each), then the pages left of the
   checks and reviews (up to 10 each; beyond that GitHub's rollup state is used and the
   reviewer list is marked incomplete). Branch PRs come from a paced queue, 2 a round.

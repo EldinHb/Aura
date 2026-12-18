@@ -1749,6 +1749,47 @@ impl Manager {
             && !busy
     }
 
+    /// Put a note from Aura in a session's chat without starting a turn: a
+    /// `system` item titled `title`, in the running turn if there is one. The
+    /// user sees it; the agent does not, so whoever posts it tells the agent
+    /// in its next message if it should know. `from`: the mod that posted it
+    /// (id, label), as the mod host knows it; its label heads the title.
+    pub fn post_note(
+        &self,
+        id: &str,
+        title: &str,
+        text: &str,
+        from: Option<(&str, &str)>,
+    ) -> Result<()> {
+        self.get_session(id)?;
+        let turn = self
+            .inner
+            .runtimes
+            .lock()
+            .get(id)
+            .and_then(|r| r.current_turn.as_ref().map(|t| t.id.clone()));
+        let (title, data) = match from {
+            Some((mod_id, label)) => (
+                format!("{label}: {title}"),
+                serde_json::json!({ "message": text, "note": true, "mod": { "id": mod_id, "label": label } }),
+            ),
+            None => (
+                title.to_string(),
+                serde_json::json!({ "message": text, "note": true }),
+            ),
+        };
+        let item = Item::new(id, turn, ItemKind::System)
+            .with_title(title)
+            .with_text(text)
+            .with_data(data)
+            .completed();
+        self.publish(Event::ItemCompleted {
+            session_id: id.to_string(),
+            item,
+        });
+        Ok(())
+    }
+
     /// Send a message from Aura (not the user) to a session if it is free to
     /// take it now. Returns false, sending nothing, when it is not. Shares the
     /// gate with worker reports, so the two never start two turns at once.

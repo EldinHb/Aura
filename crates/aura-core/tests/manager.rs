@@ -2255,6 +2255,57 @@ async fn aura_messages_wait_until_the_session_is_free() {
 }
 
 #[tokio::test]
+async fn a_note_shows_in_the_chat_without_starting_a_turn() {
+    let (m, calls, _starts, store) = setup();
+    let dir = tempfile::tempdir().unwrap();
+    let s = m
+        .create_session(CreateSessionOpts {
+            provider: ProviderKind::Claude,
+            cwd: dir.path().to_string_lossy().to_string(),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    m.post_note(
+        &s.id,
+        "Pull request update",
+        "Checks passed on o/r#1",
+        Some(("pull-requests", "Pull requests")),
+    )
+    .unwrap();
+    let mut note = None;
+    for _ in 0..100 {
+        note = store
+            .events(&s.id, 0, usize::MAX)
+            .unwrap()
+            .into_iter()
+            .find_map(|e| match e.event {
+                Event::ItemCompleted { item, .. } if item.kind == ItemKind::System => Some(item),
+                _ => None,
+            });
+        if note.is_some() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    let note = note.expect("the note is stored with the session");
+    assert_eq!(
+        note.title.as_deref(),
+        Some("Pull requests: Pull request update")
+    );
+    assert_eq!(note.data["mod"]["id"], "pull-requests");
+    assert_eq!(note.text, "Checks passed on o/r#1");
+    assert_eq!(note.data["note"], true);
+    assert_eq!(note.turn_id, None);
+    assert!(
+        calls.lock().iter().all(|c| !c.starts_with("send:")),
+        "the agent is not sent anything"
+    );
+    assert_eq!(m.get_session(&s.id).unwrap().status, SessionStatus::Idle);
+    assert!(m.post_note("nope", "x", "y", None).is_err());
+}
+
+#[tokio::test]
 async fn sent_images_are_kept_and_shown_on_the_user_message() {
     let (m, _calls, _starts, _store) = setup();
     let data = tempfile::tempdir().unwrap();

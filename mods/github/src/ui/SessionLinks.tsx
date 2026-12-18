@@ -30,7 +30,7 @@ export function SessionLinks({ items, title, repo, preferences, onEdit, loading,
       ))}
       {!loading && !error && links.length === 0 && <p className="dim">No issue or PR selected</p>}
       {!loading && !error && links.some((link) => link.kind === "PR") && (
-        <p className="dim">{preferences?.reviews === false ? "Reviews on these PRs are not handed to this session" : "New reviews on your PRs here go to this session"}</p>
+        <p className="dim">{preferences?.reviews === false ? "Reviews on these PRs are not handed to this session" : "New reviews, checks and other changes on these PRs go to this session"}</p>
       )}
       {onEdit && <button className="btn small" data-command={`github.${LINKS_COMMAND}`} onClick={onEdit}>Edit issues &amp; PRs…</button>}
     </div>
