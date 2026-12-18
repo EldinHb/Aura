@@ -1281,7 +1281,7 @@ impl Manager {
         // done: it is reported when it goes on with the answer.
         let waits = matches!(ev, Event::TurnCompleted { turn, .. } if turn.status == TurnStatus::Completed)
             && self.waits_on_answer(&s);
-        if stopped && !answering && !waits {
+        if stopped && !answering && !waits && !self.limit_stopped(sid) {
             if let Some(o) = s
                 .orchestrator_id
                 .clone()
@@ -1544,6 +1544,7 @@ impl Manager {
         let s = self.get_session(id)?;
         // Checked and claimed under one lock, so a worker report cannot slip in.
         if self.paused(id)
+            || self.limit_stopped(id)
             || !self.takes_aura_message(&s)
             || !self
                 .inner
@@ -1593,7 +1594,7 @@ impl Manager {
             return;
         }
         // The user stopped it: notes and reports wait until they resume it.
-        if self.paused(orchestrator) {
+        if self.paused(orchestrator) || self.limit_stopped(orchestrator) {
             return;
         }
         let busy = self

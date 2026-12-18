@@ -512,6 +512,37 @@ pub struct CodexDriver {
     state: Arc<Mutex<DriverState>>,
 }
 
+// Both reads are local app-server metadata RPCs. Bound the wait so a
+// provider that does not implement one cannot stall turn completion.
+async fn enrich_limit(client: &Client, ev: &mut Event) {
+    let Event::UsageLimitReached {
+        resets_at,
+        account_key,
+        ..
+    } = ev
+    else {
+        return;
+    };
+    *resets_at = client.quota_reset().or(*resets_at);
+    let wait = std::time::Duration::from_secs(2);
+    let account = tokio::time::timeout(
+        wait,
+        client.request("account/read", json!({"refreshToken":false})),
+    );
+    let limits = async {
+        if resets_at.is_none() {
+            if let Ok(Ok(reply)) = tokio::time::timeout(wait, client.rate_limits()).await {
+                *resets_at = mapper::quota_reset(&reply["rateLimits"]);
+            }
+        }
+    };
+    if let (Ok(Ok(reply)), ()) = tokio::join!(account, limits) {
+        if let Some(id) = reply["userId"].as_str() {
+            *account_key = id.into();
+        }
+    }
+}
+
 impl CodexDriver {
     fn spawn_pump(&self, mut rx: tokio::sync::mpsc::UnboundedReceiver<Incoming>) {
         let state = self.state.clone();
@@ -521,7 +552,8 @@ impl CodexDriver {
             while let Some(msg) = rx.recv().await {
                 let closed = msg.method == client::CLOSED;
                 let outcome = state.lock().mapper.handle(&msg);
-                for ev in outcome.events {
+                for mut ev in outcome.events {
+                    enrich_limit(&client, &mut ev).await;
                     if sink.send(ev).is_err() {
                         return;
                     }
@@ -621,7 +653,16 @@ impl Driver for CodexDriver {
             }
         }
         let params = self.turn_params(&input);
-        self.client.request("turn/start", params).await?;
+        if let Err(e) = self.client.request("turn/start", params).await {
+            let message = format!("{e:#}");
+            if usage_limits::hard_limit(&message) {
+                let mut event =
+                    usage_limits::reached(&self.session_id, ProviderKind::Codex, &message, None);
+                enrich_limit(&self.client, &mut event).await;
+                let _ = self.sink.send(event);
+            }
+            return Err(e);
+        }
         Ok(())
     }
 
@@ -728,11 +769,7 @@ impl Driver for CodexDriver {
                     .await
             }
             "mcp_status" => self.client.request("mcpServerStatus/list", json!({})).await,
-            "rate_limits" => {
-                self.client
-                    .request("account/rateLimits/read", json!({}))
-                    .await
-            }
+            "rate_limits" => self.client.rate_limits().await,
             "account" => self.client.request("account/read", json!({})).await,
             "file_search" => {
                 let q = params.get("query").and_then(|q| q.as_str()).unwrap_or("");

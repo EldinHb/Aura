@@ -2,6 +2,7 @@ import { registerScheduleCommands, useScheduleSync } from "./features/schedules/
 import { useUpdateChecks } from "./features/updates/updates";
 import "./features/schedules/schedules.css";
 import "./features/usage/usage.css";
+import { ResumeBanner } from "./features/usage/ResumeBanner";
 import { registerUsageCommands, useUsageSync } from "./features/usage/state";
 import { useTemplateSync } from "./features/templates/state";
 import { useModLoader } from "./mods/loader";
@@ -224,6 +225,7 @@ export default function App() {
         {!sidebarCollapsed && <Sidebar />}
         <div className={clsx("region main", (focus === "main" || focus === "composer") && "focused")} data-region="main" tabIndex={-1}>
           {windowMode !== "session" && <MainTabs />}
+          {windowMode !== "session" && <ResumeBanner />}
           {shownTabs.map((tab) => (
             <TabPane key={tab.key} tabKey={tab.key} active={tab.key === activeTab}>
               <TabContent tab={tab} active={tab.key === activeTab} />

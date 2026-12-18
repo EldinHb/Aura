@@ -8487,3 +8487,97 @@ async fn session_templates_are_kept_listed_by_name_and_announced() {
     assert_eq!(announced.len(), 4);
     assert_eq!(announced.last().unwrap(), &m.list_templates().unwrap());
 }
+
+#[tokio::test]
+async fn usage_limit_groups_live_sessions_and_resumes_once_after_restart() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Arc::new(MemoryStore::default());
+    let calls: Calls = Default::default();
+    let knobs: Knobs = Default::default();
+    let provider = Arc::new(FakeProvider {
+        calls: calls.clone(),
+        starts: Default::default(),
+        prompts: Default::default(),
+        mcp: Default::default(),
+        knobs: knobs.clone(),
+    });
+    let m = Manager::new(store.clone(), vec![provider.clone()], None);
+    let mut rx = m.subscribe();
+    let mut ids: Vec<String> = Vec::new();
+    let reset = now() - chrono::Duration::minutes(2);
+    for i in 0..4 {
+        let s = m
+            .create_session(CreateSessionOpts {
+                provider: ProviderKind::Claude,
+                orchestrator: i == 1,
+                orchestrator_id: (i == 2).then(|| ids[1].clone()),
+                cwd: dir.path().to_string_lossy().into(),
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+        knobs.lock().sinks[&s.id]
+            .send(Event::UsageLimitReached {
+                session_id: s.id.clone(),
+                provider: s.provider,
+                account_key: "account".into(),
+                resets_at: Some(reset),
+                raw_message: "Usage limit reached".into(),
+            })
+            .unwrap();
+        while !matches!(rx.recv().await.unwrap(), Event::ResumePlansChanged {}) {}
+        ids.push(s.id);
+        assert_eq!(m.resume_plans().len(), 1);
+        assert_eq!(m.resume_plans()[0].session_ids, ids);
+    }
+    let p = m.resume_plans().remove(0);
+    let decision = |revision| ResumeDecision {
+        id: p.id.clone(),
+        revision,
+        session_ids: ids[..3].to_vec(),
+        at: None,
+    };
+    assert!(m.decide_resume(decision(1)).is_err());
+    m.decide_resume(decision(p.revision)).unwrap();
+    assert_eq!(
+        m.resume_plans()[0].resume_at,
+        Some(reset + chrono::Duration::minutes(1))
+    );
+    m.send(
+        &ids[0],
+        Input {
+            text: "manual".into(),
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+    m.shutdown().await;
+    let restarted = Manager::new(store, vec![provider], None);
+    restarted.restore().unwrap();
+    assert_eq!(restarted.resume_plans()[0].session_ids, ids[1..3]);
+    restarted.launch_usage_resumes();
+    for _ in 0..50 {
+        if calls
+            .lock()
+            .iter()
+            .any(|c| c.contains("Aura resumed these workers"))
+        {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert_eq!(
+        calls
+            .lock()
+            .iter()
+            .filter(|c| c.starts_with("send:[Aura] Usage limit reset."))
+            .count(),
+        2
+    );
+    assert!(calls
+        .lock()
+        .iter()
+        .any(|c| c.contains("Aura resumed these workers") && c.contains(&ids[2])));
+    assert!(restarted.resume_plans().is_empty());
+}

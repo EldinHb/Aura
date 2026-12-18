@@ -76,6 +76,10 @@ pub struct Parser {
     /// Input side (uncached, cache read and cache write) of the main-thread
     /// API call streaming now.
     call_input: u64,
+    pub(crate) login_id: Option<uuid::Uuid>,
+    // A warning or an overage that kept working is not a stopped turn.
+    rejected_limit: Option<Value>,
+    limit_error: Option<String>,
 }
 
 impl Parser {
@@ -95,6 +99,8 @@ impl Parser {
     pub fn start_turn(&mut self, text: &str) -> Vec<Event> {
         let mut out = vec![];
         if self.current_turn.is_none() {
+            self.rejected_limit = None;
+            self.limit_error = None;
             let turn = Turn {
                 id: aura_core::new_id(),
                 session_id: self.sid(),
@@ -179,6 +185,37 @@ impl Parser {
             tracing::debug!("claude: line without type: {}", v);
             return out;
         };
+        if matches!(
+            ty,
+            "rate_limit_event" | "rate_limit" | "result" | "assistant" | "error"
+        ) && v["parent_tool_use_id"].is_null()
+        {
+            if let Some(info) = v
+                .pointer("/api_error_params/rate_limit_info")
+                .or_else(|| v.get("rate_limit_info"))
+                .or_else(|| v.get("rate_limit"))
+                .or_else(|| (ty == "rate_limit").then_some(v))
+            {
+                self.rejected_limit = (info["status"] == "rejected"
+                    && info["isUsingOverage"] != true)
+                    .then(|| info.clone());
+            }
+            if ty == "error"
+                || (ty == "assistant" && (!v["error"].is_null() || !v["api_error"].is_null()))
+            {
+                let message = v["error"]["message"]
+                    .as_str()
+                    .or_else(|| v["message"].as_str())
+                    .map(String::from)
+                    .unwrap_or_else(|| content_to_text(v["message"].get("content")));
+                if usage_limits::hard_limit(&message)
+                    || v["api_error"] == "usage_limit_reached"
+                    || v["api_error_code"] == "usage_limit_reached"
+                {
+                    self.limit_error = Some(message);
+                }
+            }
+        }
         match ty {
             "system" => self.handle_system(v, &mut out),
             "stream_event" => self.handle_stream_event(v, &mut out),
@@ -695,6 +732,21 @@ impl Parser {
         }
     }
 
+    fn limit_event(&self, raw: &str, info: Option<&Value>) -> Event {
+        let mut event = usage_limits::reached(
+            &self.session_id,
+            ProviderKind::Claude,
+            raw,
+            info.and_then(usage_limits::structured_reset),
+        );
+        if let (Some(id), Event::UsageLimitReached { account_key, .. }) =
+            (self.login_id, &mut event)
+        {
+            *account_key = id.to_string();
+        }
+        event
+    }
+
     // --------------------------------------------------------------- result
 
     fn handle_result(&mut self, v: &Value, out: &mut Vec<Event>) {
@@ -766,6 +818,30 @@ impl Parser {
         } else {
             None
         };
+        let result = v["result"].as_str().unwrap_or_default();
+        let info = self.rejected_limit.take();
+        let reported = self.limit_error.take();
+        let raw = error
+            .as_deref()
+            .filter(|s| usage_limits::hard_limit(s))
+            .or(reported.as_deref())
+            .unwrap_or(result);
+        // Older versions also put the CLI's literal error in a success result.
+        let literal = raw.starts_with("Claude AI usage limit reached|")
+            || (raw.len() < 240
+                && !raw.contains('\n')
+                && (raw.starts_with("You've hit your ")
+                    || raw.starts_with("You’ve hit your ")
+                    || raw.starts_with("5-hour limit reached")));
+        if !interrupted
+            && (reported.is_some()
+                || v["api_error"] == "usage_limit_reached"
+                || v["api_error_code"] == "usage_limit_reached"
+                || (is_error && info.is_some())
+                || ((is_error || literal) && usage_limits::hard_limit(raw)))
+        {
+            out.push(self.limit_event(raw, info.as_ref()));
+        }
         let mut turn = self.current_turn.take().unwrap_or_else(|| Turn {
             id: aura_core::new_id(),
             session_id: self.sid(),
@@ -1336,6 +1412,25 @@ impl Parser {
         }))
     }
 
+    // A CLI can exit before writing its result. Only inspect the failed
+    // turn's error and stderr, and never repeat an already delivered result.
+    pub(crate) fn drain_after_exit(&mut self, stderr: Option<&str>) -> Vec<Event> {
+        let mut events = Vec::new();
+        if self.current_turn.is_some() {
+            if let Some(raw) = stderr.and_then(|tail| {
+                self.limit_error.as_deref().or_else(|| {
+                    tail.lines()
+                        .rev()
+                        .find(|line| usage_limits::hard_limit(line))
+                })
+            }) {
+                events.push(self.limit_event(raw, self.rejected_limit.as_ref()));
+            }
+        }
+        events.extend(self.drain_open_items());
+        events
+    }
+
     /// Items still open when the process dies.
     pub fn drain_open_items(&mut self) -> Vec<Event> {
         let mut out = vec![];
@@ -1626,4 +1721,22 @@ fn model_totals(v: &Value) -> Option<(u64, u64, u64, u64)> {
             w + count(m, "cacheCreationInputTokens"),
         )
     }))
+}
+
+#[test]
+fn claude_rejected_window_beats_message_but_warnings_do_not_stop_work() {
+    let mut parser = Parser::new("s");
+    for status in ["allowed", "rejected"] {
+        parser.start_turn("go");
+        parser.handle_line(&json!({"type":"rate_limit_event","rate_limit_info":{
+            "status":status,"resetsAt":4102444800_i64,"rateLimitType":"five_hour","overageStatus":"rejected"
+        }}));
+        let result = if status == "allowed" {
+            "429 rate_limit_error"
+        } else {
+            "You've hit your session limit · resets 3pm (Europe/Amsterdam)"
+        };
+        let events = parser.handle_line(&json!({"type":"result","is_error":true,"result":result}));
+        assert_eq!(events.iter().any(|e| matches!(e, Event::UsageLimitReached {resets_at:Some(t),..} if t.timestamp()==4102444800)), status=="rejected");
+    }
 }
