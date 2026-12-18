@@ -28,7 +28,7 @@ import { criticText, outputItem, resultLines, topFiles } from "./resultModel";
 
 /** The keys each button names (spec §4.9). */
 const KEYS = { accept: "shift+v", later: "z", fix: "shift+f", diff: "mod+d", next: isMac ? "mod+j" : "ctrl+shift+j" };
-const k = (keys: string) => formatKeys(keys, isMac);
+const k = (keys: string) => formatKeys(keys.replace("mod+", isMac ? "cmd+" : "ctrl+"), isMac);
 
 /** Show the item `itemId` of session `id` in its transcript. */
 function showItem(id: string, itemId: string) {
@@ -188,7 +188,7 @@ export function ResultCard({ session, place, onAsk }: { session: Session; place:
   // already shows it, so this adds only the actions under it.
   const actionsOnly = session.feature_owner && place === "transcript";
   return (
-    <section className={clsx("card result-card", place, state, actionsOnly && "actions-only")} data-work-card="result" tabIndex={-1} aria-label={`${head}, ${label}`}>
+    <section className={clsx("card result-card", `result-${place}`, state, actionsOnly && "actions-only")} data-work-card="result" tabIndex={-1} aria-label={`${head}, ${label}`}>
       <div className="card-head">
         <span>{head}</span>
         <span className="spacer" />

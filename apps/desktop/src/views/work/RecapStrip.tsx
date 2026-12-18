@@ -70,7 +70,7 @@ export function RecapStrip() {
       })}
       <span className="spacer" />
       <button type="button" className="btn small text" data-command="work.next" onClick={() => void runCommand("work.next")}>
-        Review <kbd>{formatKeys(isMac ? "mod+j" : "ctrl+shift+j", isMac)}</kbd>
+        Review <kbd>{formatKeys(isMac ? "cmd+j" : "ctrl+shift+j", isMac)}</kbd>
       </button>
       <button type="button" className="btn small text" data-hint aria-label="Dismiss the recap" title="Dismiss (Esc)" onClick={close}>×</button>
     </div>

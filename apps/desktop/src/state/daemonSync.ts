@@ -16,6 +16,8 @@ export type SyncOptions = {
   initialSession: string | null;
   /** Select the first row when nothing is selected (not in a detached session window). */
   selectFirst: boolean;
+  /** After each full load, once the first session is selected: the Desk may open over it. */
+  onLoaded?: () => void;
   /** Each event as it arrives, for desktop notifications. */
   onEvent?: (ev: Event) => void;
 };
@@ -69,6 +71,7 @@ export function syncWithDaemon(client: SyncClient, opts: SyncOptions): Sync {
       const first = selectVisibleSessions(st())[0];
       if (first) st().select(first.id);
     }
+    opts.onLoaded?.();
   };
   // A refresh that fails because the connection dropped is redone on the reconnect; any other failure is said.
   const run = () =>

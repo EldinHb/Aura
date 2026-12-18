@@ -405,7 +405,10 @@ kbd { font-family: var(--mono); font-size: 10.5px; line-height: 1.4; padding: 1p
 .work-icon.info { color: var(--info); }
 .work-icon.ok { color: var(--ok); }
 .session-row:has(> .work-icon) { grid-template-columns: 12px 1fr; }
-.session-row .sub .reason { flex-shrink: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; color: var(--fg-muted); }
+/* The reason says why the row is here: it keeps most of the line, the agent and folder give way first. */
+.session-row .sub { overflow: hidden; }
+.session-row .sub .reason { flex: 0 1 auto; min-width: 0; max-width: 78%; overflow: hidden; text-overflow: ellipsis; color: var(--fg-muted); }
+.session-row .sub:has(> .reason) > .agent, .session-row .sub:has(> .reason) > .where { flex-shrink: 2; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .session-row .sub .reason.needs_you { color: var(--warn); }
 .session-row .sub .reason + .agent::before { content: "· "; color: var(--fg-dim); }
 .session-row .sub .follows { flex-shrink: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
@@ -1254,7 +1257,7 @@ input[type=checkbox], input[type=radio] { accent-color: var(--md-primary); }
 .result-card .result-error { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 .result-card.actions-only { border-color: var(--md-outline-variant); padding-top: 8px; padding-bottom: 8px; }
 .result-card.actions-only .card-head { display: none; }
-.result-card.inspector { margin: 0; padding: 10px 12px; }
+.result-card.result-inspector { margin: 0; padding: 10px 12px; }
 .blocker-banner { border-color: var(--err); margin: 8px 0; }
 .blocker-banner .card-head { display: flex; align-items: center; gap: 8px; }
 .blocker-banner .work-icon { font-weight: 700; }
@@ -1280,7 +1283,9 @@ input[type=checkbox], input[type=radio] { accent-color: var(--md-primary); }
 .airlock-card.done { border-color: var(--ok); }
 .airlock-card.failed, .airlock-card.stale { border-color: var(--err); }
 .airlock-card.declined, .airlock-card.expired { border-color: var(--md-outline-variant); }
-.airlock-card .card-head { display: flex; align-items: center; gap: 8px; }
+.airlock-card .card-head { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; }
+.airlock-card .card-head .dim { flex-basis: 100%; font-size: var(--fs-label-s); }
+.airlock-card .card-head .spacer { display: none; }
 .airlock-card .airlock-icon { font-size: 16px; }
 .airlock-card pre { margin: 0; padding: 6px 8px; border-radius: var(--shape-sm, 6px); background: var(--bg-elev); font-size: 12px; white-space: pre-wrap; overflow-wrap: anywhere; max-height: 240px; overflow: auto; }
 .airlock-card .airlock-argv { font-family: var(--font-mono, monospace); }

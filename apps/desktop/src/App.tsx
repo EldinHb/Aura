@@ -49,7 +49,7 @@ import { Desk, deskHasItems, openDesk } from "./views/work/Desk";
 import { Handover } from "./views/work/Handover";
 import { useWorkSettingsSync } from "./state/workSettings";
 import { useWorkViewsSync } from "./state/workViews";
-import { useComeback } from "./state/recap";
+import { useComeback, useRecap } from "./state/recap";
 import { startWorkNotifications } from "./state/workNotify";
 import { hasWorkState } from "./state/work";
 import { RemoteUnavailable } from "./components/RemoteUnavailable";
@@ -89,7 +89,9 @@ export default function App() {
   const shownTabs = windowMode === "session" ? tabs.filter((t) => t.key === activeTab) : tabs;
   const modViewOpen = useStore((s) => s.modView !== null);
   const sidebarCollapsed = useStore((s) => s.sidebarCollapsed) || windowMode === "session";
-  const inspectorOpen = useStore((s) => s.inspectorOpen) && windowMode !== "session" && !modViewOpen;
+  // The Desk has a context column of its own.
+  const handover = useRecap((r) => r.shown?.kind === "handover");
+  const inspectorOpen = useStore((s) => s.inspectorOpen && !s.deskOpen) && !handover && windowMode !== "session" && !modViewOpen;
   const focus = useStore((s) => s.focus);
   const deskOpen = useStore((s) => s.deskOpen);
   const fontSize = useStore((s) => s.settings.fontSize);
@@ -118,7 +120,14 @@ export default function App() {
     let cancelled = false;
     let unlisten: (() => void) | undefined;
     const st = useStore.getState;
-    configureSync({ initialSession, selectFirst: windowMode !== "session", onEvent: (ev) => void notifyIfNeeded(ev) });
+    // The Desk is home: once, after the first load, when something needs the user and the setting says so.
+    let started = false;
+    const onLoaded = () => {
+      if (started || windowMode === "session") return;
+      started = true;
+      if (st().settings.deskHome && deskHasItems()) openDesk();
+    };
+    configureSync({ initialSession, selectFirst: windowMode !== "session", onEvent: (ev) => void notifyIfNeeded(ev), onLoaded });
     const link = new DaemonLink<RpcClient>({
       // Says the window secret on every (re)connection (see windowClient).
       makeClient: windowClient,
@@ -175,13 +184,6 @@ export default function App() {
       unlisten?.();
     };
   }, []);
-
-  // The Desk is home: at start, when something needs the user and the setting says so.
-  const sessionsLoaded = useStore((s) => s.connection === "open" && s.sessionOrder.length > 0);
-  useEffect(() => {
-    if (windowMode === "session" || !sessionsLoaded) return;
-    if (useStore.getState().settings.deskHome && deskHasItems()) openDesk();
-  }, [sessionsLoaded]);
 
   // Work changes: OS notifications with a click target, sounds, the cleanup offer after a merge (main window only).
   useEffect(() => (windowMode === "session" ? undefined : startWorkNotifications(openDesk)), []);
