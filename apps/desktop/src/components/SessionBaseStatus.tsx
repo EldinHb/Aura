@@ -47,7 +47,7 @@ export function SessionBaseStatus({ id }: { id: string }) {
   return (
     <div className="session-base-status">
       <span className="chip warn">{status.behind} {status.behind === 1 ? "commit" : "commits"} behind {status.upstream}</span>
-      <button type="button" className="btn small" disabled={busy} onClick={() => void update()}>
+      <button type="button" className="btn small" data-hint disabled={busy} onClick={() => void update()}>
         {busy ? "Updating…" : "Update"}
       </button>
     </div>

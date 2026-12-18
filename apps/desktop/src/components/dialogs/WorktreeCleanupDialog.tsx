@@ -121,8 +121,8 @@ export function WorktreeCleanupDialog({ cwd }: { cwd?: string }) {
     return (
       <Modal key="confirm" title={discarding ? "Discard worktree changes?" : "Remove ignored files?"} onClose={() => setConfirm(false)} footer={
         <>
-          <button type="button" className="btn" data-autofocus onClick={() => setConfirm(false)}>Back</button>
-          <button type="button" className="btn danger" onClick={() => void remove()}>{discarding ? "Discard changes and remove" : "Remove worktrees and ignored files"}</button>
+          <button type="button" className="btn" data-hint data-autofocus onClick={() => setConfirm(false)}>Back</button>
+          <button type="button" className="btn danger" data-hint onClick={() => void remove()}>{discarding ? "Discard changes and remove" : "Remove worktrees and ignored files"}</button>
         </>
       }>
         {discarding && <p>Uncommitted changes and untracked files in these worktrees will be permanently deleted.</p>}
@@ -136,8 +136,8 @@ export function WorktreeCleanupDialog({ cwd }: { cwd?: string }) {
     <Modal key="list" title="Clean up worktrees" width={780} className="worktree-cleanup"
       onClose={busy ? () => {} : close} footer={
         <>
-          <button type="button" className="btn" onClick={close} disabled={busy}>Close</button>
-          <button type="button" className="btn danger" disabled={busy || !canRemove}
+          <button type="button" className="btn" data-hint onClick={close} disabled={busy}>Close</button>
+          <button type="button" className="btn danger" data-hint disabled={busy || !canRemove}
             onClick={() => toConfirm.length ? setConfirm(true) : void remove()}>
             {busy ? "Removing…" : `Remove ${selected.length} worktree${selected.length === 1 ? "" : "s"}${ignored ? ` · ${ignored} ignored` : ""}`}
           </button>

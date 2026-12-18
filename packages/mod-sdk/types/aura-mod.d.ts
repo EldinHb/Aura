@@ -200,7 +200,13 @@ declare namespace Aura {
   /**
    * Anything else: known limits, follow-ups the user may want.
    */
-  notes: string, delivered_at: string, };
+  notes: string, 
+  /**
+   * What the feature cost, as Markdown Aura wrote when delivering: the
+   * total, then a line per session. Kept apart from `notes`, so what the
+   * owner wrote is never touched. Empty when it could not be worked out.
+   */
+  cost: string, delivered_at: string, };
 
   /**
    * Normalized event stream. Every event carries `session_id` so clients can
@@ -736,7 +742,7 @@ declare namespace Aura {
    */
   position: number, };
 
-  export type WorktreeInfo = { repo_root: string, path: string, branch: string, };
+  export type WorktreeInfo = { repo_root: string, path: string, branch: string, base_ref?: string | null, };
 
   export type WorktreeOpts = { 
   /**
@@ -744,7 +750,7 @@ declare namespace Aura {
    */
   branch: string, 
   /**
-   * Base ref to branch from. Defaults to HEAD.
+   * Base ref to branch from. Defaults to HEAD's remote-tracking ref or HEAD.
    */
   base: string | null, 
   /**

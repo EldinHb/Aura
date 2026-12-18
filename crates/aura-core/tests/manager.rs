@@ -8829,14 +8829,16 @@ async fn a_workers_cost_stops_counting_for_the_feature_once_it_is_promoted_and_s
     let cost = |m: &Manager| m.feature_cost(&owner.id).unwrap();
     let settle = || tokio::time::sleep(Duration::from_millis(100));
 
-    // A fresh worker is listed before its first turn, with nothing spent.
+    // A fresh worker is listed right away, with nothing spent. `hire` waits
+    // until the events of its first prompt are handled, so the (unpriced)
+    // turn of that prompt is already there.
     let c = cost(&m);
     let row = c
         .sessions
         .iter()
         .find(|s| s.session_id == worker.id)
         .unwrap();
-    assert_eq!((row.totals.turns, c.totals.cost_usd), (0, 0.0));
+    assert_eq!((row.totals.turns, c.totals.cost_usd), (1, 0.0));
 
     // Before the promotion.
     sink.send(spent_turn(&worker.id, "t1", 2.0)).unwrap();
