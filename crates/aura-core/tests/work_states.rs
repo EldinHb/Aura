@@ -450,7 +450,10 @@ async fn accept_and_merge_close_the_loop_and_viewing_changes_nothing() {
 
     // Accept, undo, accept again.
     assert_eq!(
-        w.m.work_accept(&s.id, false).await.unwrap().work_state,
+        w.m.work_accept(&s.id, false, vec![], vec![])
+            .await
+            .unwrap()
+            .work_state,
         WorkState::Done
     );
     assert_eq!(
@@ -576,7 +579,10 @@ async fn later_returns_on_time_and_wakes_early_only_to_need_you() {
             title: "rm -rf build".into()
         }
     );
-    let err = w.m.work_accept(&s.id, true).await.unwrap_err();
+    let err =
+        w.m.work_accept(&s.id, true, vec![], vec![])
+            .await
+            .unwrap_err();
     assert_eq!(
         err.downcast_ref::<WorkError>().unwrap().code,
         "pending_open"

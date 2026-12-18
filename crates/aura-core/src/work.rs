@@ -4,6 +4,8 @@
 //! `blocker`, `later`, `prs`, …) and derives `work_state` and `work_reason`
 //! from them and the runtime. Viewing a session never changes it.
 
+pub mod proof;
+
 use crate::types::*;
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
@@ -41,7 +43,12 @@ pub const BOOL_KEYS: &[(&str, bool)] = &[
     ("notify.failed", true),
     ("notify.merged", false),
     ("sidebar.jk_opens", false),
+    // The Desk is the home view when it is not empty (target-flow-addendum §1).
+    ("desk.home", true),
 ];
+/// Setting: hours away after which the Handover screen shows; 0 never.
+pub const HANDOVER_AFTER_HOURS_KEY: &str = "handover.after_hours";
+pub const HANDOVER_AFTER_HOURS_DEFAULT: f64 = 3.0;
 /// Setting: the sound for work that is ready for review. `"soft"` by default.
 pub const SOUND_READY_KEY: &str = "sound.ready";
 /// How long the work log keeps a change.
@@ -81,8 +88,15 @@ pub fn validate_setting(key: &str, value: &str) -> anyhow::Result<()> {
         anyhow::bail!("expected true or false for {key}");
     } else if key == SOUND_READY_KEY && (value.trim().is_empty() || value.len() > 100) {
         anyhow::bail!("expected a sound name for {key}");
+    } else if key == HANDOVER_AFTER_HOURS_KEY
+        && !value
+            .trim()
+            .parse::<f64>()
+            .is_ok_and(|n| n.is_finite() && n >= 0.0)
+    {
+        anyhow::bail!("expected a number of hours (0 = never) for {key}");
     }
-    Ok(())
+    proof::validate_setting(key, value)
 }
 
 /// The test commands from the setting's raw value; the default when unset
@@ -352,6 +366,13 @@ pub fn blocker_reason(b: &Blocker) -> WorkReason {
             stop_reason: stop_reason.clone(),
         },
         Blocker::StoppedOnRestart => WorkReason::StoppedOnRestart,
+        Blocker::Envelope {
+            measure, used, cap, ..
+        } => WorkReason::EnvelopeReached {
+            measure: *measure,
+            used: *used,
+            cap: *cap,
+        },
     }
 }
 
@@ -366,7 +387,8 @@ pub fn card_for(reason: &WorkReason) -> WorkCard {
         | WorkReason::Crashed { .. }
         | WorkReason::UsageLimit { .. }
         | WorkReason::AgentStopped { .. }
-        | WorkReason::StoppedOnRestart => WorkCard::Blocker,
+        | WorkReason::StoppedOnRestart
+        | WorkReason::EnvelopeReached { .. } => WorkCard::Blocker,
         WorkReason::PrChangesRequested { .. }
         | WorkReason::PrChecksFailing { .. }
         | WorkReason::PrConflict { .. }
@@ -467,6 +489,11 @@ pub fn recap(
         merged: 0,
         failed: 0,
         entries: vec![],
+        spend_usd: None,
+        active_minutes: 0.0,
+        running: vec![],
+        airlock_staged: 0,
+        envelopes_warned: vec![],
     };
     for (id, e) in latest {
         let Some(title) = title_of(&id) else { continue };

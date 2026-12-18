@@ -26,6 +26,10 @@ mod templates;
 mod usage;
 mod usage_limits;
 mod work_state;
+// The Airlock, envelopes and collision warnings (target-flow-addendum §3-5).
+mod airlock;
+mod collisions;
+mod envelopes;
 pub use usage::{DAILY_USAGE_KEY, KEEP_REPORTS};
 pub use usage_limits::{ResumeDecision, ResumePlan};
 mod workspaces;
@@ -222,6 +226,13 @@ struct Inner {
     work: Mutex<()>,
     /// When the work log was last pruned.
     work_log_pruned: Mutex<Option<chrono::DateTime<chrono::Utc>>>,
+    // The B2 track's state; filled in by its steps (target-flow-addendum §9).
+    #[allow(dead_code)]
+    airlock: Mutex<airlock::State>,
+    #[allow(dead_code)]
+    envelopes: Mutex<envelopes::State>,
+    #[allow(dead_code)]
+    collisions: Mutex<collisions::State>,
 }
 
 #[derive(Clone)]
@@ -266,6 +277,9 @@ impl Manager {
             attachments_dir: Mutex::new(None),
             work: Mutex::new(()),
             work_log_pruned: Mutex::new(None),
+            airlock: Mutex::default(),
+            envelopes: Mutex::default(),
+            collisions: Mutex::default(),
         });
         let m = Self { inner };
         m.spawn_event_loop(sink_rx);
@@ -535,6 +549,9 @@ impl Manager {
             bail!("expected true or false for {key}");
         }
         crate::work::validate_setting(key, value)?;
+        crate::airlock::validate_setting(key, value)?;
+        crate::envelopes::validate_setting(key, value)?;
+        crate::collisions::validate_setting(key, value)?;
         if key.starts_with(crate::acp_policy::PREFIX) {
             serde_json::from_str::<crate::acp_policy::ApprovalPolicy>(value)
                 .map_err(|e| anyhow!("invalid ACP approval policy: {e}"))?;
@@ -2615,6 +2632,13 @@ impl Manager {
         self.on_orchestration_event(&ev, answer_turn);
         if !replaying {
             self.work_after_event(&ev, report_turn, answered);
+            // The Airlock reads finished commands, envelopes read usage; neither
+            // changes the session here (target-flow-addendum §9).
+            match &ev {
+                Event::ItemCompleted { item, .. } => self.airlock_on_item_completed(&sid, item),
+                Event::Usage { .. } | Event::TurnCompleted { .. } => self.envelopes_on_usage(&sid),
+                _ => {}
+            }
         }
         self.broadcast(ev);
     }

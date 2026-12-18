@@ -301,6 +301,11 @@ pub struct Session {
     #[serde(default)]
     #[ts(optional = nullable)]
     pub result: Option<ResultSummary>,
+    /// The optional critic that reviews this session's results (Proof v1);
+    /// None: off, unless `proof.critic_default` says otherwise.
+    #[serde(default)]
+    #[ts(optional = nullable)]
+    pub critic: Option<CriticConfig>,
 }
 
 // ------------------------------------------------------------- work states
@@ -403,6 +408,12 @@ pub enum WorkReason {
     Merged {
         pr: PrFact,
     },
+    /// The session's (or its feature's) envelope reached its cap.
+    EnvelopeReached {
+        measure: EnvelopeMeasure,
+        used: f64,
+        cap: f64,
+    },
     #[default]
     None,
 }
@@ -437,6 +448,7 @@ impl WorkReason {
             WorkReason::Accepted => "accepted",
             WorkReason::NothingToDo => "nothing_to_do",
             WorkReason::Merged { .. } => "merged",
+            WorkReason::EnvelopeReached { .. } => "envelope_reached",
             WorkReason::None => "none",
         }
     }
@@ -471,6 +483,14 @@ pub struct Acceptance {
     pub head: Option<String>,
     /// The turn whose result was accepted; `work.unaccept` puts it back.
     pub turn_id: Option<String>,
+    /// The `Gap` kinds the user accepted with (`work.accept {acknowledged_gaps}`).
+    #[serde(default)]
+    #[ts(as = "Option<Vec<String>>", optional)]
+    pub acknowledged_gaps: Vec<String>,
+    /// The criteria the user ticked, by index.
+    #[serde(default)]
+    #[ts(as = "Option<Vec<u32>>", optional)]
+    pub checked_criteria: Vec<u32>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
@@ -491,6 +511,14 @@ pub enum Blocker {
         stop_reason: String,
     },
     StoppedOnRestart,
+    /// An envelope reached its cap; Aura interrupted the sessions in its
+    /// scope. `envelope.raise` clears it and resumes them.
+    Envelope {
+        envelope_id: String,
+        measure: EnvelopeMeasure,
+        used: f64,
+        cap: f64,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
@@ -593,6 +621,10 @@ pub struct ResultSummary {
     pub tests_run: u32,
     pub tests_failed: u32,
     pub pr: Option<PrFact>,
+    /// The kinds of the result's Proof gaps (`no_tests_ran`, …), for the row.
+    #[serde(default)]
+    #[ts(as = "Option<Vec<String>>", optional)]
+    pub gaps: Vec<String>,
 }
 
 /// One file's lines added and deleted. Same shape as `aura_git`'s `DiffStat`.
@@ -650,6 +682,10 @@ pub struct TurnResult {
     pub workers: Vec<WorkerResult>,
     /// Feature owners only.
     pub delivery: Option<crate::features::DeliveryReport>,
+    /// Criteria, evidence, gaps and the critic's review (Proof v1).
+    #[serde(default)]
+    #[ts(optional = nullable)]
+    pub proof: Option<Proof>,
 }
 
 /// One session's latest work-state change in a recap.
@@ -675,6 +711,26 @@ pub struct Recap {
     pub merged: u32,
     pub failed: u32,
     pub entries: Vec<RecapEntry>,
+    /// What was spent since `since`; None when a price is unknown.
+    #[serde(default)]
+    #[ts(optional = nullable)]
+    pub spend_usd: Option<f64>,
+    /// Minutes agents were running since `since`.
+    #[serde(default)]
+    #[ts(as = "Option<f64>", optional)]
+    pub active_minutes: f64,
+    /// Leaders still working.
+    #[serde(default)]
+    #[ts(as = "Option<Vec<SessionId>>", optional)]
+    pub running: Vec<SessionId>,
+    /// Airlock actions waiting for the user.
+    #[serde(default)]
+    #[ts(as = "Option<u32>", optional)]
+    pub airlock_staged: u32,
+    /// Envelopes at or past their wrap-up threshold.
+    #[serde(default)]
+    #[ts(as = "Option<Vec<EnvelopeScope>>", optional)]
+    pub envelopes_warned: Vec<EnvelopeScope>,
 }
 
 /// Which card a notification opens the session at.
@@ -702,6 +758,8 @@ pub enum WorkTarget {
         session_id: SessionId,
         card: WorkCard,
     },
+    /// A staged Airlock action (`airlock.get`).
+    Airlock { id: String },
 }
 
 /// How a session that follows another (`session.create {follows}`) gets its folder.
@@ -713,6 +771,217 @@ pub enum FollowMode {
     SameWorktree,
     /// On a new branch from the followed session's base, freshly fetched.
     NewBranch,
+}
+
+// ------------------------------------------------------------- proof (v1)
+// Filled by the work-states track (`work::proof`); see target-flow-addendum §2.
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, TS)]
+#[serde(rename_all = "snake_case")]
+#[ts(export)]
+pub enum CriterionStatus {
+    #[default]
+    Unchecked,
+    /// The user ticked it.
+    Checked,
+    /// The critic's verdicts.
+    Met,
+    Unmet,
+    Unclear,
+}
+
+/// One acceptance criterion taken from the session's first prompt.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct Criterion {
+    pub index: u32,
+    pub text: String,
+    pub status: CriterionStatus,
+    /// The critic's one-line reason.
+    pub reason: Option<String>,
+    /// For a fix session: a criterion of the original session.
+    pub from_original: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "snake_case")]
+#[ts(export)]
+pub enum EvidenceKind {
+    /// The same test command failed earlier and passes now.
+    FailedThenPassed,
+    Passes,
+    Fails,
+}
+
+/// One line of test evidence on the Result card.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct Evidence {
+    pub kind: EvidenceKind,
+    /// The normalised test command.
+    pub command: String,
+    pub exit_code: Option<i32>,
+    /// The `command_exec` item of the last run, for "Show output".
+    pub item_id: String,
+    /// For `failed_then_passed`: the failing run's item.
+    pub before_item_id: Option<String>,
+}
+
+/// Something the result does not show, or shows as risky. Always visible.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+#[ts(export)]
+pub enum Gap {
+    NoTestsRan,
+    TestsFailing { count: u32 },
+    TestsWeakened { files: Vec<String> },
+    SensitivePath { paths: Vec<String> },
+    DependencyChanged { files: Vec<String> },
+    LargeChange { added: u64, deleted: u64 },
+    Uncommitted,
+    NotPushed { commits: u32 },
+    BaseBehind { commits: u32, base: String },
+    CriteriaUnchecked { count: u32 },
+    Collision { with_session: SessionId, files: u32 },
+    AirlockPending { count: u32 },
+}
+
+impl Gap {
+    /// The `kind` tag, as on the wire (and in `ResultSummary::gaps`).
+    pub fn kind(&self) -> &'static str {
+        match self {
+            Gap::NoTestsRan => "no_tests_ran",
+            Gap::TestsFailing { .. } => "tests_failing",
+            Gap::TestsWeakened { .. } => "tests_weakened",
+            Gap::SensitivePath { .. } => "sensitive_path",
+            Gap::DependencyChanged { .. } => "dependency_changed",
+            Gap::LargeChange { .. } => "large_change",
+            Gap::Uncommitted => "uncommitted",
+            Gap::NotPushed { .. } => "not_pushed",
+            Gap::BaseBehind { .. } => "base_behind",
+            Gap::CriteriaUnchecked { .. } => "criteria_unchecked",
+            Gap::Collision { .. } => "collision",
+            Gap::AirlockPending { .. } => "airlock_pending",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "snake_case")]
+#[ts(export)]
+pub enum CriticVerdict {
+    Met,
+    Unmet,
+    Unclear,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct CriticFinding {
+    pub path: String,
+    pub line: Option<u32>,
+    /// `major` or `minor`.
+    pub severity: String,
+    pub text: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, TS)]
+#[serde(rename_all = "snake_case")]
+#[ts(export)]
+pub enum CriticStatus {
+    #[default]
+    Off,
+    Running,
+    Done,
+    Failed,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct CriticResult {
+    pub status: CriticStatus,
+    /// Why it failed ("Critic failed: …").
+    pub error: Option<String>,
+    pub findings: Vec<CriticFinding>,
+    pub cost_usd: Option<f64>,
+}
+
+/// The evidence block of a Result card (Proof v1).
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct Proof {
+    pub criteria: Vec<Criterion>,
+    pub evidence: Vec<Evidence>,
+    pub gaps: Vec<Gap>,
+    pub critic: CriticResult,
+}
+
+/// A session's critic (`work.set_critic`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct CriticConfig {
+    pub enabled: bool,
+    pub provider: Option<ProviderKind>,
+    /// None: the setting `proof.critic_model`.
+    pub model: Option<String>,
+}
+
+// --------------------------------------------------------------- envelopes
+// An optional cap on what a session, or a feature (owner and workers),
+// spends; see `crate::envelopes` and target-flow-addendum §4.
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "snake_case")]
+#[ts(export)]
+pub enum EnvelopeMeasure {
+    Usd,
+    Minutes,
+}
+
+/// What an envelope caps.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize, TS)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+#[ts(export)]
+pub enum EnvelopeScope {
+    Session {
+        session_id: SessionId,
+    },
+    /// The feature owner and all its workers.
+    Feature {
+        owner_id: SessionId,
+    },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, TS)]
+#[serde(rename_all = "snake_case")]
+#[ts(export)]
+pub enum EnvelopeState {
+    #[default]
+    Ok,
+    /// Past the wrap-up threshold (`envelope.wrap_up_pct`); the agent was told.
+    WrapUp,
+    /// At or past a cap; the sessions in scope were interrupted.
+    Reached,
+    /// A dollar cap with an unknown price in scope: not enforced.
+    Paused,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct Envelope {
+    pub id: String,
+    pub scope: EnvelopeScope,
+    pub cap_usd: Option<f64>,
+    pub cap_minutes: Option<f64>,
+    /// None when a price in scope is unknown.
+    pub used_usd: Option<f64>,
+    /// Active minutes: finished turns plus the running ones.
+    pub used_minutes: f64,
+    pub cost_known: bool,
+    pub state: EnvelopeState,
+    pub wrap_up_sent_at: Option<DateTime<Utc>>,
+    pub reached_at: Option<DateTime<Utc>>,
+    pub updated_at: DateTime<Utc>,
 }
 
 /// A stdio MCP server an agent is started with.
@@ -1277,6 +1546,7 @@ impl Session {
             iteration: 0,
             seen_at: None,
             result: None,
+            critic: None,
         }
     }
 }

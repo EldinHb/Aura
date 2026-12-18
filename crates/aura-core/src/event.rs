@@ -172,6 +172,28 @@ pub enum Event {
         #[ts(optional)]
         target: Option<WorkTarget>,
     },
+    /// An Airlock action was staged, or its status or receipt changed. Not
+    /// part of the history (see `airlock.list`).
+    AirlockChanged {
+        action: crate::airlock::AirlockAction,
+    },
+    /// An envelope changed state (ok → wrap-up → reached), its cap changed,
+    /// or its usage moved by 5 % or more. Not part of the history.
+    EnvelopeChanged {
+        envelope: Envelope,
+    },
+    /// A repository's collisions were recomputed and differ: the whole set
+    /// for `repo_root`. Not part of the history.
+    CollisionsChanged {
+        repo_root: String,
+        collisions: Vec<crate::collisions::Collision>,
+    },
+    /// A turn's result changed after it was set (the critic finished, a
+    /// criterion was ticked): fetch `work.result` again. Not part of the history.
+    ResultUpdated {
+        session_id: SessionId,
+        turn_id: String,
+    },
 }
 
 impl Event {
@@ -197,12 +219,19 @@ impl Event {
             | Event::SettingChanged { session_id, .. }
             | Event::NoticesCleared { session_id }
             | Event::FeatureUpdated { session_id, .. }
-            | Event::WorkChanged { session_id, .. } => session_id,
+            | Event::WorkChanged { session_id, .. }
+            | Event::ResultUpdated { session_id, .. } => session_id,
+            Event::AirlockChanged { action } => &action.session_id,
+            Event::EnvelopeChanged { envelope } => match &envelope.scope {
+                EnvelopeScope::Session { session_id } => session_id,
+                EnvelopeScope::Feature { owner_id } => owner_id,
+            },
             Event::ResumePlansChanged {}
             | Event::SpecialistSuggestionsUpdated { .. }
             | Event::WorkspacesChanged { .. }
             | Event::UsageReport { .. }
-            | Event::TemplatesChanged { .. } => "",
+            | Event::TemplatesChanged { .. }
+            | Event::CollisionsChanged { .. } => "",
         }
     }
 
@@ -223,6 +252,10 @@ impl Event {
                 | Event::UsageReport { .. }
                 | Event::TemplatesChanged { .. }
                 | Event::WorkChanged { .. }
+                | Event::AirlockChanged { .. }
+                | Event::EnvelopeChanged { .. }
+                | Event::CollisionsChanged { .. }
+                | Event::ResultUpdated { .. }
         )
     }
 }

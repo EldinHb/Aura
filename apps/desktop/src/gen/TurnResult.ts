@@ -3,6 +3,7 @@ import type { DeliveryReport } from "./DeliveryReport";
 import type { DiffTotals } from "./DiffTotals";
 import type { FileStat } from "./FileStat";
 import type { PrFact } from "./PrFact";
+import type { Proof } from "./Proof";
 import type { ResultSummary } from "./ResultSummary";
 import type { TestRun } from "./TestRun";
 import type { WorkerResult } from "./WorkerResult";
@@ -30,4 +31,8 @@ workers: Array<WorkerResult>,
 /**
  * Feature owners only.
  */
-delivery: DeliveryReport | null, };
+delivery: DeliveryReport | null, 
+/**
+ * Criteria, evidence, gaps and the critic's review (Proof v1).
+ */
+proof?: Proof | null, };

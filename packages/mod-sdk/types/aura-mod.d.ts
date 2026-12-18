@@ -19,9 +19,110 @@ declare namespace Aura {
   /**
    * The turn whose result was accepted; `work.unaccept` puts it back.
    */
-  turn_id: string | null, };
+  turn_id: string | null, 
+  /**
+   * The `Gap` kinds the user accepted with (`work.accept {acknowledged_gaps}`).
+   */
+  acknowledged_gaps?: Array<string>, 
+  /**
+   * The criteria the user ticked, by index.
+   */
+  checked_criteria?: Array<number>, };
 
   export type AcceptedBy = "user" | "merge" | "auto";
+
+  /**
+   * An agent's external action, held for the user.
+   */
+  export type AirlockAction = { id: string, 
+  /**
+   * The session whose agent tried it.
+   */
+  session_id: string, 
+  /**
+   * The top of that session's tree.
+   */
+  leader_id: string, 
+  /**
+   * The main repository root, when `cwd` is in a git repository.
+   */
+  repo_root: string | null, cwd: string, kind: AirlockKind, source: AirlockSource, 
+  /**
+   * The exact command Aura runs on confirm (for `mcp_write`: empty).
+   */
+  argv: Array<string>, 
+  /**
+   * One line: "Push feat/x → origin".
+   */
+  summary: string, payload: AirlockPayload, warnings: Array<AirlockWarning>, 
+  /**
+   * sha256 of the canonical payload and the local shas it depends on.
+   * `airlock.confirm` must name it: a change since staging makes it stale.
+   */
+  fingerprint: string, status: AirlockStatus, staged_at: string, decided_at: string | null, decline_note: string | null, receipt: AirlockReceipt | null, };
+
+  /**
+   * What a gated action does.
+   */
+  export type AirlockKind = "push" | "pr_create" | "pr_edit" | "pr_merge" | "comment" | "issue_write" | "api_write" | "mcp_write";
+
+  /**
+   * The exact thing Aura runs when the user confirms, resolved at staging.
+   */
+  export type AirlockPayload = { "kind": "push", 
+  /**
+   * The remote's name as given (`origin`), or the URL.
+   */
+  remote: string, remote_url: string, refs: Array<PushRef>, } | { "kind": "pr_create", 
+  /**
+   * `owner/name`; empty when gh resolves it from the folder.
+   */
+  repo: string, base: string, head: string, title: string, body: string, draft: boolean, reviewers: Array<string>, labels: Array<string>, } | { "kind": "pr_edit", repo: string, number: number, changes: Record<string, unknown>, } | { "kind": "pr_merge", repo: string, number: number, 
+  /**
+   * `merge`, `squash` or `rebase`; empty: gh's default.
+   */
+  method: string, delete_branch: boolean, 
+  /**
+   * The pull request as pr-status last saw it.
+   */
+  pr: PrFact | null, } | { "kind": "comment", repo: string, 
+  /**
+   * `pr` or `issue`.
+   */
+  target: string, number: number, body: string, path: string | null, line: number | null, 
+  /**
+   * For `gh pr review`: `approve`, `request_changes` or `comment`.
+   */
+  review_event: string | null, } | { "kind": "api_write", method: string, endpoint: string, fields: Record<string, unknown>, } | { "kind": "mcp_write", server: string, tool: string, arguments: unknown, } | { "kind": "issue_write", argv_summary: string, fields: Record<string, unknown>, };
+
+  /**
+   * What happened when Aura ran a confirmed action.
+   */
+  export type AirlockReceipt = { exit_code: number | null, 
+  /**
+   * At most 4 KB each, the end of the output.
+   */
+  stdout_tail: string, stderr_tail: string, 
+  /**
+   * The pull request, comment or merge URL, when the output has one.
+   */
+  url: string | null, 
+  /**
+   * For a push: the remote ref's sha afterwards.
+   */
+  remote_sha: string | null, confirmed_at: string, finished_at: string, duration_ms: number, };
+
+  /**
+   * Which layer caught the action.
+   */
+  export type AirlockSource = "remote_helper" | "shim" | "claude_hook" | "codex_approval" | "acp_permission" | "output_marker";
+
+  export type AirlockStatus = "staged" | "running" | "done" | "failed" | "declined" | "stale" | "expired";
+
+  /**
+   * Something the user should notice before confirming.
+   */
+  export type AirlockWarning = "force_push" | "default_branch" | "failing_checks" | "sensitive_path" | "old_sha_unknown" | "collision";
 
   export type Approval = { id: string, session_id: string, turn_id: string | null, item_id: string | null, kind: ApprovalKind, title: string, description: string | null, 
   /**
@@ -59,7 +160,7 @@ declare namespace Aura {
 
   export type AutonomyLevel = "autonomous" | "blocking_decisions" | "checkpoints";
 
-  export type Blocker = { "kind": "failed", message: string, } | { "kind": "crashed", message: string, } | { "kind": "usage_limit", provider: string, resets_at: string | null, } | { "kind": "agent_stopped", stop_reason: string, } | { "kind": "stopped_on_restart" };
+  export type Blocker = { "kind": "failed", message: string, } | { "kind": "crashed", message: string, } | { "kind": "usage_limit", provider: string, resets_at: string | null, } | { "kind": "agent_stopped", stop_reason: string, } | { "kind": "stopped_on_restart" } | { "kind": "envelope", envelope_id: string, measure: EnvelopeMeasure, used: number, cap: number, };
 
   export type BranchStatus = { 
   /**
@@ -115,6 +216,31 @@ declare namespace Aura {
   approved: boolean | null, };
 
   export type ChecksState = "none" | "pending" | "passing" | "failing";
+
+  /**
+   * Two sessions whose worktrees change the same files.
+   */
+  export type Collision = { 
+  /**
+   * The main repository root both worktrees belong to.
+   */
+  repo_root: string, a: string, b: string, files: Array<CollisionFile>, worst: CollisionSeverity, 
+  /**
+   * A git call timed out; the files are from the last good computation.
+   */
+  stale: boolean, computed_at: string, };
+
+  export type CollisionFile = { path: string, severity: CollisionSeverity, a_lines: Array<LineRange>, b_lines: Array<LineRange>, };
+
+  /**
+   * How badly two worktrees overlap in a file, worst last.
+   */
+  export type CollisionSeverity = "same_file" | "overlapping_hunks" | "conflict";
+
+  /**
+   * One commit in a push.
+   */
+  export type CommitLine = { sha: string, subject: string, };
 
   export type CreateSessionOpts = { provider: ProviderKind, 
   /**
@@ -188,6 +314,15 @@ declare namespace Aura {
    */
   follow_mode: FollowMode | null, };
 
+  /**
+   * A session's critic (`work.set_critic`).
+   */
+  export type CriticConfig = { enabled: boolean, provider: ProviderKind | null, 
+  /**
+   * None: the setting `proof.critic_model`.
+   */
+  model: string | null, };
+
   export type DecidedBy = "owner" | "user";
 
   export type Decision = { id: string, decision: string, rationale: string, decided_by: DecidedBy, 
@@ -233,6 +368,27 @@ declare namespace Aura {
    */
   cost: string, delivered_at: string, };
 
+  export type DiffTotals = { files: number, added: number, deleted: number, };
+
+  export type Envelope = { id: string, scope: EnvelopeScope, cap_usd: number | null, cap_minutes: number | null, 
+  /**
+   * None when a price in scope is unknown.
+   */
+  used_usd: number | null, 
+  /**
+   * Active minutes: finished turns plus the running ones.
+   */
+  used_minutes: number, cost_known: boolean, state: EnvelopeState, wrap_up_sent_at: string | null, reached_at: string | null, updated_at: string, };
+
+  export type EnvelopeMeasure = "usd" | "minutes";
+
+  /**
+   * What an envelope caps.
+   */
+  export type EnvelopeScope = { "kind": "session", session_id: string, } | { "kind": "feature", owner_id: string, };
+
+  export type EnvelopeState = "ok" | "wrap_up" | "reached" | "paused";
+
   /**
    * Normalized event stream. Every event carries `session_id` so clients can
    * route without inspecting the payload.
@@ -250,7 +406,7 @@ declare namespace Aura {
   /**
    * What clicking the notification opens; set when `notify` is.
    */
-  target?: WorkTarget, };
+  target?: WorkTarget, } | { "type": "airlock_changed", action: AirlockAction, } | { "type": "envelope_changed", envelope: Envelope, } | { "type": "collisions_changed", repo_root: string, collisions: Array<Collision>, } | { "type": "result_updated", session_id: string, turn_id: string, };
 
   export type Feature = { 
   /**
@@ -309,6 +465,11 @@ declare namespace Aura {
    * None: until the user brings it back.
    */
   until: string | null, set_at: string, };
+
+  /**
+   * Lines of the base version a side changes, 1-based and inclusive.
+   */
+  export type LineRange = { start: number, end: number, };
 
   /**
    * A meeting the owner held with `hold_meeting`. Written: every attendee is
@@ -469,6 +630,28 @@ declare namespace Aura {
 
   export type ProviderKind = "claude" | "codex" | "acp" | "terminal";
 
+  /**
+   * One ref a push updates.
+   */
+  export type PushRef = { 
+  /**
+   * The local ref (`refs/heads/x`), or empty for a delete.
+   */
+  local_ref: string, remote_ref: string, 
+  /**
+   * The remote's sha now; None when `git ls-remote` could not tell (then
+   * the card warns `old_sha_unknown`), or when the ref is new.
+   */
+  old_sha: string | null, 
+  /**
+   * The sha the remote ref becomes; all zeros for a delete.
+   */
+  new_sha: string, force: boolean, 
+  /**
+   * `old..new`, newest first, at most 50.
+   */
+  commits: Array<CommitLine>, diff: DiffTotals, };
+
   export type Question = { id: string, header: string | null, question: string, options: Array<QuestionOption>, multi_select: boolean, allow_free_text: boolean, 
   /**
    * The answer is a secret (a password, a token): typed hidden, and kept
@@ -505,7 +688,11 @@ declare namespace Aura {
   /**
    * 0: no test ran.
    */
-  tests_run: number, tests_failed: number, pr: PrFact | null, };
+  tests_run: number, tests_failed: number, pr: PrFact | null, 
+  /**
+   * The kinds of the result's Proof gaps (`no_tests_ran`, …), for the row.
+   */
+  gaps?: Array<string>, };
 
   export type ReviewPending = { 
   /**
@@ -665,7 +852,12 @@ declare namespace Aura {
   /**
    * The latest qualifying turn's result, small enough for the row.
    */
-  result?: ResultSummary | null, };
+  result?: ResultSummary | null, 
+  /**
+   * The optional critic that reviews this session's results (Proof v1);
+   * None: off, unless `proof.critic_default` says otherwise.
+   */
+  critic?: CriticConfig | null, };
 
   export type SessionMode = "structured" | "terminal";
 
@@ -891,7 +1083,7 @@ declare namespace Aura {
   /**
    * Why a session is in its work state. Every row shows it as text.
    */
-  export type WorkReason = { "kind": "approval", title: string, } | { "kind": "question", text: string, } | { "kind": "decision", title: string, } | { "kind": "checkpoint", title: string, } | { "kind": "failed", message: string, } | { "kind": "crashed", message: string, } | { "kind": "usage_limit", provider: string, resets_at: string | null, } | { "kind": "agent_stopped", stop_reason: string, } | { "kind": "stopped_on_restart" } | { "kind": "worker_needs_you", worker_title: string, count: number, } | { "kind": "pr_changes_requested", pr: PrFact, } | { "kind": "pr_checks_failing", pr: PrFact, } | { "kind": "pr_conflict", pr: PrFact, } | { "kind": "pr_closed", pr: PrFact, } | { "kind": "pr_ready_to_merge", pr: PrFact, } | { "kind": "running" } | { "kind": "workers_running", count: number, } | { "kind": "result_ready" } | { "kind": "delivered" } | { "kind": "checks_pending", pr: PrFact, } | { "kind": "reviewers_pending", pr: PrFact, } | { "kind": "merge_queued", pr: PrFact, } | { "kind": "later", until: string | null, } | { "kind": "accepted" } | { "kind": "nothing_to_do" } | { "kind": "merged", pr: PrFact, } | { "kind": "none" };
+  export type WorkReason = { "kind": "approval", title: string, } | { "kind": "question", text: string, } | { "kind": "decision", title: string, } | { "kind": "checkpoint", title: string, } | { "kind": "failed", message: string, } | { "kind": "crashed", message: string, } | { "kind": "usage_limit", provider: string, resets_at: string | null, } | { "kind": "agent_stopped", stop_reason: string, } | { "kind": "stopped_on_restart" } | { "kind": "worker_needs_you", worker_title: string, count: number, } | { "kind": "pr_changes_requested", pr: PrFact, } | { "kind": "pr_checks_failing", pr: PrFact, } | { "kind": "pr_conflict", pr: PrFact, } | { "kind": "pr_closed", pr: PrFact, } | { "kind": "pr_ready_to_merge", pr: PrFact, } | { "kind": "running" } | { "kind": "workers_running", count: number, } | { "kind": "result_ready" } | { "kind": "delivered" } | { "kind": "checks_pending", pr: PrFact, } | { "kind": "reviewers_pending", pr: PrFact, } | { "kind": "merge_queued", pr: PrFact, } | { "kind": "later", until: string | null, } | { "kind": "accepted" } | { "kind": "nothing_to_do" } | { "kind": "merged", pr: PrFact, } | { "kind": "envelope_reached", measure: EnvelopeMeasure, used: number, cap: number, } | { "kind": "none" };
 
   /**
    * Whose move it is (see docs: target-flow-spec §1).
@@ -905,7 +1097,7 @@ declare namespace Aura {
   /**
    * The session holding the card: the worker for `worker_needs_you`.
    */
-  session_id: string, card: WorkCard, };
+  session_id: string, card: WorkCard, } | { "kind": "airlock", id: string, };
 
   /**
    * A named container the user works in. Every session is in exactly one

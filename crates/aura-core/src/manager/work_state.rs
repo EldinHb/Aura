@@ -498,6 +498,8 @@ impl Manager {
                 at: crate::now(),
                 head: None,
                 turn_id: Some(turn.id.clone()),
+                acknowledged_gaps: vec![],
+                checked_criteria: vec![],
             });
             true
         });
@@ -531,6 +533,7 @@ impl Manager {
                 tests_run: 0,
                 tests_failed: 0,
                 pr: None,
+                gaps: vec![],
             });
             true
         });
@@ -654,6 +657,7 @@ impl Manager {
                 .filter(|t| t.exit_code.is_some_and(|c| c != 0))
                 .count() as u32,
             pr: self.main_pr(id),
+            gaps: vec![],
         };
         Ok((summary, record))
     }
@@ -800,6 +804,7 @@ impl Manager {
             prs: self.tree(&s.id).into_iter().flat_map(|m| m.prs).collect(),
             workers,
             delivery,
+            proof: None,
         })
     }
 
@@ -808,7 +813,15 @@ impl Manager {
     /// Accept the session's work (`work.accept`). With `force`, also when a
     /// blocker holds it in `needs_you`; never with something open for the
     /// user (an approval, a question, a decision, a worker's).
-    pub async fn work_accept(&self, id: &str, force: bool) -> Result<Session> {
+    /// `acknowledged_gaps` (Gap kinds) and `checked_criteria` (indexes) are
+    /// kept on the acceptance.
+    pub async fn work_accept(
+        &self,
+        id: &str,
+        force: bool,
+        acknowledged_gaps: Vec<String>,
+        checked_criteria: Vec<u32>,
+    ) -> Result<Session> {
         let s = self.known(id)?;
         if s.archived {
             return Err(archived());
@@ -819,7 +832,8 @@ impl Manager {
                 | WorkReason::Crashed { .. }
                 | WorkReason::UsageLimit { .. }
                 | WorkReason::AgentStopped { .. }
-                | WorkReason::StoppedOnRestart => {
+                | WorkReason::StoppedOnRestart
+                | WorkReason::EnvelopeReached { .. } => {
                     if !force {
                         return Err(WorkError::new(
                             "needs_force",
@@ -871,6 +885,8 @@ impl Manager {
                 at: crate::now(),
                 head: head.clone(),
                 turn_id,
+                acknowledged_gaps: acknowledged_gaps.clone(),
+                checked_criteria: checked_criteria.clone(),
             });
             if head.is_some() {
                 x.review_base = head.clone();
@@ -887,6 +903,31 @@ impl Manager {
         }
         self.refresh_work(id, Cause::User);
         self.get_session(&s.id)
+    }
+
+    /// Tick or untick a criterion of a turn's result (`work.set_criterion`).
+    pub fn work_set_criterion(
+        &self,
+        id: &str,
+        turn_id: &str,
+        index: u32,
+        checked: bool,
+    ) -> Result<TurnResult> {
+        let _ = (turn_id, index, checked);
+        self.known(id)?;
+        Err(no_result())
+    }
+
+    /// Turn the session's critic on or off (`work.set_critic`).
+    pub fn work_set_critic(
+        &self,
+        id: &str,
+        enabled: bool,
+        provider: Option<ProviderKind>,
+        model: Option<String>,
+    ) -> Result<Session> {
+        let _ = (enabled, provider, model);
+        self.known(id)
     }
 
     /// Undo the user's Accept (`work.unaccept`): back to Ready for review.
@@ -1164,6 +1205,8 @@ fn merge_accept(s: &mut Session, merge_commit: Option<String>) -> bool {
         at: crate::now(),
         head: merge_commit,
         turn_id: s.review.as_ref().map(|r| r.turn_id.clone()),
+        acknowledged_gaps: vec![],
+        checked_criteria: vec![],
     });
     s.review = None;
     true
