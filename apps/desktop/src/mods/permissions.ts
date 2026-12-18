@@ -10,6 +10,7 @@ export function describePermissions(p: Record<string, unknown>): string[] {
   if (p.agents) out.push("Run agents (read-only) on files");
   if (p.orchestratorTools) out.push("Add tools to orchestrator sessions");
   if (list(p.mods).length) out.push(`Use the mods: ${list(p.mods).join(", ")}`);
+  if (list(p.work).includes("pr")) out.push("Report the state of your sessions' pull requests (which moves them between Waiting, Needs you and Done)");
   return out.length ? out : ["Nothing beyond its own storage"];
 }
 

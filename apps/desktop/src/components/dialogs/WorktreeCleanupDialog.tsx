@@ -176,7 +176,7 @@ export function WorktreeCleanupDialog({ cwd }: { cwd?: string }) {
               </label>
               <span className="dim">{sessions.join(", ") || "No session"}</span>
               <div className="worktree-cleanup-details">
-                <span className="chip">{tree.merged === null ? "Merge status unknown" : tree.merged ? "Merged" : "Unmerged"}</span>
+                <span className="chip">{tree.merged === null ? "Merge status unknown" : tree.merged ? (tree.squash_merged ? "Merged (squash)" : "Merged") : "Unmerged"}</span>
                 <span className="dim">{tree.changed === null ? "Files unavailable" : `${tree.changed} changed · ${tree.untracked} untracked · ${tree.ignored} ignored`}</span>
                 <span className="dim">{tree.unpushed === null ? "Unpushed unknown" : `${tree.unpushed} unpushed`}</span>
                 {tree.last_commit && <time className="dim" dateTime={tree.last_commit} title={new Date(tree.last_commit).toLocaleString()}>

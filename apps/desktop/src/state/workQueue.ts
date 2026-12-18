@@ -235,7 +235,8 @@ export async function acceptWork(id: string, opts: { force?: boolean; gapsSeen?:
   try {
     st().upsertSession(await client().workAccept(id, { force: !!opts.force, acknowledged_gaps: kinds, checked_criteria: checked }));
   } catch (e) {
-    st().toast(errorCode(e) === "pending_open" ? "Answer the open approval or question first." : `Could not accept: ${failure(e)}`, "error");
+    const code = errorCode(e);
+    st().toast(code === "pending_open" ? "Answer the open approval or question first." : code === "working" ? "It is still working: accept once its turn ends." : `Could not accept: ${failure(e)}`, "error");
     return;
   }
   st().toast(`Accepted “${s.title}”`, "info", { actions: [{ label: "Undo", run: () => void unacceptWork(id) }] });
