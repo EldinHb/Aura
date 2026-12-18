@@ -276,6 +276,15 @@ impl Provider for CodexProvider {
         if let Some(e) = &session.effort {
             config.insert("model_reasoning_effort".into(), json!(e));
         }
+        // Aura's Airlock, per thread (one app-server serves every session):
+        // its env for the agent's commands, and no login shell, which would
+        // put the shim dir behind Homebrew on PATH (docs/design/airlock.md).
+        if let Some(airlock) = &session.airlock {
+            config.insert("allow_login_shell".into(), json!(false));
+            for (k, v) in &airlock.env {
+                config.insert(format!("shell_environment_policy.set.{k}"), json!(v));
+            }
+        }
         if !config.is_empty() {
             params.insert("config".into(), Value::Object(config));
         }

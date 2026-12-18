@@ -136,9 +136,17 @@ impl ClaudeDriver {
             cmd.args(["--append-system-prompt", i]);
         }
         cmd.args(mcp_args(session));
+        // Aura's Airlock: a hook that stages gated commands and GitHub MCP
+        // writes, in every permission mode (see aura_core::airlock).
+        if let Some(airlock) = &session.airlock {
+            cmd.args(["--settings", &airlock.claude_settings()]);
+        }
         cmd.current_dir(&session.cwd);
         cmd.env("AURA_SESSION_ID", &session.id);
         cmd.env("AURA_SESSION", "1");
+        if let Some(airlock) = &session.airlock {
+            cmd.envs(airlock.env.iter().map(|(k, v)| (k, v)));
+        }
         cmd.stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());

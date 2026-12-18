@@ -297,6 +297,13 @@ impl AcpDriver {
             .env("AURA_SESSION", "1")
             .env("AURA_SESSION_ID", &session.id)
             .envs(&spec.env)
+            // Aura's Airlock: the push redirect and the shims (see aura_core::airlock).
+            .envs(
+                session
+                    .airlock
+                    .iter()
+                    .flat_map(|a| a.env.iter().map(|(k, v)| (k, v))),
+            )
             .current_dir(&session.cwd)
             .stdin(std::process::Stdio::piped())
             .stdout(std::process::Stdio::piped())

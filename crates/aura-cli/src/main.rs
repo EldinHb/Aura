@@ -7,6 +7,7 @@ use clap::{Parser, Subcommand};
 use serde_json::json;
 use std::io::Write;
 
+mod airlock;
 mod extend;
 mod mcp;
 
@@ -115,6 +116,12 @@ enum Cmd {
     },
     /// List providers
     Providers,
+    /// Aura's Airlock, for agents: the git/gh shims and Claude's hook
+    #[command(hide = true)]
+    Airlock {
+        #[command(subcommand)]
+        cmd: airlock::AirlockCmd,
+    },
     /// Mods: list, approve, reload, read logs, or make a new one (`aura guide mods`)
     Mods {
         #[command(subcommand)]
@@ -190,6 +197,10 @@ enum DaemonCmd {
 
 #[tokio::main]
 async fn main() -> Result<()> {
+    // `git-remote-aura-airlock` is this binary under another name.
+    if airlock::is_remote_helper() {
+        std::process::exit(airlock::remote_helper().await?);
+    }
     let cli = Cli::parse();
     // `aura daemon start` starts aurad from here, and `aura mcp` runs for as
     // long as its orchestrator; both pass the limit on (see aurad).
@@ -205,6 +216,10 @@ async fn main() -> Result<()> {
     }
     if let Cmd::Daemon { cmd } = &cli.cmd {
         return daemon_cmd(&data_dir, cmd).await;
+    }
+    // Run by agents' shims and hooks: never starts the daemon.
+    if let Cmd::Airlock { cmd } = &cli.cmd {
+        std::process::exit(airlock::run(&data_dir, cmd.clone()).await?);
     }
     if let Cmd::Mcp {
         orchestrator,
@@ -230,6 +245,8 @@ async fn main() -> Result<()> {
     }
     let client = connect_or_start(&data_dir).await?;
     match cli.cmd {
+        // Handled above, without a daemon.
+        Cmd::Airlock { .. } => unreachable!(),
         Cmd::Ls { all } => {
             let mut sessions: Vec<Session> = client.call_as("session.list", json!({})).await?;
             if !all {
