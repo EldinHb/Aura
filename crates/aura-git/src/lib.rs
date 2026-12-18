@@ -282,7 +282,7 @@ mod tests {
     }
 
     #[test]
-    fn a_squash_merged_worktree_can_be_cleaned_up_with_its_branch() {
+    fn only_a_proven_squash_merge_lets_cleanup_delete_unmerged_commits() {
         let dir = repo();
         let cwd = dir.path().to_str().unwrap();
         // An origin, so main is the known base.
@@ -292,61 +292,84 @@ mod tests {
         git(cwd, &["remote", "add", "origin", origin_path]).unwrap();
         git(cwd, &["push", "-q", "origin", "main"]).unwrap();
         git(cwd, &["fetch", "-q", "origin"]).unwrap();
-        let tree = Git
-            .create(
-                cwd,
-                &WorktreeOpts {
-                    branch: "feat/squashed".into(),
-                    base: None,
-                    path: None,
-                },
-            )
-            .unwrap();
-        git(&tree.path, &["commit", "-q", "--allow-empty", "-m", "work"]).unwrap();
-        let head = git(&tree.path, &["rev-parse", "HEAD"])
-            .unwrap()
-            .trim()
-            .to_string();
-        let listed = |merged: &[worktree_cleanup::MergedPr]| {
+        let tree = |branch: &str| {
+            let t = Git
+                .create(
+                    cwd,
+                    &WorktreeOpts {
+                        branch: branch.into(),
+                        base: None,
+                        path: None,
+                    },
+                )
+                .unwrap();
+            std::fs::write(Path::new(&t.path).join(branch.replace('/', "-")), "work\n").unwrap();
+            git(&t.path, &["add", "-A"]).unwrap();
+            git(&t.path, &["commit", "-q", "-m", "work"]).unwrap();
+            let head = git(&t.path, &["rev-parse", "HEAD"])
+                .unwrap()
+                .trim()
+                .to_string();
+            (t, head)
+        };
+        let row = |path: &str, merged: &[worktree_cleanup::MergedPr]| {
             worktree_cleanup::list(cwd, &[], merged)
                 .unwrap()
                 .worktrees
-                .remove(0)
+                .into_iter()
+                .find(|r| r.path == path)
+                .unwrap()
         };
-        // Its commits are not in main: not merged, as git sees it.
-        assert!(!listed(&[]).squash_merged);
-        assert_eq!(listed(&[]).merged, Some(false));
-        // Its PR was squash-merged at this head: merged, and nothing blocks removal.
-        let merged = [worktree_cleanup::MergedPr {
-            path: tree.path.clone(),
-            head_sha: Some(head),
+        let (a, head) = tree("feat/a");
+        // Its upstream gone is no proof; nor a PR merged at another head.
+        git(&a.path, &["push", "-q", "-u", "origin", "feat/a"]).unwrap();
+        git(origin_path, &["branch", "-D", "feat/a"]).unwrap();
+        git(cwd, &["fetch", "-q", "--prune", "origin"]).unwrap();
+        let other = [worktree_cleanup::MergedPr {
+            path: a.path.clone(),
+            head_sha: "0".repeat(40),
         }];
-        let row = listed(&merged);
+        let r = row(&a.path, &other);
         assert_eq!(
-            (row.squash_merged, row.merged, row.blocker.as_deref()),
+            (r.squash_merged, r.merged, r.can_delete_branch),
+            (false, Some(false), false)
+        );
+        assert!(r.blocker.is_some());
+        // A PR merged at exactly this head: merged, branch deleted with it.
+        let proof = [worktree_cleanup::MergedPr {
+            path: a.path.clone(),
+            head_sha: head,
+        }];
+        let r = row(&a.path, &proof);
+        assert_eq!(
+            (r.squash_merged, r.merged, r.blocker.as_deref()),
             (true, Some(true), None)
         );
-        // A PR merged at another head (the branch moved on since) is not this tree's.
-        let moved = [worktree_cleanup::MergedPr {
-            path: tree.path.clone(),
-            head_sha: Some("0".repeat(40)),
-        }];
-        assert!(!listed(&moved).squash_merged);
-        let request = worktree_cleanup::WorktreeRemoval {
-            path: row.path,
-            branch: row.branch,
-            head: row.head,
-            discard_changes: false,
-            delete_branch: row.can_delete_branch,
-            changed: row.changed,
-            untracked: row.untracked,
-            ignored: row.ignored,
-        };
-        assert!(row.can_delete_branch);
-        let done = worktree_cleanup::remove(cwd, &request, &[], &merged).unwrap();
-        assert!(!Path::new(&tree.path).exists());
+        let request =
+            |r: &worktree_cleanup::WorktreeCleanupRow| worktree_cleanup::WorktreeRemoval {
+                path: r.path.clone(),
+                branch: r.branch.clone(),
+                head: r.head.clone(),
+                discard_changes: false,
+                delete_branch: r.can_delete_branch,
+                changed: r.changed,
+                untracked: r.untracked,
+                ignored: r.ignored,
+            };
+        let done = worktree_cleanup::remove(cwd, &request(&r), &[], &proof).unwrap();
         assert!(done.branch_deleted, "{:?}", done.branch_error);
-        assert!(!branch_exists(cwd, "feat/squashed"));
+        assert!(!branch_exists(cwd, "feat/a"));
+
+        // Every commit patch-equivalent in the base (cherry-picked there): merged.
+        let (b, head) = tree("feat/b");
+        git(cwd, &["cherry-pick", &head]).unwrap();
+        git(cwd, &["push", "-q", "origin", "main"]).unwrap();
+        git(cwd, &["fetch", "-q", "origin"]).unwrap();
+        let r = row(&b.path, &[]);
+        assert_eq!((r.squash_merged, r.merged), (true, Some(true)));
+        // One more commit of its own: not any more.
+        git(&b.path, &["commit", "-q", "--allow-empty", "-m", "more"]).unwrap();
+        assert!(!row(&b.path, &[]).squash_merged);
     }
 
     #[test]

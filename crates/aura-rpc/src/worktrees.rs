@@ -45,9 +45,10 @@ fn merged_prs(manager: &Manager) -> Vec<MergedPr> {
                 .into_iter()
                 .filter(|p| p.state == aura_core::PrState::Merged)
                 .max_by_key(|p| p.checked_at)?;
+            // Without its head commit a merge proves nothing about this tree.
             Some(MergedPr {
                 path,
-                head_sha: pr.head_sha,
+                head_sha: pr.head_sha.filter(|h| !h.is_empty())?,
             })
         })
         .collect()

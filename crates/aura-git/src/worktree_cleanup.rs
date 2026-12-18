@@ -17,9 +17,10 @@ pub struct WorktreeCleanupRow {
     pub branch: Option<String>,
     pub head: Option<String>,
     pub merged: Option<bool>,
-    /// Merged without its commits reaching the base: its pull request was
-    /// squash-merged (Aura was told so), or its upstream branch is gone.
-    /// `merged` is then true; shown as "merged (squash)".
+    /// Merged without its commits reaching the base, proven for the exact
+    /// HEAD: its pull request merged at this very head commit (as pr-status
+    /// reported it), or every commit of it is patch-equivalent to one in the
+    /// base (`git cherry`). `merged` is then true; shown as "merged (squash)".
     #[ts(as = "Option<bool>", optional)]
     pub squash_merged: bool,
     pub can_delete_branch: bool,
@@ -102,24 +103,39 @@ fn registered(cwd: &str, known: &[String]) -> Result<RegisteredWorktrees> {
 }
 
 /// A worktree whose session's pull request merged, as a mod reported it:
-/// the worktree's path and the PR's head commit, if known.
+/// the worktree's path and the PR's head commit when it merged.
 #[derive(Debug, Clone, PartialEq)]
 pub struct MergedPr {
     pub path: String,
-    pub head_sha: Option<String>,
+    pub head_sha: String,
 }
 
-/// Whether `branch`'s upstream was deleted (`[gone]`), as after a merged PR.
-fn upstream_gone(root: &str, branch: &str) -> bool {
-    git(
-        root,
-        &[
-            "for-each-ref",
-            "--format=%(upstream:track)",
-            &format!("refs/heads/{branch}"),
-        ],
-    )
-    .is_ok_and(|t| t.trim() == "[gone]")
+/// Whether `head` (the worktree at `path`) is proven merged although its
+/// commits are not in `base`: a PR merged at exactly this head, or every
+/// commit of it patch-equivalent to one in the base. Anything less is not
+/// proof: an upstream that is gone, or a PR whose head is unknown or another
+/// commit, may leave work that exists nowhere else.
+fn squash_proven(
+    root: &str,
+    base: Option<&str>,
+    path: &str,
+    head: &str,
+    merged_prs: &[MergedPr],
+) -> bool {
+    if merged_prs
+        .iter()
+        .any(|m| m.path == path && !m.head_sha.is_empty() && m.head_sha == head)
+    {
+        return true;
+    }
+    let Some(base) = base else {
+        return false;
+    };
+    // `+` marks a commit with no equivalent in the base.
+    git(root, &["cherry", base, head]).is_ok_and(|out| {
+        let lines: Vec<&str> = out.lines().filter(|l| !l.trim().is_empty()).collect();
+        !lines.is_empty() && lines.iter().all(|l| l.starts_with('-'))
+    })
 }
 
 fn is_merged(root: &str, base: &str, head: &str) -> Result<bool> {
@@ -147,16 +163,9 @@ fn row(
         .transpose()?;
     // Squash merges leave the branch's commits out of the base (bug 1).
     let squash_merged = merged != Some(true)
-        && head.is_some()
-        && (merged_prs.iter().any(|m| {
-            m.path == tree.path
-                && m.head_sha
-                    .as_deref()
-                    .is_none_or(|h| Some(h) == head.as_deref())
-        }) || tree
-            .branch
+        && head
             .as_deref()
-            .is_some_and(|b| upstream_gone(root, b)));
+            .is_some_and(|h| squash_proven(root, base, &tree.path, h, merged_prs));
     if squash_merged {
         merged = Some(true);
     }
@@ -353,9 +362,13 @@ pub fn remove(
     let branch_result = branch_to_delete.map(|(base, branch)| -> Result<()> {
         let reference = format!("refs/heads/{branch}");
         let tip = git(&root, &["rev-parse", "--verify", &reference])?;
-        if Some(tip.trim()) != current.head.as_deref()
-            || !(current.squash_merged || is_merged(&root, base, tip.trim())?)
-        {
+        let tip = tip.trim();
+        let proven = if current.squash_merged {
+            squash_proven(&root, Some(base), &request.path, tip, merged_prs)
+        } else {
+            is_merged(&root, base, tip)?
+        };
+        if Some(tip) != current.head.as_deref() || !proven {
             bail!("The branch changed during removal");
         }
         // A squash-merged branch is not merged as git sees it: deleted at
