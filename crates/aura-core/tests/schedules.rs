@@ -171,6 +171,7 @@ impl WorktreeBackend for Trees {
             repo_root: cwd.into(),
             path: path.to_string_lossy().into_owned(),
             branch: opts.branch.clone(),
+            base_ref: None,
         })
     }
     fn remove(&self, _: &WorktreeInfo) -> anyhow::Result<()> {

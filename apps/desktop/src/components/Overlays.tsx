@@ -25,6 +25,7 @@ import { SettingsDialog } from "./dialogs/SettingsDialog";
 import { GitCleanupDialog } from "./dialogs/GitCleanupDialog";
 import { WorkspaceDeleteDialog, WorkspaceEditDialog, WorkspaceGatherDialog, WorkspaceMoveDialog } from "./dialogs/WorkspaceDialogs";
 import { WorkersCleanupDialog } from "./dialogs/WorkersCleanupDialog";
+import { WorktreeCleanupDialog } from "./dialogs/WorktreeCleanupDialog";
 import { StepsDialog } from "../views/transcript/Steps";
 import { ImageDialog } from "../views/ImageThumbs";
 import { getDialog, onDialogsChanged } from "./dialogRegistry";
@@ -52,6 +53,8 @@ function CurrentDialog() {
       return <WorkspaceGatherDialog />;
     case "workers-cleanup":
       return <WorkersCleanupDialog key={`${dialog.orchestratorId ?? ""}-${dialog.scope ?? ""}`} orchestratorId={dialog.orchestratorId} scope={dialog.scope} />;
+    case "worktree-cleanup":
+      return <WorktreeCleanupDialog key={dialog.cwd ?? ""} cwd={dialog.cwd} />;
     case "rename":
       return <RenameDialog sessionId={dialog.sessionId} />;
     case "system-prompt":

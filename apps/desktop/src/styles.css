@@ -1148,6 +1148,16 @@ input[type=checkbox], input[type=radio] { accent-color: var(--md-primary); }
 .cleanup-row .cleanup-state { font-size: var(--fs-label-s); white-space: nowrap; }
 .cleanup-row .cleanup-error { grid-column: 3 / -1; font-size: var(--fs-label-s); }
 .modal-foot .grow { flex: 1; }
+.worktree-repo-form { display: flex; align-items: end; gap: 8px; margin-bottom: 12px; }
+.worktree-repo-form .field { flex: 1; margin: 0; min-width: 0; }
+.worktree-cleanup-row { display: flex; flex-direction: column; gap: 4px; padding: 8px; border: 1px solid var(--md-outline-variant); border-radius: var(--shape-sm); }
+.worktree-cleanup-name, .worktree-cleanup-details { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
+.worktree-cleanup-name > span { overflow-wrap: anywhere; min-width: 0; }
+.worktree-cleanup-details { font-size: var(--fs-label-s); }
+.worktree-cleanup-details label { display: inline-flex; align-items: center; gap: 4px; }
+.worktree-cleanup-error { white-space: pre-wrap; overflow-wrap: anywhere; }
+.session-base-status { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; margin-bottom: 8px; }
+.session-base-status .chip.warn { border-color: var(--warn); color: var(--warn); white-space: normal; overflow-wrap: anywhere; }
 .worker-list-head { display: flex; align-items: center; gap: 8px; padding: 0 4px 6px; }
 .worker-list > [role="list"] { display: flex; flex-direction: column; gap: 2px; }
 

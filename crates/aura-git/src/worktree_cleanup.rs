@@ -1,0 +1,253 @@
+//! Inventory and removal of Aura's registered local worktrees.
+
+use crate::{
+    cleanup::{base_label, default_base_ref, default_branch_name},
+    freshness::remotes,
+    git, ops,
+};
+use anyhow::{bail, Context, Result};
+use serde::{Deserialize, Serialize};
+use std::path::Path;
+use ts_rs::TS;
+
+#[derive(Debug, Clone, PartialEq, Serialize, TS)]
+#[ts(export)]
+pub struct WorktreeCleanupRow {
+    pub path: String,
+    pub branch: Option<String>,
+    pub head: Option<String>,
+    pub merged: Option<bool>,
+    pub can_delete_branch: bool,
+    pub changed: Option<u32>,
+    pub untracked: Option<u32>,
+    pub unpushed: Option<u32>,
+    pub last_commit: Option<String>,
+    pub blocker: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct WorktreeCleanupReport {
+    pub root: String,
+    pub base: Option<String>,
+    pub worktrees: Vec<WorktreeCleanupRow>,
+}
+
+#[derive(Debug, Deserialize, TS)]
+#[ts(export)]
+pub struct WorktreeRemoval {
+    pub path: String,
+    pub branch: Option<String>,
+    pub head: Option<String>,
+    pub discard_changes: bool,
+    pub delete_branch: bool,
+}
+
+#[derive(Debug, PartialEq, Serialize, TS)]
+#[ts(export)]
+pub struct WorktreeRemovalResult {
+    pub branch_deleted: bool,
+    // The worktree was removed, but Git declined to delete its branch.
+    pub branch_error: Option<String>,
+}
+
+fn registered(cwd: &str, known: &[String]) -> Result<(String, Vec<(ops::Worktree, bool)>)> {
+    let cwd = ops::repo_root(cwd)?.context("Not a git repository")?;
+    let records = ops::worktree_records(&cwd)?;
+    let root = records
+        .first()
+        .context("No main worktree found")?
+        .0
+        .path
+        .clone();
+    let trees = records
+        .iter()
+        .skip(1)
+        .filter(|(tree, _)| {
+            let path = Path::new(&tree.path);
+            known.iter().any(|known| Path::new(known) == path)
+                || path.parent().is_some_and(|parent| {
+                    parent
+                        .file_name()
+                        .is_some_and(|dir| dir == super::WORKTREES_DIR)
+                        && parent.parent().is_some_and(|root| {
+                            records.iter().any(|(t, _)| Path::new(&t.path) == root)
+                        })
+                })
+        })
+        .cloned()
+        .collect();
+    Ok((root, trees))
+}
+
+fn is_merged(root: &str, base: &str, head: &str) -> Result<bool> {
+    Ok(git(
+        root,
+        &["rev-list", "--max-count=1", head, "--not", base, "--"],
+    )?
+    .trim()
+    .is_empty())
+}
+
+fn row(
+    root: &str,
+    base: Option<&str>,
+    default_branch: Option<&str>,
+    tree: ops::Worktree,
+    locked: bool,
+) -> Result<WorktreeCleanupRow> {
+    let head = tree.head.filter(|h| h.bytes().any(|c| c != b'0'));
+    let merged = base
+        .zip(head.as_deref())
+        .map(|(base, head)| is_merged(root, base, head))
+        .transpose()?;
+    let can_delete_branch = merged == Some(true)
+        && tree
+            .branch
+            .as_deref()
+            .zip(default_branch)
+            .is_some_and(|(branch, default)| branch != default);
+    let unpushed = head
+        .as_deref()
+        .map(|head| -> Result<u32> {
+            Ok(git(
+                root,
+                &["rev-list", "--count", head, "--not", "--remotes", "--"],
+            )?
+            .trim()
+            .parse()?)
+        })
+        .transpose()?;
+    let last_commit = head
+        .as_deref()
+        .map(|head| {
+            git(root, &["show", "-s", "--format=%cI", head, "--"]).map(|s| s.trim().to_owned())
+        })
+        .transpose()?;
+    let mut blocker = if locked {
+        Some("This worktree is locked".into())
+    } else if merged == Some(false) {
+        Some("Merge this worktree into the default branch before removing it".into())
+    } else if merged.is_none() {
+        Some("Git could not verify that this worktree is merged".into())
+    } else {
+        None
+    };
+    let (changed, untracked) = if Path::new(&tree.path).is_dir() {
+        let state = ops::worktree_operation_in_progress(&tree.path)
+            .and_then(|in_progress| Ok((in_progress, ops::worktree_changes(&tree.path)?)));
+        match state {
+            Ok((in_progress, files)) => {
+                if in_progress {
+                    blocker.get_or_insert_with(|| {
+                        "Finish the Git operation in progress before removing this worktree".into()
+                    });
+                }
+                let untracked = files.iter().filter(|file| file.staged == '?').count() as u32;
+                (Some(files.len() as u32 - untracked), Some(untracked))
+            }
+            Err(err) => {
+                blocker.get_or_insert_with(|| format!("Cannot read worktree changes: {err:#}"));
+                (None, None)
+            }
+        }
+    } else {
+        (None, None)
+    };
+    Ok(WorktreeCleanupRow {
+        path: tree.path,
+        branch: tree.branch,
+        head,
+        merged,
+        can_delete_branch,
+        changed,
+        untracked,
+        unpushed,
+        last_commit,
+        blocker,
+    })
+}
+
+pub fn list(cwd: &str, known: &[String]) -> Result<WorktreeCleanupReport> {
+    let (root, trees) = registered(cwd, known)?;
+    let base = default_base_ref(&root);
+    let remotes = remotes(&root)?;
+    let default_branch = base
+        .as_deref()
+        .and_then(|b| default_branch_name(b, &remotes));
+    let worktrees = trees
+        .into_iter()
+        .map(|(tree, locked)| row(&root, base.as_deref(), default_branch, tree, locked))
+        .collect::<Result<_>>()?;
+    Ok(WorktreeCleanupReport {
+        root,
+        base: base.as_deref().map(base_label).map(str::to_owned),
+        worktrees,
+    })
+}
+
+/// The caller holds Aura's session lifecycle guard for this path.
+pub fn remove(
+    cwd: &str,
+    request: &WorktreeRemoval,
+    known: &[String],
+) -> Result<WorktreeRemovalResult> {
+    let (root, trees) = registered(cwd, known)?;
+    let (tree, locked) = trees
+        .into_iter()
+        .find(|(t, _)| t.path == request.path)
+        .context("This path is no longer a registered Aura worktree in the repository")?;
+    let base = default_base_ref(&root);
+    let remotes = remotes(&root)?;
+    let default_branch = base
+        .as_deref()
+        .and_then(|b| default_branch_name(b, &remotes));
+    let current = row(&root, base.as_deref(), default_branch, tree, locked)?;
+    if current.head != request.head || current.branch != request.branch {
+        bail!("The worktree's branch or commit changed. Refresh the list before removing it.");
+    }
+    if let Some(blocker) = &current.blocker {
+        bail!("{blocker}");
+    }
+    let branch_to_delete = if request.delete_branch {
+        let branch = current
+            .branch
+            .as_deref()
+            .context("This worktree has no local branch to delete")?;
+        let base = base
+            .as_deref()
+            .context("The repository has no known default branch")?;
+        if !current.can_delete_branch {
+            bail!("Only fully merged branches other than the default branch can be deleted");
+        }
+        Some((base, branch))
+    } else {
+        None
+    };
+    if !request.discard_changes
+        && (current.changed.unwrap_or(0) > 0 || current.untracked.unwrap_or(0) > 0)
+    {
+        bail!("This worktree has changes. Commit or stash them, or confirm that they can be discarded.");
+    }
+    let mut args = vec!["worktree", "remove"];
+    if request.discard_changes {
+        args.push("--force");
+    }
+    args.extend(["--", &request.path]);
+    git(&root, &args)?;
+
+    let branch_result = branch_to_delete.map(|(base, branch)| -> Result<()> {
+        let reference = format!("refs/heads/{branch}");
+        let tip = git(&root, &["rev-parse", "--verify", &reference])?;
+        if Some(tip.trim()) != current.head.as_deref() || !is_merged(&root, base, tip.trim())? {
+            bail!("The branch changed during removal");
+        }
+        git(&root, &["branch", "-d", "--", branch])?;
+        Ok(())
+    });
+    Ok(WorktreeRemovalResult {
+        branch_deleted: matches!(branch_result, Some(Ok(()))),
+        branch_error: branch_result
+            .and_then(Result::err)
+            .map(|err| format!("{err:#}")),
+    })
+}

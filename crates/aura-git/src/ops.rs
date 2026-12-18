@@ -120,6 +120,43 @@ pub fn status(cwd: &str) -> Result<Vec<FileStatus>> {
         cwd,
         &["status", "--porcelain=v1", "-z", "--untracked-files=all"],
     )?;
+    Ok(parse_status(&out))
+}
+
+pub(crate) fn worktree_changes(cwd: &str) -> Result<Vec<FileStatus>> {
+    let out = git(
+        cwd,
+        &[
+            "--no-optional-locks",
+            "-c",
+            "core.fsmonitor=false",
+            "status",
+            "--porcelain=v1",
+            "-z",
+            "--untracked-files=all",
+            "--ignore-submodules=none",
+        ],
+    )?;
+    Ok(parse_status(&out))
+}
+
+pub(crate) fn worktree_operation_in_progress(cwd: &str) -> Result<bool> {
+    let dir = git(cwd, &["rev-parse", "--absolute-git-dir"])?;
+    let dir = Path::new(dir.trim_end_matches(['\r', '\n']));
+    Ok([
+        "MERGE_HEAD",
+        "rebase-merge",
+        "rebase-apply",
+        "sequencer",
+        "CHERRY_PICK_HEAD",
+        "REVERT_HEAD",
+        "BISECT_START",
+    ]
+    .iter()
+    .any(|name| dir.join(name).exists()))
+}
+
+fn parse_status(out: &str) -> Vec<FileStatus> {
     let mut entries = Vec::new();
     let mut parts = out.split('\0').filter(|s| !s.is_empty());
     while let Some(rec) = parts.next() {
@@ -142,7 +179,7 @@ pub fn status(cwd: &str) -> Result<Vec<FileStatus>> {
             renamed_from,
         });
     }
-    Ok(entries)
+    entries
 }
 
 fn untracked(cwd: &str, path: Option<&str>) -> Result<Vec<String>> {
@@ -344,33 +381,37 @@ pub fn log(cwd: &str, limit: usize) -> Result<Vec<LogEntry>> {
 }
 
 pub fn worktrees(cwd: &str) -> Result<Vec<Worktree>> {
-    let out = git(cwd, &["worktree", "list", "--porcelain"])?;
-    let mut list = Vec::new();
-    let mut cur: Option<Worktree> = None;
-    for line in out.lines() {
-        if let Some(p) = line.strip_prefix("worktree ") {
-            if let Some(w) = cur.take() {
-                list.push(w);
-            }
-            cur = Some(Worktree {
-                path: p.to_string(),
+    Ok(worktree_records(cwd)?
+        .into_iter()
+        .map(|(tree, _)| tree)
+        .collect())
+}
+
+pub(crate) fn worktree_records(cwd: &str) -> Result<Vec<(Worktree, bool)>> {
+    let out = git(cwd, &["worktree", "list", "--porcelain", "-z"])?;
+    Ok(out
+        .split("\0\0")
+        .filter_map(|record| {
+            let mut fields = record.split('\0');
+            let path = fields.next()?.strip_prefix("worktree ")?.to_owned();
+            let mut tree = Worktree {
+                path,
                 branch: None,
                 head: None,
-            });
-        } else if let Some(h) = line.strip_prefix("HEAD ") {
-            if let Some(w) = cur.as_mut() {
-                w.head = Some(h.to_string());
+            };
+            let mut locked = false;
+            for field in fields {
+                if let Some(head) = field.strip_prefix("HEAD ") {
+                    tree.head = Some(head.to_owned());
+                } else if let Some(branch) = field.strip_prefix("branch refs/heads/") {
+                    tree.branch = Some(branch.to_owned());
+                } else if field == "locked" || field.starts_with("locked ") {
+                    locked = true;
+                }
             }
-        } else if let Some(b) = line.strip_prefix("branch ") {
-            if let Some(w) = cur.as_mut() {
-                w.branch = Some(b.strip_prefix("refs/heads/").unwrap_or(b).to_string());
-            }
-        }
-    }
-    if let Some(w) = cur {
-        list.push(w);
-    }
-    Ok(list)
+            Some((tree, locked))
+        })
+        .collect())
 }
 
 /// `owner/repo` of the GitHub repository whose issues and PRs `cwd` works

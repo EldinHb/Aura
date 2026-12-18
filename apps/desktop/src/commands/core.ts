@@ -362,6 +362,11 @@ export const coreCommands: Command[] = [
     },
   },
   { id: "workers.cleanup", title: "Clean up worker sessions…", group: "Workspace", keywords: ["delete workers", "bulk delete", "cleanup"], run: () => st().openDialog({ kind: "workers-cleanup", scope: "workspace" }) },
+  { id: "git.worktree-cleanup", title: "Clean up worktrees…", group: "Workspace", keywords: ["git", "remove worktrees", "cleanup"], run: () => {
+    const s = st();
+    const current = s.selectedId ? s.sessions[s.selectedId] : undefined;
+    s.openDialog({ kind: "worktree-cleanup", cwd: current?.worktree?.repo_root ?? (current ? folderOf(current) ?? undefined : undefined) });
+  } },
   {
     id: "workers.cleanup-orchestrator",
     title: "Clean up this orchestrator's workers…",

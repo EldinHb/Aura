@@ -35,9 +35,13 @@ pub use team::MeetingSpec;
 pub use workspaces::{DEFAULT_WORKSPACE_NAME, LAST_ACTIVE_WORKSPACE_KEY, WORKSPACE_NAME_MAX};
 
 /// Git worktree creation is provided by `aura-git`; the manager only needs this.
+#[async_trait::async_trait]
 pub trait WorktreeBackend: Send + Sync {
     fn create(&self, cwd: &str, opts: &WorktreeOpts) -> Result<WorktreeInfo>;
     fn remove(&self, info: &WorktreeInfo) -> Result<()>;
+    async fn refresh(&self, _cwd: &str, _base: Option<&str>) -> Result<()> {
+        Ok(())
+    }
     /// Root of the main working tree of the repository containing `cwd`, also
     /// from inside a linked worktree. None when `cwd` is not in a repository.
     fn repo_root(&self, _cwd: &str) -> Option<String> {
@@ -116,6 +120,7 @@ struct Inner {
     store: Arc<dyn Store>,
     providers: HashMap<ProviderKind, Arc<dyn Provider>>,
     worktrees: Option<Arc<dyn WorktreeBackend>>,
+    worktree_lifecycle: Arc<tokio::sync::Mutex<()>>,
     sessions: Mutex<BTreeMap<SessionId, Session>>,
     runtimes: Mutex<HashMap<SessionId, Runtime>>,
     events: broadcast::Sender<Event>,
@@ -179,6 +184,7 @@ impl Manager {
             store,
             providers: providers.into_iter().map(|p| (p.kind(), p)).collect(),
             worktrees,
+            worktree_lifecycle: Arc::default(),
             sessions: Mutex::new(BTreeMap::new()),
             runtimes: Mutex::new(HashMap::new()),
             events,
@@ -237,6 +243,82 @@ impl Manager {
 
     pub fn list_sessions(&self) -> Vec<Session> {
         self.inner.sessions.lock().values().cloned().collect()
+    }
+
+    /// Sessions using a worktree, including plain sessions in a subdirectory.
+    /// A retained unarchived session or any running process protects the tree.
+    pub fn worktree_sessions(&self, path: &std::path::Path) -> Vec<(Session, bool)> {
+        use std::{fs::canonicalize, path::Path};
+        let canonical = canonicalize(path).unwrap_or_else(|_| path.to_owned());
+        self.list_sessions()
+            .into_iter()
+            .filter(|s| {
+                let cwd = Path::new(&s.cwd);
+                cwd.starts_with(path)
+                    || s.worktree
+                        .as_ref()
+                        .is_some_and(|wt| Path::new(&wt.path) == path)
+                    || canonicalize(cwd).is_ok_and(|cwd| cwd.starts_with(&canonical))
+            })
+            .map(|s| {
+                let live = !s.archived
+                    || self
+                        .inner
+                        .runtimes
+                        .lock()
+                        .get(&s.id)
+                        .is_some_and(|rt| rt.driver.is_some() || rt.pty.is_some());
+                (s, live)
+            })
+            .collect()
+    }
+
+    /// Run removal while session creation and the tree's owners cannot race it.
+    pub async fn with_unused_worktree<T: Send + 'static>(
+        &self,
+        path: &std::path::Path,
+        remove: impl FnOnce() -> Result<T> + Send + 'static,
+    ) -> Result<T> {
+        let lifecycle = self.inner.worktree_lifecycle.clone().lock_owned().await;
+        let mut gates = Vec::new();
+        for (s, live) in self.worktree_sessions(path) {
+            if live {
+                bail!("Worktree is in use by {}", s.title);
+            }
+            let gate = self
+                .session_gate(&s.id)
+                .try_lock_owned()
+                .map_err(|_| anyhow!("Worktree is in use by {}", s.title))?;
+            gates.push(gate);
+        }
+        if let Some((s, _)) = self
+            .worktree_sessions(path)
+            .into_iter()
+            .find(|(_, live)| *live)
+        {
+            bail!("Worktree is in use by {}", s.title);
+        }
+        tokio::task::spawn_blocking(move || {
+            let (_lifecycle, _gates) = (lifecycle, gates);
+            remove()
+        })
+        .await?
+    }
+
+    /// Keep a session's folder from being removed while Git updates it.
+    pub async fn with_session_worktree<T: Send + 'static>(
+        &self,
+        id: &str,
+        update: impl FnOnce(Session) -> Result<T> + Send + 'static,
+    ) -> Result<T> {
+        let gate = self.gate(id).await;
+        let lifecycle = self.inner.worktree_lifecycle.clone().lock_owned().await;
+        let session = self.get_session(id)?;
+        tokio::task::spawn_blocking(move || {
+            let (_lifecycle, _gate) = (lifecycle, gate);
+            update(session)
+        })
+        .await?
     }
 
     pub fn get_session(&self, id: &str) -> Result<Session> {
@@ -662,6 +744,19 @@ impl Manager {
                 session.title = format!("{} · {role}", opts.label());
             }
         }
+        if !folderless {
+            if let Some(backend) = &self.inner.worktrees {
+                let base = opts.worktree.as_ref().and_then(|wt| wt.base.as_deref());
+                if let Err(e) = backend.refresh(&opts.cwd, base).await {
+                    tracing::warn!("refresh git refs before starting session: {e:#}");
+                }
+            }
+        }
+        // A cleanup must see either the original directory or its new owner.
+        let lifecycle = self.inner.worktree_lifecycle.lock().await;
+        if !folderless && !std::path::Path::new(&opts.cwd).is_dir() {
+            bail!("cwd does not exist: {}", opts.cwd);
+        }
         if let Some(wt) = &opts.worktree {
             let backend = self
                 .inner
@@ -721,6 +816,7 @@ impl Manager {
             self.inner.gates.lock().remove(&session.id);
             return Err(e);
         }
+        drop(lifecycle);
         // Its prompt carries the goal, so the record is there before it starts.
         if session.feature_owner {
             let feature = crate::features::Feature::new(
@@ -743,8 +839,8 @@ impl Manager {
 
         match session.mode {
             SessionMode::Terminal => {
-                drop(gate);
                 self.spawn_pty(&session.id).await?;
+                drop(gate);
             }
             SessionMode::Structured => {
                 // A delete meanwhile waits for the gate; the agent sees the
@@ -1136,8 +1232,9 @@ impl Manager {
     }
 
     pub async fn set_archived(&self, id: &str, archived: bool) -> Result<Session> {
+        let _gate = self.gate(id).await;
         if archived {
-            self.stop(id).await?;
+            self.stop_gated(id).await?;
         }
         let s = self.update_session(id, |s| s.archived = archived)?;
         if archived {
@@ -1223,14 +1320,16 @@ impl Manager {
 
     /// The gate of a session, taken: see `Inner::gates`.
     async fn gate(&self, id: &str) -> tokio::sync::OwnedMutexGuard<()> {
-        let gate = self
-            .inner
+        self.session_gate(id).lock_owned().await
+    }
+
+    fn session_gate(&self, id: &str) -> Arc<tokio::sync::Mutex<()>> {
+        self.inner
             .gates
             .lock()
             .entry(id.to_string())
             .or_default()
-            .clone();
-        gate.lock_owned().await
+            .clone()
     }
 
     /// [`Manager::stop`], with the session's gate already held.
@@ -1281,7 +1380,8 @@ impl Manager {
         if s.mode != SessionMode::Terminal {
             bail!("only terminal sessions can be restarted");
         }
-        self.stop(id).await?;
+        let _gate = self.gate(id).await;
+        self.stop_gated(id).await?;
         self.spawn_pty(id).await?;
         self.get_session(id)
     }
@@ -1458,8 +1558,12 @@ impl Manager {
         // Kept while it lived, also by an owner that stopped owning it.
         self.delete_feature(&s.id);
         if remove_worktree {
-            if let (Some(wt), Some(backend)) = (&s.worktree, &self.inner.worktrees) {
-                if let Err(e) = backend.remove(wt) {
+            if let (Some(wt), Some(backend)) = (s.worktree.clone(), self.inner.worktrees.clone()) {
+                let path = std::path::PathBuf::from(&wt.path);
+                if let Err(e) = self
+                    .with_unused_worktree(&path, move || backend.remove(&wt))
+                    .await
+                {
                     tracing::warn!("remove worktree failed: {e}");
                 }
             }
@@ -1480,6 +1584,7 @@ impl Manager {
     /// Switch between the structured view and the provider's own TUI. The
     /// session can only run in one mode at a time.
     pub async fn switch_mode(&self, id: &str, mode: SessionMode) -> Result<Session> {
+        let _gate = self.gate(id).await;
         let s = self.get_session(id)?;
         if s.mode == mode {
             return Ok(s);
@@ -1494,7 +1599,7 @@ impl Manager {
                 if argv.is_empty() {
                     bail!("provider has no terminal command");
                 }
-                self.stop(id).await?;
+                self.stop_gated(id).await?;
                 self.update_session(id, |x| {
                     x.mode = SessionMode::Terminal;
                     x.command = Some(argv.clone());
@@ -1505,7 +1610,6 @@ impl Manager {
                 if !provider.capabilities().structured {
                     bail!("provider has no structured mode");
                 }
-                let _gate = self.gate(id).await;
                 self.stop_gated(id).await?;
                 self.update_session(id, |x| {
                     x.mode = SessionMode::Structured;

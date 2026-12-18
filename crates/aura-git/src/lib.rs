@@ -8,8 +8,10 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 pub mod cleanup;
+pub mod freshness;
 pub mod ops;
 pub mod safe;
+pub mod worktree_cleanup;
 
 const WORKTREES_DIR: &str = ".aura-worktrees";
 
@@ -104,12 +106,24 @@ fn ensure_excluded(root: &str) -> Result<()> {
 
 pub struct Git;
 
+#[async_trait::async_trait]
 impl WorktreeBackend for Git {
+    async fn refresh(&self, cwd: &str, base: Option<&str>) -> Result<()> {
+        freshness::refresh(cwd, base).await
+    }
+
     fn create(&self, cwd: &str, opts: &WorktreeOpts) -> Result<WorktreeInfo> {
         let root =
             ops::repo_root(cwd)?.ok_or_else(|| anyhow!("{cwd} is not inside a git repository"))?;
+        let repo_root = ops::main_repo_root(&root)?.unwrap_or_else(|| root.clone());
+        git(
+            &root,
+            &["check-ref-format", &format!("refs/heads/{}", opts.branch)],
+        )?;
+        let existing = branch_exists(&root, &opts.branch);
+        let base = freshness::creation_base(&root, opts.base.as_deref());
         let path = match &opts.path {
-            Some(p) => PathBuf::from(p),
+            Some(p) => Path::new(&root).join(p),
             None => PathBuf::from(&root)
                 .join(WORKTREES_DIR)
                 .join(opts.branch.replace('/', "-")),
@@ -118,28 +132,38 @@ impl WorktreeBackend for Git {
             std::fs::create_dir_all(parent)?;
         }
         let path_str = path.to_string_lossy().to_string();
-        if branch_exists(&root, &opts.branch) {
-            git(&root, &["worktree", "add", &path_str, &opts.branch])?;
-        } else {
-            let base = opts.base.as_deref().unwrap_or("HEAD");
-            git(
-                &root,
-                &["worktree", "add", "-b", &opts.branch, &path_str, base],
-            )?;
-        }
         ensure_excluded(&root)?;
+        let base_ref = if existing {
+            git(&root, &["worktree", "add", "--", &path_str, &opts.branch])?;
+            base.ok().map(|(_, base_ref)| base_ref)
+        } else {
+            let (base, base_ref) = base?;
+            let mut args = vec!["worktree", "add"];
+            // A feature branch created from a fetched base should have its own
+            // upstream when it is published. Explicit bases retain Git's setup.
+            if opts.base.is_none() {
+                args.push("--no-track");
+            }
+            args.extend([
+                "-b",
+                &opts.branch,
+                "--",
+                &path_str,
+                opts.base.as_deref().unwrap_or(&base),
+            ]);
+            git(&root, &args)?;
+            Some(base_ref)
+        };
         Ok(WorktreeInfo {
-            repo_root: root,
+            repo_root,
             path: canonical(&path),
             branch: opts.branch.clone(),
+            base_ref,
         })
     }
 
     fn remove(&self, info: &WorktreeInfo) -> Result<()> {
-        match git(
-            &info.repo_root,
-            &["worktree", "remove", "--force", &info.path],
-        ) {
+        match git(&info.repo_root, &["worktree", "remove", "--", &info.path]) {
             Ok(_) => Ok(()),
             Err(e) => {
                 let msg = e.to_string();

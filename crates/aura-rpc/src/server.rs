@@ -1533,6 +1533,31 @@ async fn dispatch(
             ok(m.list_commands(provider, &cwd).await?)
         }
         "session.list" => ok(m.list_sessions()),
+        "git.session_base_status" => {
+            let IdParams { id } = params(p)?;
+            ok(crate::worktrees::base_status(m, &id).await?)
+        }
+        "git.update_session_base" => {
+            let IdParams { id } = params(p)?;
+            ok(crate::worktrees::update_base(m, &id).await?)
+        }
+        "git.worktree_cleanup_list" => {
+            #[derive(Deserialize)]
+            struct P {
+                cwd: String,
+            }
+            let P { cwd } = params(p)?;
+            ok(crate::worktrees::list(m, cwd).await?)
+        }
+        "git.worktree_cleanup_remove" => {
+            #[derive(Deserialize)]
+            struct P {
+                cwd: String,
+                worktree: aura_git::worktree_cleanup::WorktreeRemoval,
+            }
+            let P { cwd, worktree } = params(p)?;
+            ok(crate::worktrees::remove(m, cwd, worktree).await?)
+        }
         "session.get" => {
             let IdParams { id } = params(p)?;
             ok(m.get_session(&id)?)

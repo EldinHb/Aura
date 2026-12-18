@@ -27,6 +27,10 @@ import type {
   DiffStat,
   LogEntry,
   Worktree,
+  BaseStatus,
+  WorktreeCleanupListing,
+  WorktreeRemoval,
+  WorktreeRemovalResult,
   CleanupReport,
   CleanupResult,
   Approval,
@@ -542,6 +546,18 @@ export class RpcClient {
   }
   gitWorktrees(cwd: string) {
     return this.call<Worktree[]>("git.worktrees", { cwd });
+  }
+  gitSessionBaseStatus(id: string) {
+    return this.call<BaseStatus | null>("git.session_base_status", { id });
+  }
+  gitUpdateSessionBase(id: string) {
+    return this.call<BaseStatus | null>("git.update_session_base", { id });
+  }
+  gitListWorktreeCleanup(cwd: string) {
+    return this.call<WorktreeCleanupListing>("git.worktree_cleanup_list", { cwd });
+  }
+  gitRemoveWorktree(cwd: string, worktree: WorktreeRemoval) {
+    return this.call<WorktreeRemovalResult>("git.worktree_cleanup_remove", { cwd, worktree });
   }
   gitMainRepoRoot(cwd: string) {
     return this.call<string | null>("git.main_repo_root", { cwd });

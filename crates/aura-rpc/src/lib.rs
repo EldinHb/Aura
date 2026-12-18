@@ -10,6 +10,7 @@ pub mod fs;
 pub mod remote;
 pub mod server;
 pub mod update_lock;
+mod worktrees;
 
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;

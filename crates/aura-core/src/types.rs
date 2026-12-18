@@ -123,6 +123,10 @@ pub struct WorktreeInfo {
     pub repo_root: String,
     pub path: String,
     pub branch: String,
+    // Full base ref (or a pinned commit). Absent for older sessions.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub base_ref: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
@@ -642,7 +646,7 @@ pub enum Setting {
 pub struct WorktreeOpts {
     /// Branch to create (or reuse) for the worktree.
     pub branch: String,
-    /// Base ref to branch from. Defaults to HEAD.
+    /// Base ref to branch from. Defaults to HEAD's remote-tracking ref or HEAD.
     pub base: Option<String>,
     /// Directory in which to create the worktree. Defaults to `<repo>/.aura-worktrees/<branch>`.
     pub path: Option<String>,
