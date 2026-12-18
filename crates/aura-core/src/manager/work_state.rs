@@ -1145,32 +1145,61 @@ impl Manager {
         }
     }
 
-    /// Archive leaders done for `work.done_archive_days`, unless pinned,
-    /// with their workers.
+    /// Archive leaders done for `work.done_archive_days`, with their
+    /// workers: not a tree with a pinned session, a live agent or terminal,
+    /// a turn running or on its way, or something waiting on the user.
+    /// Checked for the whole tree, then again for each session under its
+    /// gate right before it is archived.
     async fn archive_done(&self, now: DateTime<Utc>) {
         let days = self.done_archive_days();
         if days == 0 {
             return;
         }
-        let due: Vec<Session> = self
-            .list_sessions()
-            .into_iter()
-            .filter(|s| {
-                s.orchestrator_id.is_none()
-                    && !s.archived
-                    && !s.pinned
-                    && s.work_state == WorkState::Done
-                    && s.done_at
-                        .is_some_and(|d| d + Duration::days(i64::from(days)) <= now)
-            })
-            .collect();
-        for s in due {
-            for m in self.tree(&s.id).into_iter().rev() {
-                if let Err(e) = self.set_archived(&m.id, true).await {
+        let old_done = |s: &Session| {
+            s.orchestrator_id.is_none()
+                && !s.archived
+                && !s.pinned
+                && s.work_state == WorkState::Done
+                && s.done_at
+                    .is_some_and(|d| d + Duration::days(i64::from(days)) <= now)
+        };
+        let due: Vec<Session> = self.list_sessions().into_iter().filter(old_done).collect();
+        'tree: for leader in due {
+            let tree = self.tree(&leader.id);
+            if !tree.iter().all(|m| self.may_archive(m)) {
+                continue;
+            }
+            // Workers first, the leader last.
+            for m in tree.iter().rev() {
+                let _gate = self.gate(&m.id).await;
+                let still = self.get_session(&leader.id).is_ok_and(|l| old_done(&l))
+                    && self.get_session(&m.id).is_ok_and(|s| self.may_archive(&s));
+                if !still {
+                    continue 'tree;
+                }
+                if let Err(e) = self.set_archived_gated(&m.id, true).await {
                     tracing::warn!("archive done session {}: {e:#}", m.id);
+                    continue 'tree;
                 }
             }
         }
+    }
+
+    /// Nothing about `s` is going on or open: it may be archived on its own.
+    fn may_archive(&self, s: &Session) -> bool {
+        let quiet = self.inner.runtimes.lock().get(&s.id).is_none_or(|rt| {
+            rt.driver.is_none()
+                && rt.pty.is_none()
+                && rt.current_turn.is_none()
+                && rt.awaiting_turn.is_none()
+                && rt.pending_approvals.is_empty()
+                && rt.pending_inputs.is_empty()
+        });
+        quiet
+            && !s.pinned
+            && s.pending_count == 0
+            && s.status != SessionStatus::Running
+            && !self.aura_in_flight(&s.id)
     }
 
     // ------------------------------------------------------------ follows

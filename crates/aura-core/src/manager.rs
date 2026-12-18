@@ -1625,6 +1625,11 @@ impl Manager {
 
     pub async fn set_archived(&self, id: &str, archived: bool) -> Result<Session> {
         let _gate = self.gate(id).await;
+        self.set_archived_gated(id, archived).await
+    }
+
+    /// [`Manager::set_archived`], with the session's gate held by the caller.
+    pub(super) async fn set_archived_gated(&self, id: &str, archived: bool) -> Result<Session> {
         if archived {
             self.forget_limit(id)?;
             self.stop_gated(id).await?;
