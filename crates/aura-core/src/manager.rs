@@ -23,7 +23,9 @@ mod suggest;
 mod team;
 mod templates;
 mod usage;
+mod usage_limits;
 pub use usage::{DAILY_USAGE_KEY, KEEP_REPORTS};
+pub use usage_limits::{ResumeDecision, ResumePlan};
 mod workspaces;
 pub use features::{AskSpec, CheckpointOutcome, HireSpec, ReportSpec};
 pub use orchestrator::{
@@ -170,6 +172,7 @@ struct Inner {
     suggesting: tokio::sync::Mutex<()>,
     /// The cheap model suggestion passes run on; none in tests unless set.
     suggestion_model: Mutex<Option<Arc<dyn crate::suggestions::SuggestionModel>>>,
+    limits: Mutex<usage_limits::Plans>,
     orchestration: Mutex<orchestrator::State>,
     /// Where sent images are kept; see `attachments`.
     attachments_dir: Mutex<Option<std::path::PathBuf>>,
@@ -212,6 +215,7 @@ impl Manager {
             suggestions: Mutex::new(()),
             suggesting: tokio::sync::Mutex::new(()),
             suggestion_model: Mutex::new(None),
+            limits: Mutex::new(Default::default()),
             orchestration: Mutex::new(Default::default()),
             attachments_dir: Mutex::new(None),
         });
@@ -811,6 +815,7 @@ impl Manager {
         // Sessions and scheduled tasks from before workspaces go in the default one.
         self.backfill_workspaces()
             .context("put sessions and scheduled tasks in a workspace")?;
+        self.restore_limits()?;
         // The user's answers that went with the old daemon before their owner took them.
         self.requeue_undelivered();
         Ok(n)
@@ -1156,26 +1161,35 @@ impl Manager {
                     // stopped under it: once `awaiting_turn` is set the
                     // session no longer counts as quiet.
                     let _gate = self.gate(id).await;
-                    let driver = self.ensure_driver(id, false, &[]).await?;
-                    if let Some(rt) = self.inner.runtimes.lock().get_mut(id) {
-                        rt.awaiting_turn = Some(std::time::Instant::now());
-                    }
-                    driver
+                    self.forget_limit(id)?;
+                    self.prepare_send(id).await?
                 };
-                self.stage_attachments(id, &input);
-                let staged = (!input.images.is_empty()).then(|| input.text.clone());
-                let sent = driver.send(input).await;
-                if let (Err(_), Some(text)) = (&sent, staged) {
-                    self.unstage(id, &text);
-                }
-                if sent.is_err() {
-                    if let Some(rt) = self.inner.runtimes.lock().get_mut(id) {
-                        rt.awaiting_turn = None;
-                    }
-                }
-                sent
+                self.dispatch_input(id, driver, input).await
             }
         }
+    }
+
+    async fn prepare_send(&self, id: &str) -> Result<Arc<dyn Driver>> {
+        let driver = self.ensure_driver(id, false, &[]).await?;
+        if let Some(rt) = self.inner.runtimes.lock().get_mut(id) {
+            rt.awaiting_turn = Some(std::time::Instant::now());
+        }
+        Ok(driver)
+    }
+
+    async fn dispatch_input(&self, id: &str, driver: Arc<dyn Driver>, input: Input) -> Result<()> {
+        self.stage_attachments(id, &input);
+        let staged = (!input.images.is_empty()).then(|| input.text.clone());
+        let sent = driver.send(input).await;
+        if let (Err(_), Some(text)) = (&sent, staged) {
+            self.unstage(id, &text);
+        }
+        if sent.is_err() {
+            if let Some(rt) = self.inner.runtimes.lock().get_mut(id) {
+                rt.awaiting_turn = None;
+            }
+        }
+        sent
     }
 
     pub async fn interrupt(&self, id: &str) -> Result<()> {
@@ -1420,6 +1434,7 @@ impl Manager {
     pub async fn set_archived(&self, id: &str, archived: bool) -> Result<Session> {
         let _gate = self.gate(id).await;
         if archived {
+            self.forget_limit(id)?;
             self.stop_gated(id).await?;
         }
         let s = self.update_session(id, |s| s.archived = archived)?;
@@ -1434,6 +1449,7 @@ impl Manager {
     /// owner's team, gets no answer. Aura's own stops (a prompt changed, the
     /// daemon stopping) leave that waiting.
     pub async fn stop_by_request(&self, id: &str) -> Result<()> {
+        self.forget_limit(id)?;
         // A feature owner the user stopped is sent nothing until the user
         // messages it: paused before the stop, so nothing slips in meanwhile.
         if self.get_session(id)?.feature_owner {
@@ -1737,6 +1753,7 @@ impl Manager {
         }
         self.inner.runtimes.lock().remove(&s.id);
         self.inner.gates.lock().remove(&s.id);
+        let _ = self.forget_limit(&s.id);
         self.delete_attachments(&s.id);
         self.drop_reports(&s.id);
         // Its meetings and one-on-ones go on without it.
@@ -1785,6 +1802,7 @@ impl Manager {
                 if argv.is_empty() {
                     bail!("provider has no terminal command");
                 }
+                self.forget_limit(id)?;
                 self.stop_gated(id).await?;
                 self.update_session(id, |x| {
                     x.mode = SessionMode::Terminal;
@@ -2169,6 +2187,18 @@ impl Manager {
         if self.stale(&sid, driver) {
             tracing::debug!("dropped an event of a replaced driver of session {sid}");
             return;
+        }
+        if matches!(ev, Event::UsageLimitReached { .. }) {
+            if let Err(e) = self.record_limit(&mut ev) {
+                tracing::warn!("could not store usage limit: {e}");
+            }
+            self.broadcast(ev);
+            return;
+        }
+        if matches!(ev, Event::TurnStarted { .. }) {
+            if let Err(e) = self.forget_limit(&sid) {
+                tracing::warn!("could not clear usage limit: {e}");
+            }
         }
         self.attach_staged(&mut ev);
         // Bookkeeping only: it must not touch the session row, which would

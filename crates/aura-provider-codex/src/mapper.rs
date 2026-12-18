@@ -29,6 +29,7 @@ pub struct ThreadMapper {
     /// Session totals when the active turn started, to tell what it spent.
     turn_start_usage: Usage,
     approval_seq: u64,
+    limit_reported: bool,
 }
 
 /// Result of feeding one message: events to publish and an optional immediate
@@ -48,7 +49,35 @@ fn epoch_secs(v: &Value, key: &str) -> Option<chrono::DateTime<chrono::Utc>> {
         .and_then(|t| chrono::DateTime::from_timestamp(t, 0))
 }
 
+// Do not use the rollover of a window with quota left. When both
+// windows are exhausted the later reset is the first usable time.
+pub(super) fn quota_reset(snapshot: &Value) -> Option<chrono::DateTime<chrono::Utc>> {
+    ["primary", "secondary"]
+        .into_iter()
+        .map(|k| &snapshot[k])
+        .filter(|w| w["usedPercent"].as_f64().is_some_and(|p| p >= 100.0))
+        .filter_map(usage_limits::structured_reset)
+        .max()
+        .or_else(|| usage_limits::structured_reset(snapshot))
+}
+
 impl ThreadMapper {
+    fn check_limit(&mut self, error: &Value, out: &mut Vec<Event>) {
+        let message = error["message"].as_str().unwrap_or_default();
+        if !self.limit_reported
+            && (error["codexErrorInfo"] == "usageLimitExceeded"
+                || usage_limits::hard_limit(message))
+        {
+            self.limit_reported = true;
+            out.push(usage_limits::reached(
+                &self.session_id,
+                ProviderKind::Codex,
+                message,
+                usage_limits::structured_reset(error),
+            ));
+        }
+    }
+
     pub fn new(session_id: &str, thread_id: &str) -> Self {
         Self {
             session_id: session_id.to_string(),
@@ -61,6 +90,7 @@ impl ThreadMapper {
             last_usage: None,
             turn_start_usage: Usage::default(),
             approval_seq: 0,
+            limit_reported: false,
         }
     }
 
@@ -146,7 +176,9 @@ impl ThreadMapper {
                     });
                 }
             }
+            "error" if p["willRetry"] == false => self.check_limit(&p["error"], &mut ev),
             "turn/started" => {
+                self.limit_reported = false;
                 let turn = p.get("turn").cloned().unwrap_or(Value::Null);
                 let id = s(&turn, "id").unwrap_or_else(aura_core::new_id);
                 self.active_turn = Some(id.clone());
@@ -172,6 +204,9 @@ impl ThreadMapper {
                     Some("failed") => TurnStatus::Failed,
                     _ => TurnStatus::Completed,
                 };
+                if status == TurnStatus::Failed {
+                    self.check_limit(&turn["error"], &mut ev);
+                }
                 let error = turn.get("error").filter(|e| !e.is_null()).map(|e| {
                     s(e, "message").unwrap_or_else(|| e.to_string())
                 });
@@ -901,4 +936,48 @@ fn decisions_to_options(available: &[Value]) -> Vec<ApprovalOption> {
         }
     }
     sorted
+}
+
+#[tokio::test]
+async fn codex_hard_error_uses_exhausted_account_window_only() {
+    use tokio::io::AsyncWriteExt;
+    let (reader, mut writer) = tokio::io::duplex(1024);
+    let client = crate::Client::from_io(reader, tokio::io::sink());
+    let mut global = client.set_global();
+    let update = json!({"method":"account/rateLimits/updated","params":{"rateLimits":{
+        "primary":{"usedPercent":100,"resetsAt":4102444800_i64},
+        "secondary":{"usedPercent":40,"resetsAt":4102444900_i64}
+    }}});
+    writer
+        .write_all(format!("{update}\n").as_bytes())
+        .await
+        .unwrap();
+    global.recv().await.unwrap();
+    assert_eq!(client.quota_reset().unwrap().timestamp(), 4102444800);
+    let mut mapper = ThreadMapper::new("s", "t");
+    let mut feed = |method: &str, params| {
+        mapper
+            .handle(&Incoming {
+                id: None,
+                method: method.into(),
+                params,
+            })
+            .events
+    };
+    assert!(feed(
+        "error",
+        json!({"willRetry":false,"error":{"codexErrorInfo":"rateLimitExceeded","message":"429"}})
+    )
+    .is_empty());
+    let events = feed(
+        "turn/completed",
+        json!({"turn":{"status":"failed","error":{"codexErrorInfo":"usageLimitExceeded","message":"You’ve hit your usage limit. Try again at 3:00 PM."}}}),
+    );
+    assert!(matches!(
+        &events[0],
+        Event::UsageLimitReached {
+            resets_at: Some(_),
+            ..
+        }
+    ));
 }

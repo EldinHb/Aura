@@ -29,6 +29,7 @@ pub mod test_support;
 pub mod themes;
 pub mod types;
 pub mod usage;
+pub mod usage_limits;
 pub mod which;
 
 pub use autonomy::{Autonomy, AutonomyLevel, Checkpoint};

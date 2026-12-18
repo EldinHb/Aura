@@ -194,3 +194,27 @@ describe("on a remote computer", () => {
     expect(localCall).not.toHaveBeenCalledWith("usage.summary", expect.anything());
   });
 });
+
+it("keeps exclusions when another stopped session joins the question", async () => {
+  const { ResumeBanner } = await import("./ResumeBanner");
+  let changed = () => {};
+  const plan = { id: "p", revision: 1, provider: "claude", account_key: "default",
+    resets_at: "2099-01-01T10:00:00Z", resume_at: null, session_ids: ["a", "b"] };
+  call.mockImplementation(async (method) => method === "usage.resume_plans" ? [plan] : true);
+  useStore.setState({ client: {
+    call, onState: () => () => {},
+    onEvent: (f: (e: { type: string }) => void) => {
+      changed = () => f({ type: "resume_plans_changed" });
+      return () => {};
+    },
+  } as unknown as RpcClient });
+  render(<ResumeBanner />);
+  fireEvent.click(await screen.findByLabelText("a"));
+  plan.session_ids.push("c");
+  plan.revision++;
+  act(changed);
+  await screen.findByLabelText("c");
+  fireEvent.click(screen.getByText("Resume after reset"));
+  await waitFor(() => expect(call).toHaveBeenCalledWith("usage.decide_resume",
+    { id: "p", revision: 2, session_ids: ["b", "c"], at: null }));
+});

@@ -69,3 +69,16 @@
 .modal .template-save input { width: 220px; }
 .template-prompt { font-size: 11px; margin-top: 4px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .turn-usage-row { display: flex; padding: 0 0 6px; }
+
+.resume-banner { flex: none; max-height: 45%; overflow: auto; padding: 8px; }
+.resume-question { display: grid; gap: 8px; font-size: var(--fs-body-m); color: var(--fg); }
+.resume-question + .resume-question { margin-top: 8px; }
+.resume-question strong { color: var(--md-primary); }
+.resume-sessions { display: flex; flex-wrap: wrap; gap: 6px 16px; }
+.resume-sessions label { display: flex; align-items: center; gap: 6px; overflow-wrap: anywhere; }
+.resume-question input { accent-color: var(--md-primary); }
+.resume-question input[type="datetime-local"] {
+  color: inherit; background: transparent; padding: 5px 8px; border-radius: var(--shape-sm);
+  border: 1px solid var(--md-outline); color-scheme: dark;
+}
+:root[data-theme="light"] .resume-question input[type="datetime-local"] { color-scheme: light; }

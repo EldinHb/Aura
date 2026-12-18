@@ -80,6 +80,8 @@ export * from './RemoteConfigure';
 export * from './RemoteDevice';
 export * from './RemoteStatus';
 export * from './RenderedPrompt';
+export * from './ResumeDecision';
+export * from './ResumePlan';
 export * from './RunAs';
 export * from './RunResult';
 export * from './RunTrigger';

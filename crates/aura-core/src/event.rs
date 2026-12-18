@@ -85,6 +85,14 @@ pub enum Event {
         level: NoticeLevel,
         message: String,
     },
+    UsageLimitReached {
+        session_id: SessionId,
+        provider: ProviderKind,
+        account_key: String,
+        resets_at: Option<chrono::DateTime<chrono::Utc>>,
+        raw_message: String,
+    },
+    ResumePlansChanged {},
     /// Provider specific metadata (e.g. Claude `system/init`, Codex thread info).
     ProviderInfo {
         session_id: SessionId,
@@ -162,6 +170,7 @@ impl Event {
             | Event::UserInputRequested { session_id, .. }
             | Event::UserInputResolved { session_id, .. }
             | Event::Notice { session_id, .. }
+            | Event::UsageLimitReached { session_id, .. }
             | Event::ProviderInfo { session_id, .. }
             | Event::NativeId { session_id, .. }
             | Event::Usage { session_id, .. }
@@ -169,7 +178,8 @@ impl Event {
             | Event::SettingChanged { session_id, .. }
             | Event::NoticesCleared { session_id }
             | Event::FeatureUpdated { session_id, .. } => session_id,
-            Event::SpecialistSuggestionsUpdated { .. }
+            Event::ResumePlansChanged {}
+            | Event::SpecialistSuggestionsUpdated { .. }
             | Event::WorkspacesChanged { .. }
             | Event::UsageReport { .. }
             | Event::TemplatesChanged { .. } => "",
@@ -184,6 +194,8 @@ impl Event {
             Event::SessionCreated { .. }
                 | Event::SessionUpdated { .. }
                 | Event::SessionRemoved { .. }
+                | Event::ResumePlansChanged {}
+                | Event::UsageLimitReached { .. }
                 | Event::ItemDelta { .. }
                 | Event::FeatureUpdated { .. }
                 | Event::SpecialistSuggestionsUpdated { .. }

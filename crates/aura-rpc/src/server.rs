@@ -2265,6 +2265,11 @@ async fn dispatch(
             m.delete_group(&name)?;
             ok(true)
         }
+        "usage.resume_plans" => ok(m.resume_plans()),
+        "usage.decide_resume" => {
+            m.decide_resume(params(p)?)?;
+            ok(true)
+        }
         "usage.summary" => {
             let q: aura_core::UsageQuery = if p.is_null() {
                 Default::default()

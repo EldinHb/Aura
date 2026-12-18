@@ -30,6 +30,8 @@ use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::path::{Component, Path, PathBuf};
 use std::time::Duration;
 
+const LIMIT_STOP: &str = "Stopped by the usage limit. Aura resumes it after the reset if the user agrees. Don't message it.";
+
 /// How long to wait before each new try to send a note to an orchestrator
 /// whose agent could not take it; after the last, the note waits for the
 /// next time the orchestrator is free.
@@ -956,14 +958,23 @@ impl Manager {
     /// it apart from what the user typed to the worker.
     async fn dispatch(&self, orchestrator: &str, worker: &str, text: String) -> Result<()> {
         let w = self.get_session(worker)?;
-        if w.mode == SessionMode::Structured {
+        // Unlike a manual user send, a dispatch may never clear a limit.
+        let driver = if w.mode == SessionMode::Structured {
+            let _gate = self.gate(worker).await;
+            if self.limit_stopped(worker) {
+                bail!(LIMIT_STOP);
+            }
+            let driver = self.prepare_send(worker).await?;
             self.stage_data(
                 worker,
                 &text,
                 "from_orchestrator",
                 serde_json::Value::String(orchestrator.to_string()),
             );
-        }
+            Some(driver)
+        } else {
+            None
+        };
         // A busy worker stays `running`, which `wait` already treats as busy;
         // marking it would wait for a turn that may never start on its own.
         let busy = w.status == SessionStatus::Running;
@@ -974,15 +985,14 @@ impl Manager {
                 .dispatched
                 .insert(worker.to_string());
         }
-        let result = self
-            .send(
-                worker,
-                Input {
-                    text: text.clone(),
-                    ..Default::default()
-                },
-            )
-            .await;
+        let input = Input {
+            text: text.clone(),
+            ..Default::default()
+        };
+        let result = match driver {
+            Some(driver) => self.dispatch_input(worker, driver, input).await,
+            None => self.send(worker, input).await,
+        };
         if result.is_err() {
             self.inner.orchestration.lock().dispatched.remove(worker);
             self.unstage(worker, &text);
@@ -1289,10 +1299,13 @@ impl Manager {
             cwd: s.cwd.clone(),
             branch: s.worktree.as_ref().map(|w| w.branch.clone()),
             waiting_on_user: waiting,
-            last_error: s
-                .last_error
-                .clone()
-                .filter(|_| s.status == SessionStatus::Error),
+            last_error: if self.limit_stopped(&s.id) {
+                Some(LIMIT_STOP.into())
+            } else {
+                s.last_error
+                    .clone()
+                    .filter(|_| s.status == SessionStatus::Error)
+            },
             last_reply,
         }
     }
@@ -1466,6 +1479,19 @@ impl Manager {
             }
         }
         let Ok(s) = self.get_session(sid) else { return };
+        // An owner that was itself stopped must not receive a stale
+        // "don't message it" report after this worker has resumed.
+        if matches!(ev, Event::TurnStarted { .. }) {
+            if let Some(owner) = &s.orchestrator_id {
+                if let Some(q) = self.inner.orchestration.lock().queued.get_mut(owner) {
+                    if q.get(sid)
+                        .is_some_and(|r| r.last_error.as_deref() == Some(LIMIT_STOP))
+                    {
+                        q.remove(sid);
+                    }
+                }
+            }
+        }
         let stopped = match ev {
             Event::TurnCompleted { .. }
             | Event::ApprovalRequested { .. }
@@ -1797,6 +1823,7 @@ impl Manager {
         let s = self.get_session(id)?;
         // Checked and claimed under one lock, so a worker report cannot slip in.
         if self.paused(id)
+            || self.limit_stopped(id)
             || !self.takes_aura_message(&s)
             || !self
                 .inner
@@ -1846,7 +1873,7 @@ impl Manager {
             return;
         }
         // The user stopped it: notes and reports wait until they resume it.
-        if self.paused(orchestrator) {
+        if self.paused(orchestrator) || self.limit_stopped(orchestrator) {
             return;
         }
         let busy = self

@@ -13,6 +13,31 @@ use std::sync::Arc;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::process::{ChildStdin, Command};
 
+// Claude Code stores its login UUID in global config. Only deserialize
+// that field. API-key sessions use the daemon default, never a secret as id.
+async fn login_id() -> Option<uuid::Uuid> {
+    #[derive(serde::Deserialize)]
+    struct Config {
+        #[serde(rename = "oauthAccount")]
+        login: Login,
+    }
+    #[derive(serde::Deserialize)]
+    struct Login {
+        #[serde(rename = "accountUuid")]
+        id: uuid::Uuid,
+    }
+    if std::env::var_os("ANTHROPIC_API_KEY").is_some()
+        || std::env::var_os("CLAUDE_CODE_OAUTH_TOKEN").is_some()
+    {
+        return None;
+    }
+    let dir = std::env::var_os("CLAUDE_CONFIG_DIR")
+        .map(std::path::PathBuf::from)
+        .or_else(dirs::home_dir)?;
+    let config = tokio::fs::read(dir.join(".claude.json")).await.ok()?;
+    Some(serde_json::from_slice::<Config>(&config).ok()?.login.id)
+}
+
 pub struct ClaudeDriver {
     #[allow(dead_code)]
     session_id: String,
@@ -125,6 +150,7 @@ impl ClaudeDriver {
         let stderr = child.stderr.take().ok_or_else(|| anyhow!("no stderr"))?;
 
         let mut parser = Parser::new(&session.id);
+        parser.login_id = login_id().await;
         // What a turn spent is measured from here, and a local command before
         // the first turn keeps these numbers.
         parser.usage = Some(session.usage.clone());
@@ -219,12 +245,12 @@ impl ClaudeDriver {
                 };
                 // Give the stdout task a moment to flush the last lines.
                 tokio::time::sleep(std::time::Duration::from_millis(150)).await;
-                let mut evs = parser.lock().drain_open_items();
                 let message = exit_message(
                     code,
                     stopping.load(Ordering::SeqCst),
                     &tail.lock().join("\n"),
                 );
+                let mut evs = parser.lock().drain_after_exit(message.as_deref());
                 evs.push(Event::ProcessExited {
                     session_id: sid.clone(),
                     exit_code: code,

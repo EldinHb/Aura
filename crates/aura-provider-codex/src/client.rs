@@ -29,6 +29,9 @@ struct Inner {
     routes: Mutex<HashMap<String, mpsc::UnboundedSender<Incoming>>>,
     /// Messages not tied to a thread (account, config warnings, ...).
     global: Mutex<Option<mpsc::UnboundedSender<Incoming>>>,
+    // Account updates have no threadId. Remember their absolute reset on
+    // this connection so all its sessions see it, including new ones.
+    quota_reset: Mutex<Option<chrono::DateTime<chrono::Utc>>>,
     closed: watch::Sender<bool>,
     closed_rx: watch::Receiver<bool>,
     child: Mutex<Option<tokio::process::Child>>,
@@ -73,6 +76,7 @@ impl Client {
             pending: Mutex::new(HashMap::new()),
             routes: Mutex::new(HashMap::new()),
             global: Mutex::new(None),
+            quota_reset: Mutex::new(None),
             closed,
             closed_rx,
             child: Mutex::new(None),
@@ -155,6 +159,11 @@ impl Client {
             }
             (Some(method), id) => {
                 let params = msg.get("params").cloned().unwrap_or(Value::Null);
+                if method == "account/rateLimits/updated" {
+                    *inner.quota_reset.lock() = super::mapper::quota_reset(&params["rateLimits"]);
+                } else if method == "account/updated" {
+                    *inner.quota_reset.lock() = None;
+                }
                 let thread_id = thread_id_of(&params);
                 let incoming = Incoming {
                     id: id.clone(),
@@ -191,6 +200,17 @@ impl Client {
             }
             (None, None) => tracing::debug!("codex: message without id or method ignored"),
         }
+    }
+
+    pub(super) fn quota_reset(&self) -> Option<chrono::DateTime<chrono::Utc>> {
+        self.inner
+            .quota_reset
+            .lock()
+            .filter(|t| *t > aura_core::now())
+    }
+
+    pub(super) async fn rate_limits(&self) -> Result<Value> {
+        self.request("account/rateLimits/read", json!({})).await
     }
 
     pub fn is_closed(&self) -> bool {

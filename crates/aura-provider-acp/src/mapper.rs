@@ -132,6 +132,14 @@ impl SessionMapper {
             TurnOutcome::Stopped(_) => (TurnStatus::Completed, None),
             TurnOutcome::Failed(e) => (TurnStatus::Failed, Some(e.clone())),
         };
+        if let Some(message) = error.as_deref().filter(|s| usage_limits::hard_limit(s)) {
+            out.push(usage_limits::reached(
+                &self.session_id,
+                ProviderKind::Acp,
+                message,
+                None,
+            ));
+        }
         let clean = status == TurnStatus::Completed;
         if let Some(plan) = self.plan.take() {
             out.push(Event::ItemCompleted {
@@ -1321,4 +1329,15 @@ mod tests {
         );
         assert_eq!(content_text(&json!({"type":"mystery"})), "");
     }
+}
+
+#[test]
+fn acp_quota_only_on_failed_prompt() {
+    let mut m = SessionMapper::new("s");
+    m.begin_turn("go", 0);
+    let at = now() + chrono::Duration::minutes(133);
+    let events = m.end_turn(TurnOutcome::Failed(
+        "Quota exceeded. Try again in 2h 13m".into(),
+    ));
+    assert!(events.iter().any(|e| matches!(e, Event::UsageLimitReached {resets_at:Some(t),..} if (*t-at).num_seconds().abs() < 2)));
 }
