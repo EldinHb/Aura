@@ -2412,7 +2412,7 @@ async fn dispatch(
         }
         "work.unaccept" => {
             let IdParams { id } = params(p)?;
-            ok(m.work_unaccept(&id)?)
+            ok(m.work_unaccept(&id).await?)
         }
         "work.later" => {
             #[derive(Deserialize)]

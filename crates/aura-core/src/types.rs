@@ -471,6 +471,14 @@ pub struct Acceptance {
     pub head: Option<String>,
     /// The turn whose result was accepted; `work.unaccept` puts it back.
     pub turn_id: Option<String>,
+    /// What `work.unaccept` puts back: the review pending before the
+    /// acceptance, and the review baseline it replaced.
+    #[serde(default)]
+    #[ts(optional = nullable)]
+    pub previous_review: Option<ReviewPending>,
+    #[serde(default)]
+    #[ts(optional = nullable)]
+    pub previous_review_base: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]

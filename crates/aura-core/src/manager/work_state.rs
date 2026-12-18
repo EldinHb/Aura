@@ -534,6 +534,8 @@ impl Manager {
                 at: crate::now(),
                 head: None,
                 turn_id: Some(turn.id.clone()),
+                previous_review: None,
+                previous_review_base: s.review_base.clone(),
             });
             true
         });
@@ -849,42 +851,6 @@ impl Manager {
         if s.archived {
             return Err(archived());
         }
-        match (&s.work_state, &s.work_reason) {
-            (WorkState::NeedsYou, r) => match r {
-                WorkReason::Failed { .. }
-                | WorkReason::Crashed { .. }
-                | WorkReason::UsageLimit { .. }
-                | WorkReason::AgentStopped { .. }
-                | WorkReason::StoppedOnRestart => {
-                    if !force {
-                        return Err(WorkError::new(
-                            "needs_force",
-                            "the last turn did not finish; accept with force to accept anyway",
-                        )
-                        .into());
-                    }
-                }
-                WorkReason::PrChangesRequested { .. }
-                | WorkReason::PrChecksFailing { .. }
-                | WorkReason::PrConflict { .. }
-                | WorkReason::PrClosed { .. }
-                | WorkReason::PrReadyToMerge { .. } => {}
-                other => {
-                    return Err(WorkError::new(
-                        "pending_open",
-                        format!("answer what is open first ({})", other.kind()),
-                    )
-                    .into())
-                }
-            },
-            (WorkState::Working, _) => {
-                return Err(
-                    WorkError::new("working", "it is still working; accept once it stops").into(),
-                )
-            }
-            (WorkState::Done, _) if s.acceptance.is_some() => return Ok(s),
-            _ => {}
-        }
         let head = match (&self.inner.worktrees, s.folderless) {
             (Some(b), false) => {
                 let (b, cwd) = (b.clone(), s.cwd.clone());
@@ -895,64 +861,99 @@ impl Manager {
             }
             _ => None,
         };
-        let stash = (s.review.clone(), s.review_base.clone());
-        let s = self.change_session_stored(id, false, |x| {
-            let turn_id = x
-                .review
-                .as_ref()
-                .map(|r| r.turn_id.clone())
-                .or_else(|| x.result.as_ref().map(|r| r.turn_id.clone()));
-            x.acceptance = Some(Acceptance {
-                by: AcceptedBy::User,
-                at: crate::now(),
-                head: head.clone(),
-                turn_id,
-            });
-            if head.is_some() {
-                x.review_base = head.clone();
+        // Checked and made under the session's gate (no message starts a
+        // turn meanwhile) and the derivation lock; the row is checked again
+        // as it is changed, so an event in between makes it stale.
+        let _gate = self.gate(id).await;
+        {
+            let _work = self.inner.work.lock();
+            let s = self.known(id)?;
+            if s.archived {
+                return Err(archived());
             }
-            x.review = None;
-            x.later = None;
-            if force {
-                x.blocker = None;
+            if s.work_state == WorkState::Done
+                && s.acceptance
+                    .as_ref()
+                    .is_some_and(|a| a.by == AcceptedBy::User)
+            {
+                return Ok(s);
             }
-            true
-        })?;
-        if let Some(rt) = self.inner.runtimes.lock().get_mut(id) {
-            rt.unaccept = Some(stash);
+            let inputs = self.work_inputs(&s);
+            accept_allowed(&s, &inputs, force)?;
+            let mut stale = false;
+            self.change_session_stored(id, false, |x| {
+                if x.archived
+                    || x.review != s.review
+                    || x.acceptance != s.acceptance
+                    || x.blocker != s.blocker
+                    || x.pending_count > 0
+                    || x.status == SessionStatus::Running
+                {
+                    stale = true;
+                    return false;
+                }
+                let turn_id = x
+                    .review
+                    .as_ref()
+                    .map(|r| r.turn_id.clone())
+                    .or_else(|| x.result.as_ref().map(|r| r.turn_id.clone()));
+                x.acceptance = Some(Acceptance {
+                    by: AcceptedBy::User,
+                    at: crate::now(),
+                    head: head.clone(),
+                    turn_id,
+                    previous_review: x.review.clone(),
+                    previous_review_base: x.review_base.clone(),
+                });
+                if head.is_some() {
+                    x.review_base = head.clone();
+                }
+                x.review = None;
+                x.later = None;
+                if force {
+                    x.blocker = None;
+                }
+                true
+            })?;
+            if stale {
+                return Err(stale_error());
+            }
         }
         self.refresh_work(id, Cause::User);
-        self.get_session(&s.id)
+        self.get_session(id)
     }
 
-    /// Undo the user's Accept (`work.unaccept`): back to Ready for review.
-    pub fn work_unaccept(&self, id: &str) -> Result<Session> {
-        let s = self.known(id)?;
-        let Some(a) = s.acceptance.clone().filter(|a| a.by == AcceptedBy::User) else {
-            return Err(WorkError::new("not_accepted", "the user has not accepted it").into());
-        };
-        let stash = self
-            .inner
-            .runtimes
-            .lock()
-            .get_mut(id)
-            .and_then(|rt| rt.unaccept.take());
-        self.change_session_stored(id, false, |x| {
-            match &stash {
-                Some((review, base)) => {
-                    x.review = review.clone();
-                    x.review_base = base.clone();
+    /// Undo the user's Accept (`work.unaccept`): back to Ready for review,
+    /// with the review and baseline the acceptance kept (also after a restart).
+    pub async fn work_unaccept(&self, id: &str) -> Result<Session> {
+        self.known(id)?;
+        let _gate = self.gate(id).await;
+        {
+            let _work = self.inner.work.lock();
+            let s = self.known(id)?;
+            let Some(a) = s.acceptance.clone().filter(|a| a.by == AcceptedBy::User) else {
+                return Err(WorkError::new("not_accepted", "the user has not accepted it").into());
+            };
+            let mut stale = false;
+            self.change_session_stored(id, false, |x| {
+                if x.acceptance.as_ref() != Some(&a) {
+                    stale = true;
+                    return false;
                 }
-                None => {
-                    x.review = a.turn_id.clone().map(|turn_id| ReviewPending {
+                x.review = a.previous_review.clone().or_else(|| {
+                    a.turn_id.clone().map(|turn_id| ReviewPending {
                         turn_id,
                         since: a.at,
-                    });
-                }
+                    })
+                });
+                x.review_base = a.previous_review_base.clone();
+                x.acceptance = None;
+                true
+            })?;
+            if stale {
+                return Err(stale_error());
             }
-            x.acceptance = None;
-            true
-        })?;
+        }
         self.refresh_work(id, Cause::User);
         self.get_session(id)
     }
@@ -1200,6 +1201,8 @@ fn merge_accept(s: &mut Session, merge_commit: Option<String>) -> bool {
         at: crate::now(),
         head: merge_commit,
         turn_id: s.review.as_ref().map(|r| r.turn_id.clone()),
+        previous_review: s.review.clone(),
+        previous_review_base: s.review_base.clone(),
     });
     s.review = None;
     true
@@ -1262,6 +1265,64 @@ fn fix_branch(title: &str) -> String {
     } else {
         format!("fix/{slug}-{tag}")
     }
+}
+
+/// Whether Accept may go ahead (target-flow-spec §3.2): never with
+/// something open for the user, even while parked; a blocker or a pull
+/// request that needs the user only with `force`; not while it works.
+fn accept_allowed(s: &Session, inputs: &Inputs, force: bool) -> Result<()> {
+    let (state, reason) = wk::derive(s, inputs);
+    if s.pending_count > 0 || inputs.pending.is_some() {
+        return Err(
+            WorkError::new("pending_open", "answer the open approval or question first").into(),
+        );
+    }
+    match (state, &reason) {
+        (
+            WorkState::NeedsYou,
+            WorkReason::Failed { .. }
+            | WorkReason::Crashed { .. }
+            | WorkReason::UsageLimit { .. }
+            | WorkReason::AgentStopped { .. }
+            | WorkReason::StoppedOnRestart,
+        ) if !force => Err(WorkError::new(
+            "needs_force",
+            "the last turn did not finish; accept with force to accept anyway",
+        )
+        .into()),
+        (
+            WorkState::NeedsYou,
+            WorkReason::PrChangesRequested { .. }
+            | WorkReason::PrChecksFailing { .. }
+            | WorkReason::PrConflict { .. }
+            | WorkReason::PrClosed { .. }
+            | WorkReason::PrReadyToMerge { .. },
+        ) if !force => Err(WorkError::new(
+            "needs_force",
+            "its pull request needs you; accept with force to accept anyway",
+        )
+        .into()),
+        (
+            WorkState::NeedsYou,
+            WorkReason::Approval { .. }
+            | WorkReason::Question { .. }
+            | WorkReason::Decision { .. }
+            | WorkReason::Checkpoint { .. }
+            | WorkReason::WorkerNeedsYou { .. },
+        ) => Err(WorkError::new(
+            "pending_open",
+            format!("answer what is open first ({})", reason.kind()),
+        )
+        .into()),
+        (WorkState::Working, _) => {
+            Err(WorkError::new("working", "it is still working; accept once it stops").into())
+        }
+        _ => Ok(()),
+    }
+}
+
+fn stale_error() -> anyhow::Error {
+    WorkError::new("stale", "it changed meanwhile; look again before accepting").into()
 }
 
 fn no_result() -> anyhow::Error {

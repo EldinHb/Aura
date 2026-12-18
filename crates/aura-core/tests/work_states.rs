@@ -533,7 +533,7 @@ async fn accept_and_merge_close_the_loop_and_viewing_changes_nothing() {
         WorkState::Done
     );
     assert_eq!(
-        w.m.work_unaccept(&s.id).unwrap().work_state,
+        w.m.work_unaccept(&s.id).await.unwrap().work_state,
         WorkState::Review
     );
     let err = w.m.work_bring_back(&s.id).unwrap_err();
@@ -579,6 +579,73 @@ async fn accept_and_merge_close_the_loop_and_viewing_changes_nothing() {
         w.m.work_recap(now() - chrono::Duration::minutes(5))
             .unwrap();
     assert_eq!((recap.done, recap.merged, recap.entries.len()), (1, 1, 1));
+}
+
+#[tokio::test]
+async fn accept_refuses_what_is_open_and_its_undo_survives_a_restart() {
+    let w = world();
+    let code = |e: anyhow::Error| e.downcast_ref::<WorkError>().unwrap().code;
+
+    // An open approval blocks Accept, also while the session is parked.
+    let asking = w.session(Default::default()).await;
+    let t = w.turn(&asking.id, false, vec![], TurnStatus::Running).await;
+    w.emit(
+        &asking.id,
+        Event::ApprovalRequested {
+            session_id: asking.id.clone(),
+            approval: Approval {
+                id: "ap".into(),
+                session_id: asking.id.clone(),
+                turn_id: Some(t.id),
+                item_id: None,
+                kind: ApprovalKind::Command,
+                title: "ls".into(),
+                description: None,
+                payload: serde_json::json!({}),
+                options: vec![ApprovalOption::Accept],
+                created_at: now(),
+            },
+        },
+    );
+    w.until(&asking.id, WorkState::NeedsYou).await;
+    assert_eq!(
+        w.m.work_later(&asking.id, None).unwrap().work_state,
+        WorkState::Later
+    );
+    assert_eq!(
+        code(w.m.work_accept(&asking.id, true).await.unwrap_err()),
+        "pending_open"
+    );
+
+    // A pull request that needs the user: Accept only with force.
+    let s = w.session(Default::default()).await;
+    w.turn(&s.id, false, vec![reply("Ready.")], TurnStatus::Completed)
+        .await;
+    w.until(&s.id, WorkState::Review).await;
+    let since = w.m.get_session(&s.id).unwrap().review.unwrap().since;
+    let mut ready = pr(PrState::Open, ChecksState::Passing);
+    ready.review = ReviewState::Approved;
+    w.m.report_pr(&s.id, ready, "pr-status").unwrap();
+    assert!(matches!(
+        w.m.get_session(&s.id).unwrap().work_reason,
+        WorkReason::PrReadyToMerge { .. }
+    ));
+    assert_eq!(
+        code(w.m.work_accept(&s.id, false).await.unwrap_err()),
+        "needs_force"
+    );
+    let accepted = w.m.work_accept(&s.id, true).await.unwrap();
+    assert_eq!(
+        accepted.acceptance.unwrap().previous_review.unwrap().since,
+        since
+    );
+
+    // Undo works the same after a restart: the review comes back as it was.
+    let again = world_with(w.store.clone());
+    again.m.restore().unwrap();
+    let back = again.m.work_unaccept(&s.id).await.unwrap();
+    assert_eq!(back.review.unwrap().since, since);
+    assert_eq!(back.acceptance, None);
 }
 
 #[tokio::test]

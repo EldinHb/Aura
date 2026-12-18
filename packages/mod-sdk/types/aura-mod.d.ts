@@ -19,7 +19,12 @@ declare namespace Aura {
   /**
    * The turn whose result was accepted; `work.unaccept` puts it back.
    */
-  turn_id: string | null, };
+  turn_id: string | null, 
+  /**
+   * What `work.unaccept` puts back: the review pending before the
+   * acceptance, and the review baseline it replaced.
+   */
+  previous_review?: ReviewPending | null, previous_review_base?: string | null, };
 
   export type AcceptedBy = "user" | "merge" | "auto";
 

@@ -127,8 +127,6 @@ struct Runtime {
     /// The work state under Later at the last derivation, with its reason
     /// kind and the pending count, to tell a new reason to need the user.
     work_basis: Option<(WorkState, &'static str, u32)>,
-    /// What `work.unaccept` puts back: the review and baseline before Accept.
-    unaccept: Option<(Option<ReviewPending>, Option<String>)>,
     /// An orchestrator turn whose result waits for its tree to settle: the
     /// turn and its `turn_seq`; reviewed once nothing runs under it.
     deferred_review: Option<(Turn, u64)>,
