@@ -29,7 +29,7 @@ describe("the allowlist", () => {
   it("allows sessions and refuses terminals, files, git and settings", () => {
     for (const m of ["session.list", "session.send", "session.respond_approval", "orchestrator.projects", "feature.answer"]) expect(remoteAllows(m)).toBe(true);
     for (const m of ["pty.attach", "fs.list_dir", "git.status", "settings.get", "mods.list", "session.delete", "session.rename", "remote.status", "daemon.window_hello", "usage.daily", "usage.set_daily"]) expect(remoteAllows(m)).toBe(false);
-    for (const m of ["usage.summary", "usage.session", "template.list", "template.create", "session.git_diff"]) expect(remoteAllows(m)).toBe(true);
+    for (const m of ["feature.cost", "usage.summary", "usage.session", "template.list", "template.create", "session.git_diff"]) expect(remoteAllows(m)).toBe(true);
   });
 
   it("says in words what is not available", () => {

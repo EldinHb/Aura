@@ -59,7 +59,7 @@ beforeEach(() => {
         owner_id: null,
       },
     ],
-    report: { what: "- Added a toggle", why: "Users asked", how_to_test: "Open settings", where_to_test: "branch `dark`", notes: "", delivered_at: "2026-10-02T00:00:00Z" },
+    report: { what: "- Added a toggle", why: "Users asked", how_to_test: "Open settings", where_to_test: "branch `dark`", notes: "", cost: "", delivered_at: "2026-10-02T00:00:00Z" },
     created_at: "",
     updated_at: "",
     counters: {},

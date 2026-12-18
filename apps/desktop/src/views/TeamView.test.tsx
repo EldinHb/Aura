@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { Feature, Meeting, MeetingTurn, Session } from "../gen";
 import type { RpcClient } from "../lib/rpc";
@@ -203,4 +203,69 @@ it("shows a live meeting's outcome and how the feature's meetings are held", asy
   await waitFor(() => expect(setFeatureMeetingMode).toHaveBeenCalledWith("owner", "live"));
   fireEvent.change(picker, { target: { value: "setting" } });
   await waitFor(() => expect(setFeatureMeetingMode).toHaveBeenCalledWith("owner", null));
+});
+
+it("shows what the feature cost: the total and each session, deleted and unpriced ones marked", async () => {
+  const totals = (cost: number, unpriced = 0) => ({ turns: 2, inputTokens: 1200, outputTokens: 300, cachedInputTokens: 5000, cacheWriteTokens: 0, costUsd: cost, estimatedCostUsd: 0, unpricedTurns: unpriced });
+  const call = vi.fn().mockResolvedValue({
+    featureId: "owner", title: "Owner", totals: totals(4.5, 1),
+    sessions: [
+      { sessionId: "owner", title: "Owner", owner: true, deleted: false, agent: "claude", model: "claude-opus-5-5", effort: "high", totals: totals(3), unknownPrice: false },
+      { sessionId: "ux", title: "UX designer", owner: false, deleted: false, agent: "claude", model: "mystery-1", effort: null, totals: totals(0, 1), unknownPrice: true },
+      { sessionId: "old", title: "Scout", owner: false, deleted: true, agent: null, model: null, effort: null, totals: totals(1.5), unknownPrice: false },
+    ],
+  });
+  useStore.setState({ client: { call, autonomy: async () => ({ level: "autonomous", checkpoints: [] }), meetingSettings: async () => ({ mode: "written" }) } as unknown as RpcClient });
+  setFeature(feature());
+  const { container } = render(<TeamView ownerId="owner" />);
+  await waitFor(() => expect(call).toHaveBeenCalledWith("feature.cost", { id: "owner" }));
+  expect((await screen.findByLabelText("Total cost")).textContent).toBe("$4.50 + unknown price");
+  const rows = [...container.querySelectorAll<HTMLElement>(".team-cost-table tbody tr")];
+  expect(rows).toHaveLength(3);
+  expect(within(rows[0]).getByText("claude · claude-opus-5-5 · high")).toBeTruthy();
+  expect(within(rows[0]).getByText("$3.00")).toBeTruthy();
+  expect(within(rows[1]).getByText("unknown price")).toBeTruthy();
+  expect(within(rows[2]).getByText(/deleted/)).toBeTruthy();
+  expect(within(rows[2]).queryByRole("button")).toBeNull();
+});
+
+it("refreshes the cost when a turn of the owner or a worker ends, once per burst", async () => {
+  {
+    const totals = (cost: number) => ({ turns: 1, inputTokens: 10, outputTokens: 10, cachedInputTokens: 0, cacheWriteTokens: 0, costUsd: cost, estimatedCostUsd: 0, unpricedTurns: 0 });
+    const call = vi.fn()
+      .mockResolvedValueOnce({ featureId: "owner", title: "Owner", totals: totals(1), sessions: [] })
+      .mockResolvedValue({ featureId: "owner", title: "Owner", totals: totals(3), sessions: [] });
+    let emit: (ev: unknown) => void = () => {};
+    const onEvent = vi.fn((fn: (ev: unknown) => void) => { emit = fn; return () => {}; });
+    useStore.setState({ client: { call, onEvent, autonomy: async () => ({ level: "autonomous", checkpoints: [] }), meetingSettings: async () => ({ mode: "written" }) } as unknown as RpcClient });
+    setFeature(feature());
+    render(<TeamView ownerId="owner" />);
+    await waitFor(() => expect(screen.getByLabelText("Total cost").textContent).toBe("$1.00"));
+    expect(call).toHaveBeenCalledTimes(1);
+    // Not a member of this feature: ignored.
+    emit({ type: "turn_completed", session_id: "lead" });
+    await new Promise((r) => setTimeout(r, 450));
+    expect(call).toHaveBeenCalledTimes(1);
+    // A worker's turns, in a burst: one more fetch.
+    emit({ type: "turn_completed", session_id: "ux" });
+    emit({ type: "turn_completed", session_id: "owner" });
+    await new Promise((r) => setTimeout(r, 450));
+    expect(call).toHaveBeenCalledTimes(2);
+    await waitFor(() => expect(screen.getByLabelText("Total cost").textContent).toBe("$3.00"));
+  }
+});
+
+it("also refreshes for a nested worker that appeared after the last fetch", async () => {
+  const totals = (cost: number) => ({ turns: 1, inputTokens: 10, outputTokens: 10, cachedInputTokens: 0, cacheWriteTokens: 0, costUsd: cost, estimatedCostUsd: 0, unpricedTurns: 0 });
+  const call = vi.fn().mockResolvedValue({ featureId: "owner", title: "Owner", totals: totals(1), sessions: [] });
+  let emit: (ev: unknown) => void = () => {};
+  useStore.setState({ client: { call, onEvent: (fn: (ev: unknown) => void) => { emit = fn; return () => {}; }, autonomy: async () => ({ level: "autonomous", checkpoints: [] }), meetingSettings: async () => ({ mode: "written" }) } as unknown as RpcClient });
+  setFeature(feature());
+  render(<TeamView ownerId="owner" />);
+  await waitFor(() => expect(call).toHaveBeenCalledTimes(1));
+  // A worker of a worker, started with the Team tab open.
+  const grandchild = session("deep", { orchestrator_id: "ux" });
+  await act(async () => { useStore.setState((st) => ({ sessions: { ...st.sessions, deep: grandchild } })); });
+  emit({ type: "turn_completed", session_id: "deep" });
+  await waitFor(() => expect(call).toHaveBeenCalledTimes(2));
 });

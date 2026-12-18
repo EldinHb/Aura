@@ -667,6 +667,14 @@ impl Manager {
                 bail!("`{name}` is required");
             }
         }
+        // The cost so far, as a section of the report. Never blocks delivery.
+        let cost = match self.feature_cost(owner) {
+            Ok(c) => Some(c.report_text()),
+            Err(e) => {
+                tracing::warn!("cost of feature {owner} for its report: {e}");
+                None
+            }
+        };
         let (f, _) = self.change_feature(owner, |f| {
             let autonomy = self.effective_autonomy(f);
             if let Some(hold) = f.review_hold(&autonomy) {
@@ -681,6 +689,7 @@ impl Manager {
                 how_to_test: report.how_to_test.trim().to_string(),
                 where_to_test: report.where_to_test.trim().to_string(),
                 notes: report.notes.trim().to_string(),
+                cost: cost.clone().unwrap_or_default(),
                 delivered_at: crate::now(),
             });
             for q in f

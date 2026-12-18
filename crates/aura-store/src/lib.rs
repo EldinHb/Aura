@@ -409,7 +409,7 @@ impl Store for SqliteStore {
             let mut out = Vec::new();
             for row in rows {
                 let (session, json) = row?;
-                match serde_json::from_str::<UsageRecord>(&json) {
+                match UsageRecord::from_json(&json) {
                     Ok(r) => out.push(r),
                     Err(e) => tracing::warn!("skipping unreadable usage record of {session}: {e}"),
                 }
@@ -1304,6 +1304,23 @@ mod tests {
     }
 
     #[test]
+    fn a_stored_record_with_a_feature_key_counts_as_attributed_even_when_null() {
+        let at = "2026-11-01T10:00:00Z";
+        let json = |feature: &str| {
+            format!(
+                r#"{{"session_id":"s","turn_id":"t","at":"{at}","provider":"claude",{feature}"input_tokens":1,"output_tokens":1,"cached_input_tokens":0}}"#
+            )
+        };
+        let null = UsageRecord::from_json(&json(r#""feature_id":null,"#)).unwrap();
+        let some = UsageRecord::from_json(&json(r#""feature_id":"f","#)).unwrap();
+        let legacy = UsageRecord::from_json(&json("")).unwrap();
+        assert_eq!(
+            (null.attributed, some.attributed, legacy.attributed),
+            (true, true, false)
+        );
+    }
+
+    #[test]
     fn a_usage_record_for_the_same_turn_replaces_the_earlier_one() {
         let s = SqliteStore::open_in_memory().unwrap();
         let mut r = UsageRecord {
@@ -1313,8 +1330,10 @@ mod tests {
             provider: ProviderKind::Claude,
             agent: None,
             model: None,
+            effort: None,
             project: None,
             feature_id: None,
+            attributed: false,
             orchestrator_id: None,
             session_title: String::new(),
             input_tokens: 1,

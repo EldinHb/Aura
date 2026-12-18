@@ -80,8 +80,10 @@ impl Manager {
             provider: s.provider,
             agent: s.agent.clone(),
             model: s.model.clone(),
+            effort: s.effort.clone(),
             project,
             feature_id: self.feature_of(&s),
+            attributed: true,
             orchestrator_id: s.orchestrator_id.clone(),
             session_title: s.title.clone(),
             input_tokens: UsageRecord::new_input(s.provider, u.input_tokens, u.cached_input_tokens),
@@ -157,6 +159,45 @@ impl Manager {
             &parents,
             &self.usage_labels(),
         ))
+    }
+
+    /// `feature.cost`: what a feature cost, its owner and every worker whose
+    /// orchestrator chain leads to it, deleted ones included.
+    pub fn feature_cost(&self, owner: &str) -> Result<usage::FeatureCost> {
+        let store = &self.inner.store;
+        let mut parents: Vec<(String, Option<String>)> = vec![];
+        let mut known: HashSet<String> = HashSet::new();
+        let mut live: HashMap<String, usage::LiveSession> = HashMap::new();
+        for s in self.list_sessions() {
+            known.insert(s.id.clone());
+            parents.push((s.id.clone(), s.orchestrator_id.clone()));
+            live.insert(
+                s.id,
+                usage::LiveSession {
+                    title: s.title,
+                    agent: s.agent,
+                    model: s.model,
+                    effort: s.effort,
+                },
+            );
+        }
+        for (id, parent) in store.usage_parents()? {
+            if known.insert(id.clone()) {
+                parents.push((id, parent));
+            }
+        }
+        // Every record: each says which feature it was spent for.
+        let records = store.usage_records(None, None, None)?;
+        let cost = usage::feature_cost(owner, String::new(), &records, &parents, &live);
+        let title = match live.get(owner) {
+            Some(l) => l.title.clone(),
+            None => match cost.sessions.iter().find(|s| s.session_id == owner) {
+                Some(s) => s.title.clone(),
+                None if !cost.sessions.is_empty() => "deleted feature".into(),
+                None => bail!("unknown feature {owner}: no live session and no usage kept for it or its workers"),
+            },
+        };
+        Ok(usage::FeatureCost { title, ..cost })
     }
 
     /// `usage.report`: a written summary of a period, against the one before.

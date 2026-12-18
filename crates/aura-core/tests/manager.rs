@@ -8193,8 +8193,10 @@ fn usage_record(
         provider: ProviderKind::Claude,
         agent: None,
         model: Some("claude-opus-5-5".into()),
+        effort: None,
         project: Some("/tmp".into()),
         feature_id: feature.map(Into::into),
+        attributed: feature.is_some(),
         orchestrator_id: orchestrator.map(Into::into),
         session_title: format!("{session} then"),
         input_tokens: 10,
@@ -8486,4 +8488,196 @@ async fn session_templates_are_kept_listed_by_name_and_announced() {
         .collect();
     assert_eq!(announced.len(), 4);
     assert_eq!(announced.last().unwrap(), &m.list_templates().unwrap());
+}
+
+#[tokio::test]
+async fn a_features_cost_rolls_up_its_team_and_goes_into_the_delivery_report() {
+    let store = Arc::new(MemoryStore::default());
+    let (m, _calls, _provider) = owner_setup(store.clone());
+    let dir = tempfile::tempdir().unwrap();
+    let cwd = dir.path().to_string_lossy().to_string();
+    let owner = m.create_session(owner_opts(&cwd, "Ship")).await.unwrap();
+    let worker = m.hire(&owner.id, hire_spec("ux-designer")).await.unwrap();
+    for r in [
+        usage_record(&owner.id, "a", None, Some(&owner.id), 1.0),
+        usage_record(&worker.id, "b", Some(&owner.id), Some(&owner.id), 2.0),
+        // A deleted worker's worker: only the records know it.
+        usage_record("gone", "c", Some(&worker.id), Some(&owner.id), 4.0),
+        usage_record("unrelated", "d", None, None, 99.0),
+    ] {
+        store.add_usage_record(&r).unwrap();
+    }
+    let c = m.feature_cost(&owner.id).unwrap();
+    assert_eq!(c.totals.cost_usd, 7.0);
+    let ids: Vec<_> = c.sessions.iter().map(|s| s.session_id.as_str()).collect();
+    assert_eq!(ids, [owner.id.as_str(), "gone", worker.id.as_str()]);
+    assert!(c.sessions[1].deleted && !c.sessions[2].deleted);
+    assert!(m.feature_cost("nobody").is_err());
+
+    let f = m
+        .deliver_report(
+            &owner.id,
+            ReportSpec {
+                notes: "Known limit.".into(),
+                ..report_spec()
+            },
+        )
+        .unwrap();
+    let report = f.report.unwrap();
+    assert_eq!(
+        report.notes, "Known limit.",
+        "what the owner wrote is left alone"
+    );
+    assert!(
+        report.cost.starts_with("Total:") && report.cost.contains("$7.00"),
+        "{}",
+        report.cost
+    );
+}
+
+fn spent_turn(session: &str, id: &str, cost: f64) -> Event {
+    Event::TurnCompleted {
+        session_id: session.into(),
+        turn: Turn {
+            usage: Some(Usage {
+                input_tokens: 10,
+                output_tokens: 10,
+                total_cost_usd: Some(cost),
+                ..Default::default()
+            }),
+            ..turn(session, id, TurnStatus::Completed)
+        },
+    }
+}
+
+#[tokio::test]
+async fn a_workers_cost_stops_counting_for_the_feature_once_it_is_promoted_and_stays_after_deletion(
+) {
+    let store = Arc::new(MemoryStore::default());
+    let (m, _calls, provider) = owner_setup(store.clone());
+    let dir = tempfile::tempdir().unwrap();
+    let cwd = dir.path().to_string_lossy().to_string();
+    let owner = m.create_session(owner_opts(&cwd, "Ship")).await.unwrap();
+    let worker = m.hire(&owner.id, hire_spec("ux-designer")).await.unwrap();
+    let sink = provider.knobs.lock().sink.clone().unwrap();
+    let cost = |m: &Manager| m.feature_cost(&owner.id).unwrap();
+    let settle = || tokio::time::sleep(Duration::from_millis(100));
+
+    // A fresh worker is listed before its first turn, with nothing spent.
+    let c = cost(&m);
+    let row = c
+        .sessions
+        .iter()
+        .find(|s| s.session_id == worker.id)
+        .unwrap();
+    assert_eq!((row.totals.turns, c.totals.cost_usd), (0, 0.0));
+
+    // Before the promotion.
+    sink.send(spent_turn(&worker.id, "t1", 2.0)).unwrap();
+    settle().await;
+    assert_eq!(cost(&m).totals.cost_usd, 2.0);
+
+    // Promoted to an orchestrator of its own: later turns are not the feature's.
+    m.set_orchestrator(&worker.id, true).await.unwrap();
+    let sink = provider.knobs.lock().sink.clone().unwrap();
+    sink.send(spent_turn(&worker.id, "t2", 50.0)).unwrap();
+    // The promoted worker starts a child of its own, which spends too.
+    let child = m
+        .create_session(CreateSessionOpts {
+            provider: ProviderKind::Claude,
+            cwd: cwd.clone(),
+            orchestrator_id: Some(worker.id.clone()),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    let sink = provider.knobs.lock().sink.clone().unwrap();
+    sink.send(spent_turn(&child.id, "t3", 70.0)).unwrap();
+    settle().await;
+    assert_eq!(cost(&m).totals.cost_usd, 2.0);
+    assert!(cost(&m).sessions.iter().all(|s| s.session_id != child.id));
+
+    // Deleted: the turn before stays, the one after still does not count.
+    m.delete(&worker.id, false).await.unwrap();
+    let c = cost(&m);
+    assert_eq!(c.totals.cost_usd, 2.0);
+    let row = c
+        .sessions
+        .iter()
+        .find(|s| s.session_id == worker.id)
+        .unwrap();
+    // Its first prompt's turn and t1; t2 ran after the promotion.
+    assert_eq!((row.deleted, row.totals.turns), (true, 2));
+}
+
+#[tokio::test]
+async fn a_deleted_workers_workers_still_count_when_it_never_spent_anything() {
+    let store = Arc::new(MemoryStore::default());
+    let (m, _calls, _provider) = owner_setup(store.clone());
+    let dir = tempfile::tempdir().unwrap();
+    let cwd = dir.path().to_string_lossy().to_string();
+    let owner = m.create_session(owner_opts(&cwd, "Ship")).await.unwrap();
+    // "mid" was deleted without a turn of its own; "leaf" under it was too.
+    store
+        .add_usage_record(&usage_record(
+            "leaf",
+            "a",
+            Some("mid"),
+            Some(&owner.id),
+            3.0,
+        ))
+        .unwrap();
+    let c = m.feature_cost(&owner.id).unwrap();
+    assert_eq!(c.totals.cost_usd, 3.0);
+    assert!(c
+        .sessions
+        .iter()
+        .any(|s| s.session_id == "leaf" && s.deleted));
+}
+
+#[tokio::test]
+async fn the_cost_of_a_delivery_is_its_own_field_and_never_touches_the_owners_notes() {
+    let store = Arc::new(MemoryStore::default());
+    let (m, _calls, _provider) = owner_setup(store.clone());
+    let dir = tempfile::tempdir().unwrap();
+    let cwd = dir.path().to_string_lossy().to_string();
+    let owner = m.create_session(owner_opts(&cwd, "Ship")).await.unwrap();
+    store
+        .add_usage_record(&usage_record(&owner.id, "a", None, Some(&owner.id), 1.0))
+        .unwrap();
+    let notes = "See the ## Cost of rollback below.\n\n## Cost\nThe flag costs nothing.\n\n## Rollback\nRevert the merge.";
+    let spec = ReportSpec {
+        notes: notes.into(),
+        ..report_spec()
+    };
+    let first = m
+        .deliver_report(&owner.id, spec.clone())
+        .unwrap()
+        .report
+        .unwrap();
+    assert_eq!(
+        first.notes, notes,
+        "authored Cost and Rollback sections stay"
+    );
+    assert!(
+        first.cost.starts_with("Total:") && first.cost.contains("$1.00"),
+        "{}",
+        first.cost
+    );
+    // An identical retry leaves exactly the same record: one cost, notes as written.
+    let again = m.deliver_report(&owner.id, spec).unwrap().report.unwrap();
+    assert_eq!((&again.notes, &again.cost), (&first.notes, &first.cost));
+    assert_eq!(again.cost.matches("Total:").count(), 1);
+    // A retry that carries the generated text along in its notes keeps it as written.
+    let carried = ReportSpec {
+        notes: format!("{notes}\n\n{}", first.cost),
+        ..report_spec()
+    };
+    let third = m
+        .deliver_report(&owner.id, carried.clone())
+        .unwrap()
+        .report
+        .unwrap();
+    assert_eq!(third.notes, carried.notes.trim());
+    assert_eq!(third.cost, first.cost);
 }

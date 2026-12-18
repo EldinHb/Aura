@@ -1109,6 +1109,10 @@ async fn session_create_offers_what_the_desktop_offers_and_still_refuses_the_res
     );
     let feature = r.ok("feature.get", json!({"id": f["id"]})).await;
     assert_eq!(feature["goal"], json!("Ship it"));
+    // Its cost is a read a paired device may make: nothing spent yet, its owner listed.
+    let cost = r.ok("feature.cost", json!({"id": f["id"]})).await;
+    assert_eq!(cost["totals"]["turns"], json!(0), "{cost}");
+    assert_eq!(cost["sessions"][0]["owner"], json!(true), "{cost}");
 
     // Still refused.
     for (what, params) in [
