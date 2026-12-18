@@ -4,6 +4,7 @@
 //! `blocker`, `later`, `prs`, …) and derives `work_state` and `work_reason`
 //! from them and the runtime. Viewing a session never changes it.
 
+pub mod proof;
 
 /// Setting: days after which a `done` session is archived; 0 never.
 pub const DONE_ARCHIVE_DAYS_KEY: &str = "work.done_archive_days";
@@ -38,7 +39,12 @@ pub const BOOL_KEYS: &[(&str, bool)] = &[
     ("notify.failed", true),
     ("notify.merged", false),
     ("sidebar.jk_opens", false),
+    // The Desk is the home view when it is not empty (target-flow-addendum §1).
+    ("desk.home", true),
 ];
+/// Setting: hours away after which the Handover screen shows; 0 never.
+pub const HANDOVER_AFTER_HOURS_KEY: &str = "handover.after_hours";
+pub const HANDOVER_AFTER_HOURS_DEFAULT: f64 = 3.0;
 /// Setting: the sound for work that is ready for review. `"soft"` by default.
 pub const SOUND_READY_KEY: &str = "sound.ready";
 /// How long the work log keeps a change.
@@ -77,6 +83,13 @@ pub fn validate_setting(key: &str, value: &str) -> anyhow::Result<()> {
         }
     } else if BOOL_KEYS.iter().any(|(k, _)| *k == key) && !matches!(value, "true" | "false") {
         anyhow::bail!("expected true or false for {key}");
+    } else if key == HANDOVER_AFTER_HOURS_KEY
+        && !value
+            .trim()
+            .parse::<f64>()
+            .is_ok_and(|n| n.is_finite() && n >= 0.0)
+    {
+        anyhow::bail!("expected a number of hours (0 = never) for {key}");
     }
-    Ok(())
+    proof::validate_setting(key, value)
 }

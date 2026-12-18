@@ -2,6 +2,7 @@
 import type { Acceptance } from "./Acceptance";
 import type { Attention } from "./Attention";
 import type { Blocker } from "./Blocker";
+import type { CriticConfig } from "./CriticConfig";
 import type { Later } from "./Later";
 import type { PrFact } from "./PrFact";
 import type { ProviderKind } from "./ProviderKind";
@@ -164,4 +165,9 @@ seen_at?: string | null,
 /**
  * The latest qualifying turn's result, small enough for the row.
  */
-result?: ResultSummary | null, };
+result?: ResultSummary | null, 
+/**
+ * The optional critic that reviews this session's results (Proof v1);
+ * None: off, unless `proof.critic_default` says otherwise.
+ */
+critic?: CriticConfig | null, };

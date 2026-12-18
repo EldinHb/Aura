@@ -9,4 +9,12 @@ head: string | null,
 /**
  * The turn whose result was accepted; `work.unaccept` puts it back.
  */
-turn_id: string | null, };
+turn_id: string | null, 
+/**
+ * The `Gap` kinds the user accepted with (`work.accept {acknowledged_gaps}`).
+ */
+acknowledged_gaps?: Array<string>, 
+/**
+ * The criteria the user ticked, by index.
+ */
+checked_criteria?: Array<number>, };
