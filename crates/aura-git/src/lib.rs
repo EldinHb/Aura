@@ -249,6 +249,63 @@ mod tests {
     }
 
     #[test]
+    fn cleanup_protects_nested_worktrees_even_when_discarding_changes() {
+        let dir = repo();
+        let cwd = dir.path().to_str().unwrap();
+        let parent = Git
+            .create(
+                cwd,
+                &WorktreeOpts {
+                    branch: "parent".into(),
+                    base: None,
+                    path: None,
+                },
+            )
+            .unwrap();
+        let before = worktree_cleanup::list(cwd, &[])
+            .unwrap()
+            .worktrees
+            .remove(0);
+        assert!(before.blocker.is_none());
+
+        // A manually registered tree also needs protection, even though Aura
+        // doesn't offer it for cleanup.
+        let nested = Path::new(&parent.path).join("manual");
+        git(
+            cwd,
+            &["worktree", "add", "-qb", "nested", nested.to_str().unwrap()],
+        )
+        .unwrap();
+        std::fs::write(nested.join("draft"), "uncommitted work").unwrap();
+        let after = worktree_cleanup::list(cwd, &[]).unwrap();
+        let blocker = "Contains the worktree `nested`. Remove it first.";
+        assert_eq!(after.worktrees.len(), 1);
+        let parent = after.worktrees.into_iter().next().unwrap();
+        assert_eq!(parent.blocker.as_deref(), Some(blocker));
+
+        let request = worktree_cleanup::WorktreeRemoval {
+            path: parent.path,
+            branch: parent.branch,
+            head: parent.head,
+            discard_changes: true,
+            delete_branch: false,
+            changed: parent.changed,
+            untracked: parent.untracked,
+            ignored: parent.ignored,
+        };
+        assert_eq!(
+            worktree_cleanup::remove(cwd, &request, &[])
+                .unwrap_err()
+                .to_string(),
+            blocker
+        );
+        assert_eq!(
+            std::fs::read_to_string(nested.join("draft")).unwrap(),
+            "uncommitted work"
+        );
+    }
+
+    #[test]
     fn exclude_updated_once() {
         let dir = repo();
         let cwd = dir.path().to_string_lossy().to_string();

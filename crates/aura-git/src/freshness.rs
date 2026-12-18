@@ -199,9 +199,11 @@ async fn fetch_recent(cwd: &str, common: String, remote: &str, force: bool) -> R
     if !force && last.is_some_and(|last| last.elapsed() < FETCH_INTERVAL) {
         return Ok(());
     }
-    fetch(cwd, remote).await?;
-    *last = Some(Instant::now());
-    Ok(())
+    let result = fetch(cwd, remote).await;
+    if !force || result.is_ok() {
+        *last = Some(Instant::now());
+    }
+    result
 }
 
 async fn fetch(cwd: &str, remote: &str) -> Result<()> {

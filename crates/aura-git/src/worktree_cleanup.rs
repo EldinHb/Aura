@@ -54,7 +54,13 @@ pub struct WorktreeRemovalResult {
     pub branch_error: Option<String>,
 }
 
-fn registered(cwd: &str, known: &[String]) -> Result<(String, Vec<(ops::Worktree, bool)>)> {
+struct RegisteredWorktrees {
+    root: String,
+    aura: Vec<(ops::Worktree, bool)>,
+    all: Vec<(ops::Worktree, bool)>,
+}
+
+fn registered(cwd: &str, known: &[String]) -> Result<RegisteredWorktrees> {
     let cwd = ops::repo_root(cwd)?.context("Not a git repository")?;
     let records = ops::worktree_records(&cwd)?;
     let root = records
@@ -80,7 +86,11 @@ fn registered(cwd: &str, known: &[String]) -> Result<(String, Vec<(ops::Worktree
         })
         .cloned()
         .collect();
-    Ok((root, trees))
+    Ok(RegisteredWorktrees {
+        root,
+        aura: trees,
+        all: records,
+    })
 }
 
 fn is_merged(root: &str, base: &str, head: &str) -> Result<bool> {
@@ -98,6 +108,7 @@ fn row(
     default_branch: Option<&str>,
     tree: ops::Worktree,
     locked: bool,
+    registered: &[(ops::Worktree, bool)],
 ) -> Result<WorktreeCleanupRow> {
     let head = tree.head.filter(|h| h.bytes().any(|c| c != b'0'));
     let merged = base
@@ -127,7 +138,15 @@ fn row(
             git(root, &["show", "-s", "--format=%cI", head, "--"]).map(|s| s.trim().to_owned())
         })
         .transpose()?;
-    let mut blocker = if locked {
+    let path = Path::new(&tree.path);
+    let nested = registered.iter().map(|(tree, _)| tree).find(|other| {
+        let other_path = Path::new(&other.path);
+        other_path != path && other_path.starts_with(path)
+    });
+    let mut blocker = if let Some(nested) = nested {
+        let name = nested.branch.as_deref().unwrap_or(&nested.path);
+        Some(format!("Contains the worktree `{name}`. Remove it first."))
+    } else if locked {
         Some("This worktree is locked".into())
     } else if merged == Some(false) {
         Some("Merge this worktree into the default branch before removing it".into())
@@ -192,15 +211,15 @@ fn row(
 }
 
 pub fn list(cwd: &str, known: &[String]) -> Result<WorktreeCleanupReport> {
-    let (root, trees) = registered(cwd, known)?;
+    let RegisteredWorktrees { root, aura, all } = registered(cwd, known)?;
     let base = default_base_ref(&root);
     let remotes = remotes(&root)?;
     let default_branch = base
         .as_deref()
         .and_then(|b| default_branch_name(b, &remotes));
-    let worktrees = trees
+    let worktrees = aura
         .into_iter()
-        .map(|(tree, locked)| row(&root, base.as_deref(), default_branch, tree, locked))
+        .map(|(tree, locked)| row(&root, base.as_deref(), default_branch, tree, locked, &all))
         .collect::<Result<_>>()?;
     Ok(WorktreeCleanupReport {
         root,
@@ -215,8 +234,8 @@ pub fn remove(
     request: &WorktreeRemoval,
     known: &[String],
 ) -> Result<WorktreeRemovalResult> {
-    let (root, trees) = registered(cwd, known)?;
-    let (tree, locked) = trees
+    let RegisteredWorktrees { root, aura, all } = registered(cwd, known)?;
+    let (tree, locked) = aura
         .into_iter()
         .find(|(t, _)| t.path == request.path)
         .context("This path is no longer a registered Aura worktree in the repository")?;
@@ -225,7 +244,7 @@ pub fn remove(
     let default_branch = base
         .as_deref()
         .and_then(|b| default_branch_name(b, &remotes));
-    let current = row(&root, base.as_deref(), default_branch, tree, locked)?;
+    let current = row(&root, base.as_deref(), default_branch, tree, locked, &all)?;
     if current.head != request.head || current.branch != request.branch {
         bail!("The worktree's branch or commit changed. Refresh the list before removing it.");
     }
