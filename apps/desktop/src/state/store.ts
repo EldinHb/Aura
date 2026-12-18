@@ -461,6 +461,9 @@ function tabsPatch(st: AppState, next: T.TabsState): Partial<AppState> {
   return patch;
 }
 
+/** The client each session's history is being loaded from (see `loadTranscript`). */
+const loadingWith = new Map<string, RpcClient>();
+
 export const useStore = create<AppState>((set, get) => ({
   client: null,
   computer: LOCAL,
@@ -641,17 +644,35 @@ export const useStore = create<AppState>((set, get) => ({
     const st = get();
     const t = st.transcripts[id];
     const client = st.client;
-    if (!client || t?.loaded || t?.loading) return;
+    if (!client || t?.loaded) return;
+    // Loading on this client already; one a client before started is redone on this one.
+    if (t?.loading && loadingWith.get(id) === client) return;
     st.ensureTranscript(id);
     st.markLoading(id, true);
-    // An answer that comes after the window moved to another computer (or daemon) is the old one's: dropped.
+    loadingWith.set(id, client);
+    const done = () => {
+      if (loadingWith.get(id) !== client) return false;
+      loadingWith.delete(id);
+      return true;
+    };
+    // An answer that comes after the window moved to another client (a
+    // remount, another computer or daemon) is the old one's: dropped, and
+    // the history asked again of the client the window has now.
+    const dropped = () => {
+      if (!done() || !get().transcripts[id]?.loading) return;
+      get().markLoading(id, false);
+      get().loadTranscript(id);
+    };
     client
       .history(id)
       .then((events) => {
-        if (get().client === client) get().loadHistory(id, events);
+        if (get().client !== client) return dropped();
+        done();
+        get().loadHistory(id, events);
       })
       .catch((e) => {
-        if (get().client !== client) return;
+        if (get().client !== client) return dropped();
+        done();
         get().markLoading(id, false);
         get().toast(`history: ${e instanceof Error ? e.message : e}`, "error");
       });

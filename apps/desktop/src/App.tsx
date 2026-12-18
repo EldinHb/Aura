@@ -176,11 +176,14 @@ export default function App() {
     };
   }, []);
 
-  // Load history when a session is selected.
+  // Load history when a session is selected, and once the window has its
+  // client: the first session is selected, and the connection open, before
+  // the new client becomes the window's.
   const selectedId = selected?.id ?? null;
+  const client = useStore((s) => s.client);
   useEffect(() => {
     if (selectedId) useStore.getState().loadTranscript(selectedId);
-  }, [selectedId, connection]);
+  }, [selectedId, connection, client]);
 
   // The Dock badge (the title in a browser) counts what the inbox lists, like the top bar.
   // The main window owns the badge.
