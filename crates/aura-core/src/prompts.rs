@@ -441,14 +441,16 @@ pub struct EffectivePrompt {
     /// a session in the terminal view, whose agent keeps the prompt it was
     /// opened with.
     pub pending: bool,
-    /// The agent resumed a conversation that keeps the system prompt it
-    /// began with (ACP agents do), so this one reaches it only in a new
-    /// conversation.
+    /// The session's conversation keeps the system prompt it began with when
+    /// resumed (ACP agents do) and that one differs, so this one reaches the
+    /// agent only in a new conversation. Known from the prompt stored with
+    /// the conversation, whether or not its agent runs.
     pub new_conversation: bool,
 }
 
-/// The system prompt an agent was handed, with the model and effort it was
-/// filled in with.
+/// The system prompt a conversation was handed, with the model and effort
+/// it was filled in with. Kept per native conversation id, so whether the
+/// current prompt still matches does not depend on a running agent.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct DeliveredPrompt {
     pub text: String,
@@ -456,6 +458,10 @@ pub struct DeliveredPrompt {
     pub model: Option<String>,
     #[serde(default)]
     pub effort: Option<String>,
+    /// A resumed conversation keeps this prompt instead of taking a new one
+    /// (an ACP agent that can load or resume sessions).
+    #[serde(default)]
+    pub kept_on_resume: bool,
 }
 
 /// The parts joined with blank lines, as the agent gets them.

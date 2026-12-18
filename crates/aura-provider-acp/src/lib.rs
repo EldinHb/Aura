@@ -726,6 +726,20 @@ impl Driver for AcpDriver {
         self.fresh
     }
 
+    fn keeps_prompt_on_resume(&self) -> bool {
+        let resume = self
+            .caps
+            .get("sessionCapabilities")
+            .and_then(|c| c.get("resume"))
+            .is_some_and(Value::is_object);
+        let load = self
+            .caps
+            .get("loadSession")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        resume || load
+    }
+
     async fn send(&self, input: Input) -> Result<()> {
         let accepts_images = self
             .caps

@@ -72,6 +72,11 @@ pub trait Driver: Send + Sync {
     fn got_instructions(&self) -> bool {
         true
     }
+    /// Whether resuming this agent's conversation keeps the system prompt it
+    /// began with rather than taking the one it is started with.
+    fn keeps_prompt_on_resume(&self) -> bool {
+        false
+    }
 }
 
 #[async_trait]

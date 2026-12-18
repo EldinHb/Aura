@@ -53,6 +53,8 @@ pub trait WorktreeBackend: Send + Sync {
 
 /// Feature-record namespace of the group registry, keyed by group name.
 const GROUPS: &str = "groups";
+/// Setting key prefix of the prompt a native conversation was handed.
+const CONVERSATION_PROMPT: &str = "conversation_prompt:";
 
 #[derive(Default)]
 struct Runtime {
@@ -79,9 +81,10 @@ struct Runtime {
     /// of an older one (a process stopped while a new one started) are
     /// dropped: its exit must not clear the new driver or its state.
     generation: u64,
-    /// The system prompt the session's agent was last handed, with the
-    /// model and effort it was filled in with. An agent that resumed a
-    /// conversation keeps the one that conversation began with.
+    /// The system prompt the session's conversation was last handed, with
+    /// the model and effort it was filled in with. An agent that resumed a
+    /// conversation keeps the one that conversation began with. Also kept
+    /// in the store by native id (see `conversation_prompt`).
     delivered: Option<crate::prompts::DeliveredPrompt>,
     /// The agent in `driver` resumed a conversation and was not handed the
     /// system prompt (see `Driver::got_instructions`).
@@ -738,26 +741,27 @@ impl Manager {
         let s = self.get_session(id)?;
         let parts = self.prompt_parts(&s)?;
         let text = crate::prompts::join(&parts);
-        // Whether the running agent has another prompt, and whether it kept
-        // its conversation's. Compared with the prompt filled in with the
+        // Whether the conversation has another prompt, and whether resuming
+        // it keeps that one. Compared with the prompt filled in with the
         // model and effort it was delivered with: an alias the agent later
         // reports by its full id is no change.
-        let running = match self.inner.runtimes.lock().get(id) {
-            Some(rt) if s.mode == SessionMode::Structured && rt.driver.is_some() => {
-                Some((rt.delivered.clone(), rt.kept_prompt))
-            }
-            _ => None,
+        let (running, kept, live) = match self.inner.runtimes.lock().get(id) {
+            Some(rt) if rt.driver.is_some() => (true, rt.kept_prompt, rt.delivered.clone()),
+            Some(rt) => (false, false, rt.delivered.clone()),
+            None => (false, false, None),
         };
-        let (pending, new_conversation) = match running {
-            Some((Some(d), kept)) => {
+        let delivered = live.or_else(|| self.conversation_prompt(&s));
+        let (pending, new_conversation) = match delivered {
+            Some(d) if s.mode == SessionMode::Structured => {
                 let mut then = s.clone();
                 then.model = d.model.clone();
                 then.effort = d.effort.clone();
                 let other = crate::prompts::join(&self.prompt_parts(&then)?) != d.text;
-                (other, other && kept)
+                // Running on a resumed conversation, or one that a restart resumes.
+                let keeps = (running && kept) || d.kept_on_resume;
+                (other && running, other && keeps)
             }
-            Some((None, kept)) => (true, kept),
-            None => (false, false),
+            _ => (false, false),
         };
         Ok(crate::prompts::EffectivePrompt {
             parts,
@@ -765,6 +769,36 @@ impl Manager {
             pending,
             new_conversation,
         })
+    }
+
+    /// The prompt the session's conversation was handed, as stored by its
+    /// native id.
+    fn conversation_prompt(&self, s: &Session) -> Option<crate::prompts::DeliveredPrompt> {
+        let native = s.native_id.as_deref()?;
+        let raw = self
+            .inner
+            .store
+            .get_setting(&format!("{CONVERSATION_PROMPT}{native}"))
+            .ok()??;
+        serde_json::from_str(&raw).ok()
+    }
+
+    /// Store the prompt session `id`'s running agent was handed with its
+    /// conversation `native`, when it was handed one.
+    fn keep_conversation_prompt(&self, id: &str, native: &str) {
+        let delivered = match self.inner.runtimes.lock().get(id) {
+            Some(rt) if !rt.kept_prompt => rt.delivered.clone(),
+            _ => None,
+        };
+        let Some(d) = delivered else { return };
+        let stored = serde_json::to_string(&d).map_err(anyhow::Error::from).and_then(|v| {
+            self.inner
+                .store
+                .set_setting(&format!("{CONVERSATION_PROMPT}{native}"), &v)
+        });
+        if let Err(e) = stored {
+            tracing::warn!("could not keep the prompt of conversation {native}: {e}");
+        }
     }
 
     /// The session as handed to its provider: with the system prompt and MCP
@@ -2042,8 +2076,11 @@ impl Manager {
                                 text,
                                 model: s.model.clone(),
                                 effort: s.effort.clone(),
+                                kept_on_resume: driver.keeps_prompt_on_resume(),
                             }
                         });
+                    } else if rt.delivered.is_none() {
+                        rt.delivered = self.conversation_prompt(&s);
                     }
                     Ok(())
                 }
@@ -2052,6 +2089,9 @@ impl Manager {
         if let Err(why) = kept {
             let _ = driver.stop().await;
             bail!("{why}");
+        }
+        if let Some(native) = s.native_id.as_deref() {
+            self.keep_conversation_prompt(id, native);
         }
         let _ = self.update_session(id, |x| {
             if x.status == SessionStatus::Exited || x.status == SessionStatus::Error {
@@ -2218,6 +2258,9 @@ impl Manager {
             if let Err(e) = self.forget_limit(&sid) {
                 tracing::warn!("could not clear usage limit: {e}");
             }
+        }
+        if let Event::NativeId { native_id, .. } = &ev {
+            self.keep_conversation_prompt(&sid, native_id);
         }
         self.attach_staged(&mut ev);
         // Bookkeeping only: it must not touch the session row, which would

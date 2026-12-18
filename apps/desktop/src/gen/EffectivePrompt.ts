@@ -21,8 +21,9 @@ text: string,
  */
 pending: boolean, 
 /**
- * The agent resumed a conversation that keeps the system prompt it
- * began with (ACP agents do), so this one reaches it only in a new
- * conversation.
+ * The session's conversation keeps the system prompt it began with when
+ * resumed (ACP agents do) and that one differs, so this one reaches the
+ * agent only in a new conversation. Known from the prompt stored with
+ * the conversation, whether or not its agent runs.
  */
 new_conversation: boolean, };
