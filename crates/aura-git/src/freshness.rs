@@ -49,6 +49,9 @@ static RECENT_FETCHES: LazyLock<parking_lot::Mutex<HashMap<(String, String), Fet
 pub struct BaseStatus {
     pub upstream: String,
     pub behind: u32,
+    /// Commits on the session's branch that the base does not have. With
+    /// `behind` too the two diverged and Update cannot fast-forward.
+    pub ahead: u32,
 }
 
 fn head_branch(cwd: &str) -> Option<String> {
@@ -347,15 +350,11 @@ pub fn status(cwd: &str, worktree: Option<&aura_core::WorktreeInfo>) -> Result<O
     if symbolic_ref(cwd, &base).is_none() {
         return Ok(None);
     }
-    let behind = git(
-        cwd,
-        &["rev-list", "--count", &format!("HEAD..{base}"), "--"],
-    )?
-    .trim()
-    .parse()?;
+    let (ahead, behind) = ahead_behind(cwd, &base)?;
     Ok(Some(BaseStatus {
         upstream: base.trim_start_matches("refs/remotes/").to_owned(),
         behind,
+        ahead,
     }))
 }
 
@@ -378,8 +377,8 @@ pub async fn fetch_session_base(
     fetch_recent(&root, common, &remote, why).await
 }
 
-pub fn fast_forward(cwd: &str, worktree: Option<&aura_core::WorktreeInfo>) -> Result<()> {
-    let base = session_base(cwd, worktree).context("This session has no remote-tracking base")?;
+/// Commits HEAD has that `base` lacks, and the other way round.
+fn ahead_behind(cwd: &str, base: &str) -> Result<(u32, u32)> {
     let counts = git(
         cwd,
         &[
@@ -394,10 +393,16 @@ pub fn fast_forward(cwd: &str, worktree: Option<&aura_core::WorktreeInfo>) -> Re
         .trim()
         .split_once('\t')
         .context("Unexpected git commit counts")?;
-    if behind == "0" {
+    Ok((ahead.trim().parse()?, behind.trim().parse()?))
+}
+
+pub fn fast_forward(cwd: &str, worktree: Option<&aura_core::WorktreeInfo>) -> Result<()> {
+    let base = session_base(cwd, worktree).context("This session has no remote-tracking base")?;
+    let (ahead, behind) = ahead_behind(cwd, &base)?;
+    if behind == 0 {
         return Ok(());
     }
-    if ahead != "0" {
+    if ahead != 0 {
         bail!(
             "Your branch and {} have diverged. Git cannot fast-forward this branch.",
             crate::cleanup::base_label(&base)

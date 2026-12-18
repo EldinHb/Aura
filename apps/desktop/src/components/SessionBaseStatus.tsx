@@ -64,9 +64,20 @@ export function SessionBaseStatus({ id, opened }: { id: string; opened?: { curre
     }
   };
 
+  const commits = (n: number) => `${n} ${n === 1 ? "commit" : "commits"}`;
+  // Diverged: a fast-forward cannot work, so say why instead of offering it.
+  if (status.ahead > 0) {
+    return (
+      <div className="session-base-status">
+        <span className="chip warn">{commits(status.behind)} behind, {commits(status.ahead)} ahead of {status.upstream}</span>
+        <span className="dim">This branch and {status.upstream} have diverged, so Aura cannot fast-forward it. Merge or rebase it yourself.</span>
+      </div>
+    );
+  }
+
   return (
     <div className="session-base-status">
-      <span className="chip warn">{status.behind} {status.behind === 1 ? "commit" : "commits"} behind {status.upstream}</span>
+      <span className="chip warn">{commits(status.behind)} behind {status.upstream}</span>
       <button type="button" className="btn small" data-hint disabled={busy} onClick={() => void update()}>
         {busy ? "Updating…" : "Update"}
       </button>
