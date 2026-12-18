@@ -70,6 +70,54 @@ holds; L2 depends on the agent's shell, as for Codex.
 9. **Wrap-up delivery:** Claude and Codex get the 80 % message mid-turn
    (Claude: a user message on stdin; Codex: `turn/steer`); ACP at turn end.
 
+## Live check through the daemon (2026-12-19)
+
+A debug `aurad` on `/tmp/airlock-e2e/data` (no mods), a throwaway repo with
+an `https://airlock-trial.invalid/` origin (`airlock.hosts` set to it) and a
+local bare remote:
+
+- **Claude** (haiku, `bypassPermissions`) asked to run `git push origin
+  main`, `/usr/bin/git push local main` and `./push.sh` (a script that
+  pushes): the hook staged the first two (`claude_hook`, warnings
+  `default_branch`, `old_sha_unknown`); the script's push hit the `git` shim
+  (exit 75) and matched the first staged action (same fingerprint, no second
+  card). Nothing reached the remote.
+- `airlock.confirm` over the CLI's token: refused, `data.code = not_window`.
+- `airlock.decline` with a note: the agent got `[Aura] Airlock … The user
+  declined Push main → origin. Note: …` when free, and tried a feature
+  branch instead, which was staged again.
+- **Codex** (`workspace-write`, `on-request`): inside the sandbox `git` and
+  `gh` resolve to the shims (non-login `zsh -c`), `AURA_SESSION_ID` is the
+  session's; `git push` printed the marker (the daemon is unreachable there)
+  and the daemon staged it from the command output (`output_marker`).
+
+Confirm and the receipt run are covered by
+`crates/aura-core/tests/airlock.rs` (a real push to a local bare remote).
+
+## Other decisions in the build
+
+- **Confirmed git commands run hardened**: `core.hooksPath=/dev/null`,
+  `core.fsmonitor=`, `protocol.ext.allow=never`. The repository is the
+  agent's, and the push runs with the user's credentials outside any
+  sandbox, so repository hooks (a `pre-push` too) do not run there. The
+  repository's other config (`core.sshCommand`, credential helpers) is still
+  read by git.
+- **Pushes run by sha** with `--force-with-lease=<ref>:<remote sha>` for a
+  force or delete when the remote's sha is known, so nothing lands that the
+  card did not show; `gh pr create --fill` and `--body-file` run spelled out.
+- **Own-branch pushes** (`allow_own_branch_push`) are let through only when
+  not forced and deleting nothing; Aura runs them and keeps a receipt.
+- **A wrong fingerprint on confirm** marks the action stale (as a change in
+  the repository does); the card re-stages.
+- **`gh api graphql`** is gated only for a mutation (`-f query=mutation …`)
+  or `--input`; queries are reads.
+- **Envelope defaults** (`envelope.default_usd`, `envelope.default_minutes`)
+  are not applied by the daemon: the new-session dialog prefills its Cap
+  field from them and calls `envelope.set`.
+- **Collisions** read worktrees with git hardened as above plus
+  `--no-ext-diff --no-textconv`, as Aura's local git views do; unlike the
+  remote-device views they do not avoid clean filters.
+
 ## Coverage that stays out
 
 `curl` or other HTTP clients writing to GitHub; MCP servers not named
