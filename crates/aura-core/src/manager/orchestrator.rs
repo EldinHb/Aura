@@ -651,7 +651,11 @@ impl Manager {
         provider: ProviderKind,
         sandbox: Option<&str>,
     ) -> Result<()> {
-        let own = orch.permission_mode.as_deref().unwrap_or("default");
+        let own = if orch.sandbox_mode.as_deref() == Some("read-only") {
+            "read-only"
+        } else {
+            orch.permission_mode.as_deref().unwrap_or("default")
+        };
         if permission_rank(requested, provider, sandbox).unwrap_or(5)
             > permission_rank(own, orch.provider, orch.sandbox_mode.as_deref()).unwrap_or(0)
             && self.get_setting(ALLOW_UNATTENDED_WORKERS)?.as_deref() != Some("true")
