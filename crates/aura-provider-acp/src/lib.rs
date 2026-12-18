@@ -208,6 +208,9 @@ pub struct AcpDriver {
     prompts: mpsc::UnboundedSender<Input>,
     /// `agentCapabilities` from `initialize`.
     caps: Value,
+    /// A new conversation, which gets the system prompt; a resumed one keeps
+    /// the one it began with.
+    fresh: bool,
     life: Arc<AtomicU8>,
     /// Dropping it kills the agent and everything it started.
     group: Mutex<Option<aura_core::process::ProcessGroup>>,
@@ -385,6 +388,7 @@ impl AcpDriver {
             mapper,
             prompts,
             caps,
+            fresh,
             life,
             group: Mutex::new(group),
         };
@@ -718,6 +722,10 @@ impl AcpDriver {
 
 #[async_trait]
 impl Driver for AcpDriver {
+    fn got_instructions(&self) -> bool {
+        self.fresh
+    }
+
     async fn send(&self, input: Input) -> Result<()> {
         let accepts_images = self
             .caps

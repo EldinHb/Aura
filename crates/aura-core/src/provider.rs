@@ -66,6 +66,12 @@ pub trait Driver: Send + Sync {
     }
     /// Stop the underlying process. The session remains resumable via its native id.
     async fn stop(&self) -> Result<()>;
+    /// Whether the agent got `Session::instructions` when it started. Not so
+    /// for one that resumed a conversation which keeps the system prompt it
+    /// began with, such as an ACP agent's.
+    fn got_instructions(&self) -> bool {
+        true
+    }
 }
 
 #[async_trait]

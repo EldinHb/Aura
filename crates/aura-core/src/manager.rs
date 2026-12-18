@@ -77,6 +77,12 @@ struct Runtime {
     /// of an older one (a process stopped while a new one started) are
     /// dropped: its exit must not clear the new driver or its state.
     generation: u64,
+    /// The system prompt the session's agent was last handed. An agent that
+    /// resumed a conversation keeps the one that conversation began with.
+    started_with: Option<String>,
+    /// The agent in `driver` resumed a conversation and was not handed the
+    /// system prompt (see `Driver::got_instructions`).
+    kept_prompt: bool,
     /// The session is being deleted: an agent that finishes starting
     /// meanwhile is stopped rather than kept.
     deleting: bool,
@@ -346,6 +352,45 @@ impl Manager {
         v
     }
 
+    /// Installed agents as (agent key, name): `claude`, `codex`, `acp:<id>`.
+    fn installed_agents(&self) -> Vec<(String, String)> {
+        let mut out = vec![];
+        for p in self.inner.providers.values() {
+            let info = p.info();
+            match info.kind {
+                ProviderKind::Claude | ProviderKind::Codex if info.available => {
+                    out.push((info.kind.as_str().to_string(), info.display_name))
+                }
+                ProviderKind::Acp => out.extend(
+                    info.agents
+                        .into_iter()
+                        .filter(|a| a.available)
+                        .map(|a| (format!("acp:{}", a.id), a.display_name)),
+                ),
+                _ => {}
+            }
+        }
+        out
+    }
+
+    /// The global instruction files of the installed agents.
+    pub fn agent_files(&self) -> Result<Vec<crate::agent_files::AgentFile>> {
+        let env = crate::agent_files::Env::from_process().context("no home directory")?;
+        crate::agent_files::list(&env, &self.installed_agents())
+    }
+
+    /// Save agent instruction file `id` (see [`crate::agent_files::write`]).
+    pub fn save_agent_file(
+        &self,
+        id: &str,
+        content: &str,
+        expected: Option<&str>,
+        force: bool,
+    ) -> Result<crate::agent_files::AgentFileSaved> {
+        let env = crate::agent_files::Env::from_process().context("no home directory")?;
+        crate::agent_files::write(&env, &self.installed_agents(), id, content, expected, force)
+    }
+
     pub fn provider(&self, kind: ProviderKind) -> Result<Arc<dyn Provider>> {
         self.inner
             .providers
@@ -495,6 +540,21 @@ impl Manager {
         Ok(stored.view())
     }
 
+    /// Replace the behaviours (see [`crate::prompts::Stored::set_behaviours`]).
+    pub async fn set_behaviours(
+        &self,
+        behaviours: Vec<crate::prompts::Behaviour>,
+    ) -> Result<SystemPrompts> {
+        let mut stored = self.stored_prompts()?;
+        stored.set_behaviours(behaviours)?;
+        self.inner.store.set_setting(
+            crate::prompts::SETTING_KEY,
+            &serde_json::to_string(&stored)?,
+        )?;
+        self.restart_idle_agents(|_| true).await;
+        Ok(stored.view())
+    }
+
     /// Set a session's own prompt.
     pub async fn set_session_prompt(&self, id: &str, prompt: Option<String>) -> Result<Session> {
         self.update_session(id, |s| {
@@ -524,21 +584,28 @@ impl Manager {
         Ok(self.stored_load_balancer()?.view())
     }
 
-    /// Save the load balancer. When that changes what orchestrators are told,
-    /// idle ones restart with it on their next message.
+    /// Save the load balancer. Idle agents whose system prompt that changes
+    /// restart with the new one on their next message.
     pub async fn set_load_balancer(
         &self,
         update: crate::LoadBalancerUpdate,
     ) -> Result<crate::LoadBalancer> {
-        let before = self.stored_load_balancer().ok().and_then(|lb| lb.prompt());
+        let before = self.load_balancer_for_prompts();
         let stored = crate::load_balancer::Stored::from(update);
         self.inner.store.set_setting(
             crate::load_balancer::SETTING_KEY,
             &serde_json::to_string(&stored)?,
         )?;
-        if stored.prompt() != before {
-            self.restart_idle_agents(|s| s.orchestrator).await;
-        }
+        // Orchestrators get its prompt, and any prompt may hold a
+        // `load_balancer` condition: restart those it changes, everything
+        // else held the same.
+        let prompt = |s: &Session, lb: Option<&crate::load_balancer::Stored>| {
+            self.prompt_parts_with(s, lb)
+                .map(|p| crate::prompts::join(&p))
+                .ok()
+        };
+        self.restart_idle_agents(|s| prompt(s, before.as_ref()) != prompt(s, Some(&stored)))
+            .await;
         Ok(stored.view())
     }
 
@@ -573,13 +640,33 @@ impl Manager {
         }
     }
 
-    /// The system prompt a session's agent starts with.
-    pub fn instructions_for(&self, s: &Session) -> Result<String> {
+    /// The system prompt a session's agent starts with, part by part. The
+    /// one place it is put together: [`Self::instructions_for`], which every
+    /// start goes through, joins these parts.
+    pub fn prompt_parts(&self, s: &Session) -> Result<Vec<crate::prompts::PromptPart>> {
+        self.prompt_parts_with(s, self.load_balancer_for_prompts().as_ref())
+    }
+
+    /// The load balancer as prompts see it: unreadable settings leave it off
+    /// rather than an agent without a prompt.
+    fn load_balancer_for_prompts(&self) -> Option<crate::load_balancer::Stored> {
+        self.stored_load_balancer()
+            .inspect_err(|e| tracing::warn!("load balancer: {e:#}"))
+            .ok()
+    }
+
+    /// [`Self::prompt_parts`] with the load balancer set to `lb`.
+    fn prompt_parts_with(
+        &self,
+        s: &Session,
+        lb: Option<&crate::load_balancer::Stored>,
+    ) -> Result<Vec<crate::prompts::PromptPart>> {
+        use crate::prompts::PromptSource;
         let stored = self.stored_prompts()?;
-        let global = stored
-            .global
-            .as_deref()
-            .unwrap_or(crate::prompts::DEFAULT_GLOBAL_PROMPT);
+        let (global, source) = match stored.global.as_deref() {
+            Some(g) => (g, PromptSource::User),
+            None => (crate::prompts::DEFAULT_GLOBAL_PROMPT, PromptSource::Default),
+        };
         let key = crate::prompts::agent_key(s);
         let info = self.provider(s.provider).map(|p| p.info()).ok();
         let name = match (s.provider, &info) {
@@ -592,15 +679,74 @@ impl Manager {
             (_, Some(i)) => i.display_name.clone(),
             (_, None) => s.provider.as_str().to_string(),
         };
-        let composed = crate::prompts::compose(
+        let ctx = self.prompt_context(s, lb);
+        // A specialist's own kinds of work come first.
+        let main = s
+            .specialist_id
+            .as_deref()
+            .map_or(&[][..], crate::specialists::behaviours_of);
+        let behaviours = crate::prompts::behaviours_text(&stored.behaviours(), main, &ctx);
+        let mut parts = crate::prompts::user_parts(
             global,
+            source,
             stored.agents.get(&key).map(String::as_str),
+            &behaviours,
             s,
             &name,
+            &ctx,
         );
-        Ok(match self.orchestration_prompt(s) {
-            Some(extra) => format!("{composed}\n\n{extra}"),
-            None => composed,
+        parts.extend(
+            self.orchestration_parts(s, lb)
+                .into_iter()
+                .filter(|p| !p.text.trim().is_empty()),
+        );
+        Ok(parts)
+    }
+
+    /// What the conditions in the user's prompts are evaluated against for
+    /// `s`, with the load balancer set to `lb`.
+    fn prompt_context(
+        &self,
+        s: &Session,
+        lb: Option<&crate::load_balancer::Stored>,
+    ) -> crate::prompts::PromptContext {
+        crate::prompts::PromptContext {
+            orchestrator: s.orchestrator,
+            worker: !s.orchestrator
+                && s.orchestrator_id
+                    .as_deref()
+                    .is_some_and(|id| self.get_session(id).is_ok()),
+            feature_owner: s.orchestrator && s.feature_owner,
+            load_balancer: lb.is_some_and(|lb| lb.enabled),
+            agent: crate::prompts::agent_key(s),
+        }
+    }
+
+    /// The system prompt a session's agent starts with.
+    pub fn instructions_for(&self, s: &Session) -> Result<String> {
+        Ok(crate::prompts::join(&self.prompt_parts(s)?))
+    }
+
+    /// The system prompt session `id`'s agent starts with, part by part, and
+    /// whether it differs from the one its running agent started with.
+    pub fn effective_prompt(&self, id: &str) -> Result<crate::prompts::EffectivePrompt> {
+        let s = self.get_session(id)?;
+        let parts = self.prompt_parts(&s)?;
+        let text = crate::prompts::join(&parts);
+        // Whether the running agent has another prompt, and whether it kept
+        // its conversation's.
+        let (pending, new_conversation) = match self.inner.runtimes.lock().get(id) {
+            Some(rt) if s.mode == SessionMode::Structured && rt.driver.is_some() => {
+                let other = rt.started_with.as_deref() != Some(text.as_str());
+                (other, other && rt.kept_prompt)
+            }
+            _ => (false, false),
+        };
+        Ok(crate::prompts::EffectivePrompt {
+            parts,
+            text,
+            pending,
+            new_conversation,
         })
     }
 
@@ -1112,11 +1258,28 @@ impl Manager {
         name: &str,
         params: serde_json::Value,
     ) -> Result<serde_json::Value> {
+        // Like a message: the agent is not stopped under an action that
+        // starts a turn while it is on its way to it. Others (rename,
+        // account, ...) start none, so they would keep it from ever counting
+        // as quiet.
+        let starts_turn = matches!(name, "compact" | "review" | "slash");
         let driver = {
             let _gate = self.gate(id).await;
-            self.ensure_driver(id, false, &[]).await?
+            let driver = self.ensure_driver(id, false, &[]).await?;
+            if starts_turn {
+                if let Some(rt) = self.inner.runtimes.lock().get_mut(id) {
+                    rt.awaiting_turn = Some(std::time::Instant::now());
+                }
+            }
+            driver
         };
-        driver.action(name, params).await
+        let done = driver.action(name, params).await;
+        if starts_turn && done.is_err() {
+            if let Some(rt) = self.inner.runtimes.lock().get_mut(id) {
+                rt.awaiting_turn = None;
+            }
+        }
+        done
     }
 
     /// Dismiss the notices of one session, or of every session when `id` is None.
@@ -1841,6 +2004,10 @@ impl Manager {
                     Err("another agent was started for the session meanwhile")
                 } else {
                     rt.driver = Some(driver.clone());
+                    rt.kept_prompt = !driver.got_instructions();
+                    if !rt.kept_prompt {
+                        rt.started_with = s.instructions.clone();
+                    }
                     Ok(())
                 }
             }

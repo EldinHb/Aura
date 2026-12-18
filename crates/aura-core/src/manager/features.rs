@@ -12,6 +12,7 @@ use crate::autonomy::{self, Autonomy, AutonomyLevel, Checkpoint};
 use crate::event::*;
 use crate::features::*;
 use crate::meetings::{self, MeetingMode, MeetingSettings};
+use crate::prompts::{PromptPart, PromptSource};
 use crate::specialists::{self, Specialist, SpecialistInput};
 use crate::types::*;
 use anyhow::{anyhow, bail, Context, Result};
@@ -326,20 +327,22 @@ impl Manager {
     /// The section of a hired worker's system prompt that makes it its
     /// specialist: as the specialist is now, or as it was when hired when it
     /// is gone.
-    pub(super) fn specialist_prompt(&self, worker: &Session) -> Option<String> {
+    pub(super) fn specialist_part(&self, worker: &Session) -> Option<PromptPart> {
+        let part = |name: &str, role: &str, instructions: &str| {
+            PromptPart::new(
+                format!("Specialist · {}", name.trim()),
+                PromptSource::Specialist,
+                specialists::worker_section(name, role, instructions),
+            )
+        };
         let id = worker.specialist_id.as_deref()?;
         if let Ok(s) = self.specialist(id, Some(&self.project_root(&worker.cwd))) {
-            return Some(specialists::worker_section(
-                &s.name,
-                &s.role,
-                &s.instructions,
-            ));
+            return Some(part(&s.name, &s.role, &s.instructions));
         }
         let owner = worker.orchestrator_id.as_deref()?;
         let feature = self.feature(owner).ok()?;
         let m = feature.member(&worker.id)?;
-        (!m.instructions.trim().is_empty())
-            .then(|| specialists::worker_section(&m.name, &m.role, &m.instructions))
+        (!m.instructions.trim().is_empty()).then(|| part(&m.name, &m.role, &m.instructions))
     }
 
     // ----------------------------------------------------------------- team

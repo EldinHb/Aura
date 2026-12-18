@@ -16,6 +16,10 @@ import { AcpApprovals } from "./AcpApprovals";
 import { SpecialistsTab } from "./SpecialistsTab";
 import { RemoteTab } from "./RemoteTab";
 import { AutonomyPicker } from "../AutonomyPicker";
+import { PREVIEW_CONTEXTS } from "../PromptConditions";
+import { PromptEditor } from "./PromptEditor";
+import { BehavioursSection } from "./BehavioursSection";
+import { AgentFilesSection } from "./AgentFilesSection";
 import { checkForUpdates, useUpdates } from "../../features/updates/updates";
 import { cssLayersSupported, isBuiltinTheme, NO_LAYERS_NOTE, resolveTheme, useThemes } from "../../state/themes";
 import { openApprovalPrompt } from "../../mods/ApprovalDialog";
@@ -615,12 +619,19 @@ function PromptsTab() {
     for (const key of Object.keys(prompts?.agents ?? {})) if (!out.some((a) => a.key === key)) out.push({ key, name: key });
     return out;
   }, [providers, prompts]);
+  const [contextId, setContextId] = useState(PREVIEW_CONTEXTS[0].id);
+  const preview = PREVIEW_CONTEXTS.find((c) => c.id === contextId) ?? PREVIEW_CONTEXTS[0];
+  const [agentPick, setPreviewAgent] = useState<string | null>(null);
+  const previewAgent = agentPick ?? agents[0]?.key ?? "claude";
+  /** Whether it saved; a failure is toasted. */
   const run = async (f: () => Promise<SystemPrompts>, done: string) => {
     try {
       setPrompts(await f());
       toast(done);
+      return true;
     } catch (e) {
       toast(e instanceof Error ? e.message : String(e), "error");
+      return false;
     }
   };
   if (error) return <div className="err-text">{error}</div>;
@@ -630,11 +641,31 @@ function PromptsTab() {
       <p className="dim prompt-help">
         Every agent Aura starts gets the global prompt, then a short note asking for markdown replies (so links, file paths and images work), then its agent's prompt, then the session's own (set from the inspector or <span className="mono">⌘K</span> → Session system prompt). <span className="mono">{"{{agent}}"}</span>, <span className="mono">{"{{model}}"}</span> and <span className="mono">{"{{effort}}"}</span> are filled in when the agent starts. Idle agents restart with a changed prompt on their next message.
       </p>
+      <details className="prompt-syntax" data-hint>
+        <summary>Conditional sections</summary>
+        <p className="dim prompt-help">
+          Wrap text in <span className="mono">{"{{#if orchestrator}}…{{/if}}"}</span> to add it only for such sessions, or in <span className="mono">{"{{#unless load_balancer}}…{{/unless}}"}</span> to leave it out for them. Blocks nest, and a tag alone on its line takes the line with it. Conditions: <span className="mono">orchestrator</span> (feature owners too), <span className="mono">worker</span>, <span className="mono">feature_owner</span>, <span className="mono">load_balancer</span> (the load balancer is on) and <span className="mono">agent=&lt;key&gt;</span> (<span className="mono">claude</span>, <span className="mono">codex</span> or an ACP agent's id). A block with a condition Aura does not know stays in the prompt as written. Conditions are evaluated before the placeholders are filled in.
+        </p>
+        <pre className="prompt-example">{"{{#if orchestrator}}\n{{#unless load_balancer}}\nAsk me which model and effort each worker uses.\n{{/unless}}\n{{/if}}"}</pre>
+      </details>
+      <div className="prompt-preview-as">
+        <label htmlFor="prompt-preview-context">Preview as</label>
+        <select id="prompt-preview-context" value={preview.id} onChange={(e) => setContextId(e.target.value)}>
+          {PREVIEW_CONTEXTS.map((c) => <option key={c.id} value={c.id}>{c.label}</option>)}
+        </select>
+        <label htmlFor="prompt-preview-agent">on</label>
+        <select id="prompt-preview-agent" value={previewAgent} onChange={(e) => setPreviewAgent(e.target.value)}>
+          {agents.map((a) => <option key={a.key} value={a.key}>{a.name}</option>)}
+        </select>
+        <span className="dim">Prompts with conditional sections show a preview below them.</span>
+      </div>
       <PromptEditor
         key={`global:${prompts.global}`}
         label={prompts.global_is_default ? "Global · Aura's default" : "Global"}
         initial={prompts.global}
         autofocus
+        context={{ ...preview.context, agent: previewAgent }}
+        previewLabel={`${preview.label} on ${agents.find((a) => a.key === previewAgent)?.name ?? previewAgent}`}
         onSave={(v) => run(() => client.setGlobalPrompt(v), "Global prompt saved")}
         extra={!prompts.global_is_default && (
           <button type="button" className="btn small" data-hint onClick={() => void run(() => client.setGlobalPrompt(null), "Global prompt reset to Aura's default")}>Reset to default</button>
@@ -646,44 +677,18 @@ function PromptsTab() {
           label={a.name}
           initial={prompts.agents[a.key] ?? ""}
           placeholder={`Only for ${a.name} sessions`}
+          context={{ ...preview.context, agent: a.key }}
+          previewLabel={preview.label}
           onSave={(v) => run(() => client.setAgentPrompt(a.key, v.trim() ? v : null), `${a.name} prompt saved`)}
         />
       ))}
-    </div>
-  );
-}
-
-function PromptEditor({ label, initial, placeholder, autofocus, rows, onSave, extra }: { label: string; initial: string; placeholder?: string; autofocus?: boolean; rows?: number; onSave: (v: string) => Promise<void>; extra?: React.ReactNode }) {
-  const [value, setValue] = useState(initial);
-  const dirty = value !== initial;
-  return (
-    <div className="field prompt-field">
-      <label>{label}</label>
-      <textarea
-        className="prompt-input"
-        rows={rows ?? (label.startsWith("Global") ? 10 : 3)}
-        data-autofocus={autofocus || undefined}
-        placeholder={placeholder}
-        value={value}
-        onChange={(e) => setValue(e.target.value)}
-        onKeyDown={(e) => {
-          if (e.key === "Enter" && (e.metaKey || e.ctrlKey) && dirty) {
-            e.preventDefault();
-            e.stopPropagation();
-            void onSave(value);
-          }
-        }}
+      <BehavioursSection
+        behaviours={prompts.behaviours}
+        context={{ ...preview.context, agent: previewAgent }}
+        previewLabel={`${preview.label} on ${agents.find((a) => a.key === previewAgent)?.name ?? previewAgent}`}
+        onSave={(list, done) => run(() => client.setBehaviours(list), done)}
       />
-      <div className="prompt-actions">
-        {extra}
-        <span style={{ flex: 1 }} />
-        {dirty && (
-          <>
-            <button type="button" className="btn small" data-hint onClick={() => setValue(initial)}>Discard</button>
-            <button type="button" className="btn small primary" data-hint onClick={() => void onSave(value)}>Save <kbd>⌘↩</kbd></button>
-          </>
-        )}
-      </div>
+      <AgentFilesSection />
     </div>
   );
 }

@@ -15,6 +15,12 @@ import type {
   SearchHit,
   Session,
   SystemPrompts,
+  AgentFile,
+  AgentFileSaved,
+  Behaviour,
+  EffectivePrompt,
+  PromptContext,
+  RenderedPrompt,
   LoadBalancer,
   LoadBalancerUpdate,
   SessionMode,
@@ -292,6 +298,18 @@ export class RpcClient {
   setAgentPrompt(agent: string, prompt: string | null) {
     return this.call<SystemPrompts>("prompts.set_agent", { agent, prompt });
   }
+  /** Replaces every behaviour; built-in ones left out go back to empty. */
+  setBehaviours(behaviours: Behaviour[]) {
+    return this.call<SystemPrompts>("prompts.set_behaviours", { behaviours });
+  }
+  /** The global instruction files of the installed agents (`~/.claude/CLAUDE.md` and so on). */
+  agentFiles() {
+    return this.call<AgentFile[]>("agent_files.list");
+  }
+  /** Save agent instruction file `id`. `expected` is the text as loaded (`null`: it did not exist); unless `force`, a file changed on disk since is not written. */
+  saveAgentFile(id: string, content: string, expected: string | null, force = false) {
+    return this.call<AgentFileSaved>("agent_files.write", { id, content, expected, force });
+  }
   loadBalancer() {
     return this.call<LoadBalancer>("load_balancer.get");
   }
@@ -377,9 +395,13 @@ export class RpcClient {
   projects() {
     return this.call<Project[]>("orchestrator.projects");
   }
-  /** The complete system prompt the session's agent starts with. */
+  /** The complete system prompt the session's agent starts with, part by part. */
   effectivePrompt(id: string) {
-    return this.call<string>("prompts.preview", { id });
+    return this.call<EffectivePrompt>("prompts.effective", { id });
+  }
+  /** A prompt being written, with its conditional blocks evaluated for `context`, and what is wrong with them. */
+  renderPrompt(text: string, context: PromptContext) {
+    return this.call<RenderedPrompt>("prompts.render", { text, context });
   }
   setGroup(id: string, group: string | null) {
     return this.call<Session>("session.set_group", { id, group });

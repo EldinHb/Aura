@@ -47,11 +47,18 @@ struct Knob {
     /// The user message is shown, then writing the prompt fails, as when
     /// Claude's or an ACP agent's pipe breaks.
     fail_after_echo: bool,
+    /// Agents resume their conversation with the system prompt it began
+    /// with, as ACP agents do.
+    keeps_prompt: bool,
 }
 type Knobs = Arc<Mutex<Knob>>;
 
 #[async_trait::async_trait]
 impl Driver for FakeDriver {
+    fn got_instructions(&self) -> bool {
+        !self.knobs.lock().keeps_prompt
+    }
+
     async fn send(&self, input: Input) -> anyhow::Result<()> {
         self.calls.lock().push(format!("send:{}", input.text));
         if self.knobs.lock().no_echo {
@@ -3405,7 +3412,8 @@ async fn feature_owners_get_their_tools_and_prompt_and_plain_orchestrators_keep_
                 aura_core::prompts::DEFAULT_GLOBAL_PROMPT,
                 None,
                 &plain,
-                "Fake"
+                "Fake",
+                &Default::default()
             ),
             aura_core::prompts::orchestrator_prompt(&plain, true)
         )
@@ -3575,6 +3583,211 @@ async fn hiring_a_specialist_gives_the_worker_its_instructions_and_preferences()
         .unwrap();
     let again = m.instructions_for(&m.get_session(&w.id).unwrap()).unwrap();
     assert!(again.ends_with("Design every state."), "{again}");
+}
+
+/// The full prompt the app shows, part by part, joins to exactly what each
+/// kind of session's agent was started with.
+#[tokio::test]
+async fn the_effective_prompt_is_what_the_agent_starts_with() {
+    use prompts::PromptSource::{Aura, Default as Dflt, Specialist, User};
+    let (m, _calls, provider) = owner_setup(Default::default());
+    let dir = tempfile::tempdir().unwrap();
+    let cwd = dir.path().to_string_lossy().to_string();
+    m.set_agent_prompt("claude", Some("Claude rule".into()))
+        .await
+        .unwrap();
+    m.set_behaviours(vec![Behaviour {
+        id: "testing".into(),
+        prompt: "Run the tests.".into(),
+        ..Default::default()
+    }])
+    .await
+    .unwrap();
+    // Checked right after each start: the last prompt handed out is its own.
+    let parts = |id: &str| {
+        let e = m.effective_prompt(id).unwrap();
+        assert_eq!(e.text, prompts::join(&e.parts));
+        assert_eq!(
+            provider.prompts.lock().last().cloned().flatten().as_deref(),
+            Some(e.text.as_str())
+        );
+        assert_eq!(
+            e.text,
+            m.instructions_for(&m.get_session(id).unwrap()).unwrap()
+        );
+        assert!(!e.pending, "it started with this prompt");
+        e.parts
+            .iter()
+            .map(|p| (p.label.clone(), p.source))
+            .collect::<Vec<_>>()
+    };
+    let l = |v: &[(&str, PromptSource)]| {
+        v.iter()
+            .map(|(l, s)| (l.to_string(), *s))
+            .collect::<Vec<_>>()
+    };
+
+    let plain = m
+        .create_session(CreateSessionOpts {
+            provider: ProviderKind::Claude,
+            cwd: cwd.clone(),
+            system_prompt: Some("Session rule".into()),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    let base = [
+        ("Global prompt", Dflt),
+        ("Formatting", Aura),
+        ("Fake prompt", User),
+        ("Behaviours", User),
+    ];
+    assert_eq!(
+        parts(&plain.id),
+        l(&[base.as_slice(), &[("Session prompt", User)]].concat())
+    );
+
+    let orch = m
+        .create_session(CreateSessionOpts {
+            provider: ProviderKind::Claude,
+            cwd: cwd.clone(),
+            orchestrator: true,
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    assert_eq!(
+        parts(&orch.id),
+        l(&[base.as_slice(), &[("Orchestrator", Aura)]].concat())
+    );
+
+    let owner = m.create_session(owner_opts(&cwd, "Ship it")).await.unwrap();
+    assert_eq!(
+        parts(&owner.id),
+        l(&[
+            base.as_slice(),
+            &[
+                ("Orchestrator", Aura),
+                ("Feature owner", Aura),
+                ("Autonomy", Aura),
+                ("Meetings", Aura),
+            ]
+        ]
+        .concat())
+    );
+
+    m.save_specialist(specialist("designer", "Design every state."))
+        .unwrap();
+    let w = m.hire(&owner.id, hire_spec("designer")).await.unwrap();
+    assert_eq!(
+        parts(&w.id),
+        l(&[
+            base.as_slice(),
+            &[
+                ("Worker", Aura),
+                ("Team", Aura),
+                ("Specialist · designer name", Specialist),
+            ]
+        ]
+        .concat())
+    );
+
+    // A tester's own behaviour comes first, as its main work.
+    let t = m.hire(&owner.id, hire_spec("tester")).await.unwrap();
+    parts(&t.id);
+    let behaviours = m.effective_prompt(&t.id).unwrap().parts[3].clone();
+    assert_eq!(
+        behaviours.text,
+        "### When you test (your main work)\n\nRun the tests."
+    );
+
+    // Conditions in the user's prompts follow the session and the load
+    // balancer; idle agents whose prompt changes restart with it.
+    m.set_global_prompt(Some(
+        "Base.\n{{#if orchestrator}}\n{{#unless load_balancer}}\nAsk which model.\n{{/unless}}\n{{/if}}\n{{#if worker}}Report.{{/if}}{{#if nonsense}}kept{{/if}}".into(),
+    ))
+    .await
+    .unwrap();
+    let global = |id: &str| m.effective_prompt(id).unwrap().parts[0].clone();
+    assert_eq!(global(&orch.id).source, User);
+    assert_eq!(
+        global(&orch.id).text,
+        "Base.\nAsk which model.\n{{#if nonsense}}kept{{/if}}"
+    );
+    assert_eq!(global(&plain.id).text, "Base.\n{{#if nonsense}}kept{{/if}}");
+    assert_eq!(
+        global(&w.id).text,
+        "Base.\nReport.{{#if nonsense}}kept{{/if}}"
+    );
+    m.set_load_balancer(LoadBalancerUpdate {
+        enabled: true,
+        ..Default::default()
+    })
+    .await
+    .unwrap();
+    let on = m.effective_prompt(&orch.id).unwrap();
+    assert_eq!(on.parts[0].text, "Base.\n{{#if nonsense}}kept{{/if}}");
+    assert_eq!(on.parts.last().unwrap().label, "Load balancer");
+    m.send(
+        &orch.id,
+        Input {
+            text: "go".into(),
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+    parts(&orch.id);
+
+    // A working agent keeps its prompt; the new one is pending until it starts.
+    m.send(
+        &plain.id,
+        Input {
+            text: "a question".into(),
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+    m.set_session_prompt(&plain.id, Some("New rule".into()))
+        .await
+        .unwrap();
+    let e = m.effective_prompt(&plain.id).unwrap();
+    assert!(e.pending && e.text.ends_with("New rule"), "{e:?}");
+}
+
+/// An agent that resumes its conversation keeps the prompt it began with:
+/// the new one is pending, for a new conversation.
+#[tokio::test]
+async fn a_resumed_conversation_keeps_its_prompt_and_the_new_one_is_pending() {
+    let (m, knobs) = setup_with_knobs();
+    let dir = tempfile::tempdir().unwrap();
+    let s = m
+        .create_session(CreateSessionOpts {
+            provider: ProviderKind::Claude,
+            cwd: dir.path().to_string_lossy().to_string(),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    let e = m.effective_prompt(&s.id).unwrap();
+    assert!(!e.pending && !e.new_conversation);
+
+    knobs.lock().keeps_prompt = true;
+    m.set_session_prompt(&s.id, Some("New rule".into()))
+        .await
+        .unwrap();
+    m.send(
+        &s.id,
+        Input {
+            text: "hi".into(),
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+    let e = m.effective_prompt(&s.id).unwrap();
+    assert!(e.pending && e.new_conversation, "{e:?}");
 }
 
 #[tokio::test]
@@ -5414,7 +5627,8 @@ async fn only_a_feature_owners_workers_get_the_teams_tools_and_prompt() {
                 prompts::DEFAULT_GLOBAL_PROMPT,
                 None,
                 &m.get_session(&pw.id).unwrap(),
-                "Fake"
+                "Fake",
+                &Default::default()
             ),
             prompts::worker_prompt("Lead")
         )

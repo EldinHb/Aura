@@ -58,7 +58,7 @@ function CurrentDialog() {
     case "rename":
       return <RenameDialog sessionId={dialog.sessionId} />;
     case "system-prompt":
-      return <SystemPromptDialog key={dialog.sessionId} sessionId={dialog.sessionId} />;
+      return <SystemPromptDialog key={`${dialog.sessionId}:${dialog.view ?? ""}`} sessionId={dialog.sessionId} view={dialog.view} />;
     case "usage":
       return <UsageDialog />;
     case "session-usage":

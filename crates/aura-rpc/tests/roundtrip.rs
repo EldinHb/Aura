@@ -574,3 +574,53 @@ async fn worktree_cleanup_rpc_rechecks_session_ownership_and_preserves_local_wor
     client.call("daemon.shutdown", json!({})).await.unwrap();
     server.wait().await;
 }
+
+#[tokio::test]
+async fn system_prompts_part_by_part_and_conditions_over_ws() {
+    let dir = tempfile::tempdir().unwrap();
+    let store: Arc<dyn Store> = Arc::new(MemoryStore::default());
+    let manager = Manager::new(store, vec![Arc::new(TerminalOnly)], None);
+    let server = RpcServer::start(manager.clone(), dir.path(), None)
+        .await
+        .unwrap();
+    let client = RpcClient::connect(server.info.port, &server.info.token)
+        .await
+        .unwrap();
+    let session: Session = client
+        .call_as(
+            "session.create",
+            json!({
+                "provider": "terminal",
+                "cwd": dir.path().to_string_lossy(),
+                "command": ["/bin/sh"],
+                "system_prompt": "Be brief."
+            }),
+        )
+        .await
+        .unwrap();
+
+    let e: EffectivePrompt = client
+        .call_as("prompts.effective", json!({ "id": session.id }))
+        .await
+        .unwrap();
+    assert_eq!(e.text, manager.instructions_for(&session).unwrap());
+    assert_eq!(e.text, aura_core::prompts::join(&e.parts));
+    assert_eq!(
+        e.parts.last().map(|p| (p.label.as_str(), p.source)),
+        Some(("Session prompt", PromptSource::User))
+    );
+
+    let r: RenderedPrompt = client
+        .call_as(
+            "prompts.render",
+            json!({
+                "text": "A{{#if orchestrator}} B{{/if}}{{#if sunny}}C{{/if}}",
+                "context": { "orchestrator": true, "worker": false, "feature_owner": false,
+                             "load_balancer": false, "agent": "claude" }
+            }),
+        )
+        .await
+        .unwrap();
+    assert_eq!(r.text, "A B{{#if sunny}}C{{/if}}");
+    assert_eq!(r.warnings.len(), 1, "{:?}", r.warnings);
+}

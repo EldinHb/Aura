@@ -360,6 +360,7 @@ async fn prompts_sent_during_a_turn_wait_for_it() {
     let (id, _) = agent.expect("session/new").await;
     agent.respond(id, json!({ "sessionId": "acp-1" })).await;
     let driver = handle.await.unwrap().unwrap();
+    assert!(driver.got_instructions());
 
     driver
         .send(Input {
@@ -453,6 +454,10 @@ async fn a_resumed_session_is_not_sent_the_system_prompt_again() {
     let (id, _) = agent.expect("session/resume").await;
     agent.respond(id, json!({})).await;
     let driver = handle.await.unwrap().unwrap();
+    assert!(
+        !driver.got_instructions(),
+        "it keeps the prompt it began with"
+    );
     driver
         .send(Input {
             text: "again".into(),

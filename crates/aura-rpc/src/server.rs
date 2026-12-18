@@ -2180,16 +2180,60 @@ async fn dispatch(
             let P { agent, prompt } = params(p)?;
             ok(m.set_agent_prompt(&agent, prompt).await?)
         }
-        "load_balancer.get" => ok(m.load_balancer()?),
-        "load_balancer.set" => ok(m.set_load_balancer(params(p)?).await?),
-        "prompts.preview" => {
+        "prompts.set_behaviours" => {
+            #[derive(Deserialize)]
+            struct P {
+                behaviours: Vec<aura_core::Behaviour>,
+            }
+            let P { behaviours } = params(p)?;
+            ok(m.set_behaviours(behaviours).await?)
+        }
+        // The fixed global instruction files of the agents, by id; never a path.
+        "agent_files.list" => {
+            let m = m.clone();
+            ok(tokio::task::spawn_blocking(move || m.agent_files())
+                .await
+                .map_err(|e| anyhow!(e))??)
+        }
+        "agent_files.write" => {
+            /// `expected`: the text as loaded, `null` when the file did not
+            /// exist. `force` writes over changes made on disk since.
             #[derive(Deserialize)]
             struct P {
                 id: String,
+                content: String,
+                expected: Option<String>,
+                #[serde(default)]
+                force: bool,
             }
-            let P { id } = params(p)?;
-            let s = m.get_session(&id)?;
-            ok(m.instructions_for(&s)?)
+            let P {
+                id,
+                content,
+                expected,
+                force,
+            } = params(p)?;
+            let m = m.clone();
+            ok(tokio::task::spawn_blocking(move || {
+                m.save_agent_file(&id, &content, expected.as_deref(), force)
+            })
+            .await
+            .map_err(|e| anyhow!(e))??)
+        }
+        "load_balancer.get" => ok(m.load_balancer()?),
+        "load_balancer.set" => ok(m.set_load_balancer(params(p)?).await?),
+        "prompts.effective" => {
+            let IdParams { id } = params(p)?;
+            ok(m.effective_prompt(&id)?)
+        }
+        "prompts.render" => {
+            /// A prompt being written, with its conditions evaluated for `context`.
+            #[derive(Deserialize)]
+            struct P {
+                text: String,
+                context: aura_core::PromptContext,
+            }
+            let P { text, context } = params(p)?;
+            ok(aura_core::prompts::render(&text, &context))
         }
         "session.set_group" => {
             #[derive(Deserialize)]

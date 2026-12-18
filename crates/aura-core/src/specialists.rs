@@ -350,6 +350,20 @@ Report each finding with file and line, the attack scenario in one or two senten
 ];
 
 /// Aura's built-in specialists as they ship.
+/// The behaviours (see [`crate::prompts::BUILT_IN_BEHAVIOURS`]) that are a
+/// built-in specialist's main work, by its id.
+pub fn behaviours_of(specialist: &str) -> &'static [&'static str] {
+    match specialist {
+        "tester" => &["testing"],
+        "code-reviewer" => &["code-review"],
+        "security-reviewer" => &["security"],
+        "frontend-engineer" => &["ui-frontend", "writing-code"],
+        "backend-engineer" => &["writing-code"],
+        "ux-designer" | "ui-designer" => &["planning-design"],
+        _ => &[],
+    }
+}
+
 pub fn built_ins() -> Vec<Specialist> {
     BUILT_INS
         .iter()
