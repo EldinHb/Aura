@@ -602,6 +602,17 @@ export function NewSessionDialog({ preset, cwd: presetCwd, featureOwner: presetO
 
       {isAcp ? (
         <div className="field">
+          {choice.agent === "antigravity" && (
+            <label>Permission mode
+              <select value={permission} onChange={(e) => setPermission(e.target.value)}>
+                <option value="">Agent default</option>
+                <option value="accept-edits">Accept edits</option>
+                <option value="auto">Auto (ask before irreversible actions)</option>
+                <option value="plan">Plan</option>
+                <option value="auto-approve">Auto-approve all tool requests, including shell commands</option>
+              </select>
+            </label>
+          )}
           <span className="dim">Model and mode can be changed once the session has started, if the agent offers them (⌘K → Model, Permission mode).</span>
         </div>
       ) : provider !== "terminal" ? (

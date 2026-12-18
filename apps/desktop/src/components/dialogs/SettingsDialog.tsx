@@ -12,6 +12,7 @@ import { providerChoices } from "../../lib/acp";
 import { useGroups } from "../../state/groups";
 import { ModSettingsTab, ModsSettings, useModSettingsTabs } from "../../mods/ModsSettings";
 import { MAX_SOUND_FILE, SOUND_CHOICES, playSound } from "../../lib/sound";
+import { AcpApprovals } from "./AcpApprovals";
 import { SpecialistsTab } from "./SpecialistsTab";
 import { RemoteTab } from "./RemoteTab";
 import { AutonomyPicker } from "../AutonomyPicker";
@@ -578,6 +579,7 @@ function ProvidersTab() {
                   <span className="dim">{a.available ? "found" : "not installed"}</span>
                 </div>
               ))}
+              {client && p.agents.length > 0 && <AcpApprovals client={client} agents={p.agents} />}
               <div className="dim" style={{ fontSize: 11, marginTop: 4 }}>
                 Add other agents, or ACP bridges for CLIs that do not speak ACP themselves, in <span className="mono">acp-agents.json</span> in Aura's data directory (<span className="mono">~/.aura</span>). See the README.
               </div>

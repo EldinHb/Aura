@@ -11,7 +11,7 @@ import { folderOf } from "../lib/sessionFolder";
 import { filterSlashCommands, mergeSlashCommands, mentionQuery, slashQuery, type SlashEntry } from "./transcript/slash";
 import { fmtTokens, fmtUsd } from "./transcript/format";
 import { useQuestionKey } from "./transcript/questionKey";
-import { acpSessionInfo, acpSlashCommands, sessionProviderLabel } from "../lib/acp";
+import { acpModes, acpSessionInfo, acpSlashCommands, sessionProviderLabel } from "../lib/acp";
 import { fmtSize, imageCaption, imageLimits, imageSupport, planFor, planNote, prepareImage, toImageInput, type DraftImage } from "../lib/images";
 import { emptyDraft, updateDraft, useComposerDrafts } from "../state/composerDrafts";
 import { ImageThumb } from "./ImageThumbs";
@@ -606,7 +606,7 @@ export function Composer({ sessionId }: { sessionId: string }) {
             {session.effort ?? "effort"}
           </button>
         )}
-        {caps && caps.permission_modes.length > 0 && (
+        {(session.provider === "acp" ? acpModes(acpInfo).length > 0 : !!caps?.permission_modes.length) && (
           <button className="chip" data-command="session.pick-permission" onClick={() => openDialog({ kind: "permission", sessionId })} title="Change permission mode">
             {session.permission_mode ?? "permissions"}
           </button>
