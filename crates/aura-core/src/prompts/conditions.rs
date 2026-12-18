@@ -1,13 +1,15 @@
 //! Conditional blocks in the prompts the user writes:
 //! `{{#if orchestrator}}…{{/if}}` keeps its text only for an orchestrator,
 //! `{{#unless load_balancer}}…{{/unless}}` only while the load balancer is
-//! off. Blocks nest, up to [`MAX_DEPTH`] deep. A tag alone on its line takes
+//! off. `{{else}}` inside a block starts the text kept when it does not
+//! hold. Blocks nest, up to [`MAX_DEPTH`] deep. A tag alone on its line takes
 //! the line with it, and a block that drops out takes a blank line with it,
 //! so it leaves no gap behind. Fenced code blocks are left alone.
 //!
 //! A tag sits on one line and holds no `{{`. Anything that looks like a tag
 //! but is not one, a block with a condition Aura does not know or cannot
-//! read, a tag that opens or closes nothing and blocks nested too deep all
+//! read, a tag that opens or closes nothing, an `{{else}}` outside a block
+//! or a second one in it, and blocks nested too deep all
 //! stay in the prompt as written, and [`evaluate`] names them.
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
@@ -115,11 +117,14 @@ enum Node {
         /// The whole block, tags included, as written.
         span: Range<usize>,
         body: Vec<Node>,
+        /// After `{{else}}`: kept when the condition does not hold.
+        otherwise: Option<Vec<Node>>,
     },
 }
 
 enum Tag {
     Open(Kind, String),
+    Else,
     Close(Kind),
 }
 
@@ -138,6 +143,7 @@ fn tag(inner: &str) -> Option<Tag> {
         open(rest, Kind::Unless)
     } else {
         match inner.trim_end() {
+            "else" => Some(Tag::Else),
             "/if" => Some(Tag::Close(Kind::If)),
             "/unless" => Some(Tag::Close(Kind::Unless)),
             _ => None,
@@ -160,6 +166,8 @@ struct Frame {
     start: usize,
     body_start: usize,
     nodes: Vec<Node>,
+    /// The nodes before `{{else}}`, once the block has one.
+    before_else: Option<Vec<Node>>,
 }
 
 struct Parser {
@@ -209,6 +217,25 @@ impl Parser {
                 self.too_deep -= 1;
                 return;
             }
+            Tag::Else if deep => return,
+            Tag::Else => match self.stack.last_mut() {
+                Some(f) if f.before_else.is_none() => {
+                    f.before_else = Some(std::mem::take(&mut f.nodes));
+                }
+                Some(f) => {
+                    let w = format!(
+                        "`{{{{#{} {}}}}}` has more than one `{{{{else}}}}`: the extra one is left as written",
+                        f.kind.name(),
+                        f.cond
+                    );
+                    self.warn(w);
+                    return;
+                }
+                None => {
+                    self.warn("`{{else}}` is outside any block: left as written".into());
+                    return;
+                }
+            },
             Tag::Open(kind, cond) => {
                 match classify(&cond) {
                     Cond::Known => {}
@@ -225,15 +252,21 @@ impl Parser {
                     start: span.start,
                     body_start: span.end,
                     nodes: vec![],
+                    before_else: None,
                 });
             }
             Tag::Close(kind) if self.stack.last().is_some_and(|f| f.kind == kind) => {
                 let f = self.stack.pop().expect("checked above");
+                let (body, otherwise) = match f.before_else {
+                    Some(before) => (before, Some(f.nodes)),
+                    None => (f.nodes, None),
+                };
                 self.nodes().push(Node::Block {
                     kind,
                     cond: f.cond,
                     span: f.start..span.end,
-                    body: f.nodes,
+                    body,
+                    otherwise,
                 });
             }
             Tag::Close(kind) => {
@@ -257,7 +290,7 @@ impl Parser {
             let open = i + k;
             blank_before = blank_before && content[i..open].trim().is_empty();
             let after = &content[open + 2..];
-            if !["#if", "#unless", "/if", "/unless"]
+            if !["#if", "#unless", "/if", "/unless", "else"]
                 .iter()
                 .any(|t| after.starts_with(t))
             {
@@ -328,6 +361,8 @@ fn parse(src: &str) -> (Vec<Node>, Vec<String>) {
         ));
         let parent = p.nodes();
         parent.push(Node::Text(f.start..f.body_start));
+        // Its `{{else}}` was consumed as a tag; what came after still shows.
+        parent.extend(f.before_else.into_iter().flatten());
         parent.extend(f.nodes);
     }
     (p.root, p.warnings)
@@ -362,10 +397,14 @@ fn render(nodes: &[Node], src: &str, ctx: &PromptContext, out: &mut Out) {
                 cond,
                 span,
                 body,
+                otherwise,
             } => match ctx.holds(cond) {
                 None => out.push(&src[span.clone()]),
                 Some(holds) if holds == (*kind == Kind::If) => render(body, src, ctx, out),
-                Some(_) => out.dropped = true,
+                Some(_) => match otherwise {
+                    Some(other) if !other.is_empty() => render(other, src, ctx, out),
+                    _ => out.dropped = true,
+                },
             },
         }
     }
@@ -442,6 +481,17 @@ mod tests {
         // A dropped block leaves one blank line, not three.
         assert_eq!(apply(text, &ctx(false, false)), "Rule A.\n\nRule C.");
         assert!(check(text).is_empty());
+    }
+
+    #[test]
+    fn else_keeps_its_text_when_the_condition_does_not_hold() {
+        let text = "{{#if orchestrator}}\nOrchestrate.\n{{else}}\nDo the work.\n{{/if}}\n{{#unless load_balancer}}ask{{else}}pick{{/unless}}";
+        assert_eq!(apply(text, &ctx(true, false)), "Orchestrate.\nask");
+        assert_eq!(apply(text, &ctx(false, true)), "Do the work.\npick");
+        assert!(check(text).is_empty());
+        let stray = "A {{else}} B {{#if worker}}x{{else}}y{{else}}z{{/if}}";
+        assert_eq!(apply(stray, &ctx(false, false)), "A {{else}} B y{{else}}z");
+        assert_eq!(check(stray).len(), 2, "{:?}", check(stray));
     }
 
     #[test]
