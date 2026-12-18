@@ -745,6 +745,44 @@ describe("PR follow-ups beyond reviews", () => {
     expect(svc.feed.get("o/r#1")!.entries.at(-1)!.reason).toMatch(/No session follows it any more/);
   });
 
+  it("move what waits to the session that takes it now only once that write holds", async () => {
+    const { world, host, links, svc } = fake();
+    host.state.sessions = [session("s1", {}, 1), session("s2", {}, 2)];
+    links.prs.s1 = [URL1];
+    await svc.poll();
+    host.state.busy.add("s1");
+    world.reviews.push(review(2, "alice", "CHANGES_REQUESTED", "Rename this"));
+    await svc.poll();
+    // The PR moves to s2, whose queue cannot be written for now.
+    links.prs = { s2: [URL1] };
+    const queues = host.collections.get("pr-follow-pending")!;
+    const set = queues.set.bind(queues);
+    let full = true;
+    queues.set = (k: string, v: unknown) => {
+      if (full && k === "s2") throw new Error("disk full");
+      return set(k, v);
+    };
+    await svc.poll();
+    expect([host.record.sent.length, svc.pending.get("s1")?.length]).toEqual([0, 1]);
+    full = false;
+    await svc.poll();
+    expect(host.record.sent.map((m) => m.id)).toEqual(["s2"]);
+    expect(svc.pending.size).toBe(0);
+  });
+
+  it("deliver once when two flushes run at the same time", async () => {
+    const { world, host, links, svc } = fake();
+    host.state.sessions = [session("s1")];
+    links.prs.s1 = [URL1];
+    await svc.poll();
+    host.state.busy.add("s1");
+    world.reviews.push(review(2, "alice", "CHANGES_REQUESTED", "Rename this"));
+    await svc.poll();
+    host.state.busy.delete("s1");
+    await Promise.all([svc.flush("s1"), svc.flush("s1")]);
+    expect(host.record.sent.length).toBe(1);
+  });
+
   it("give a failing Actions job's log tail, without colour codes, capped", async () => {
     const { world, host, links, svc } = fake();
     host.state.sessions = [session("s1")];

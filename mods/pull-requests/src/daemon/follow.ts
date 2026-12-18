@@ -112,6 +112,11 @@ export interface Followed {
    * that pass it, so a restart in between loses nothing. Cleared once it is queued or noted.
    */
   unsent?: PrActivity | null;
+  /**
+   * The look up to which the session's own pushes were read (its reflog read, or no commits to
+   * attribute), kept with the baseline so the first poll after a restart still tells them apart.
+   */
+  pushes_since?: string;
 }
 
 /**
@@ -237,8 +242,12 @@ export interface PrActivity {
   title: string;
   url: string;
   items: Activity[];
-  /** The PR's head branch (`owner/repo`, branch) and when it was read before this look, to tell the session's own pushes. */
-  head?: { repo: string; ref: string; since: string | null };
+  /**
+   * The PR's head branch (`owner/repo`, branch), to tell the session's own pushes: the reflog is
+   * read from `since` (the last look its pushes were read up to, kept in the PR's record) and,
+   * once read, `at` (this look) is kept as the next `since`.
+   */
+  head?: { repo: string; ref: string; since: string | null; at?: string };
 }
 
 export const prId = (repo: string, number: number) => `${repo.toLowerCase()}#${number}`;
@@ -343,11 +352,11 @@ export class FollowService implements Gh {
   folderPulls = new Map<string, { pr: PrId | null; at: number }>();
   /** What one poll read of the folders (repositories, pushes) and may still look up. */
   private round: {
-    repos: Map<string, Promise<[string, string] | null>>;
-    pushes: Map<string, Promise<Set<string>>>;
+    repos: Map<string, Promise<[string, string] | null | "failed">>;
+    pushes: Map<string, Promise<{ oids: Set<string>; ok: boolean }>>;
     lookups: number;
     budget: boolean | null;
-    /** Repositories (lowercase) whose branch PRs some folder could not settle this poll (lookup put off or failed). */
+    /** Repositories (lowercase) whose branch PRs some folder could not settle this poll (lookup put off or failed); "*": any, as a local git read failed. */
     unsettled: Set<string>;
   } = { repos: new Map(), pushes: new Map(), lookups: 0, budget: null, unsettled: new Set() };
   /**
@@ -355,6 +364,8 @@ export class FollowService implements Gh {
    * `unsettled` while branch discovery for its repository is incomplete. Null until a first poll.
    */
   routes: Map<string, { to: Session | null; unsettled: boolean }> | null = null;
+  /** PR id -> whether the last hand-over's reflog read worked (absent: none was needed). */
+  private pushesRead = new Map<string, boolean>();
   /** PR id -> when it was last read, and last updated then. */
   reads = new Map<string, LastRead>();
   /** Session id -> the PR ids it followed at the last look (for its event feed). */
@@ -510,17 +521,24 @@ export class FollowService implements Gh {
       await this.logged(`noted:${sid}`, this.editNoted(sid, () => []));
       return;
     }
-    // One hand-over per session at a time; claimed before sending so the turn's start is not missed.
+    // One hand-over per session at a time; claimed before anything is awaited, so a second flush
+    // meanwhile finds it taken, and before sending so the turn's start is not missed.
     if (this.handling.has(sid) || this.sending.has(sid)) return;
-    // Routing as it stands now: before a first poll worked it out, nothing goes.
-    if (!(await this.reroute(sid))) return;
-    // What waits for a PR whose routing is not settled stays for a later try.
-    const batch = structuredCloneish((this.pending.get(sid) ?? []).filter((pr) => !this.routes?.get(idOfPr(pr))?.unsettled));
-    if (batch.length === 0) return;
-    const noted = [...(this.noted.get(sid) ?? [])];
-    const h: Handling = { started: false, since: Date.now(), prs: batch };
+    const h: Handling = { started: false, since: Date.now(), prs: [] };
     this.handling.set(sid, h);
     this.sending.add(sid);
+    const release = () => {
+      this.sending.delete(sid);
+      if (this.handling.get(sid) === h) this.handling.delete(sid);
+    };
+    // Routing as it stands now: before a first poll worked it out, nothing goes. What waits for
+    // a PR whose routing is not settled stays for a later try.
+    const batch = (await this.reroute(sid).catch(() => false))
+      ? structuredCloneish((this.pending.get(sid) ?? []).filter((pr) => !this.routes?.get(idOfPr(pr))?.unsettled))
+      : [];
+    if (batch.length === 0) return release();
+    h.prs = batch;
+    const noted = [...(this.noted.get(sid) ?? [])];
     const text = handOverMessage(batch, session.orchestrator, noted);
     let sent: boolean;
     try {
@@ -561,6 +579,7 @@ export class FollowService implements Gh {
    * that takes it now, or is dropped when none does. False before a first poll set the routing.
    */
   private async reroute(sid: string): Promise<boolean> {
+    // Rejects when a write fails: then nothing more is sent this time.
     const routes = this.routes;
     if (!routes) return false;
     const moved: Array<[PrActivity, Session | null]> = [];
@@ -569,17 +588,15 @@ export class FollowService implements Gh {
       if (route.unsettled || route.to?.id === sid) continue;
       moved.push([pr, route.to]);
     }
-    if (moved.length === 0) return true;
-    const gone = new Set(moved.map(([pr]) => idOfPr(pr)));
-    await this.logged(`pending:${sid}`, this.editPending(sid, (q) => q.filter((pr) => !gone.has(idOfPr(pr)))));
+    // Each PR: written to the session that takes it now first (a failure stops here, leaving it
+    // where it was), then taken from this one. A failure in between leaves it in both, and the
+    // next try merges it there again.
     for (const [pr, to] of moved) {
       const keys = pr.items.map(keyOf);
-      if (!to) {
-        await this.feed.update(idOfPr(pr), keys, { delivery: "skipped", reason: "No session follows it any more (branch moved, PR unlinked or follow-ups off)" });
-        continue;
-      }
-      await this.logged(`pending:${to.id}`, this.editPending(to.id, (q) => mergeInto(q, pr).queue));
-      await this.feed.update(idOfPr(pr), keys, { session: { id: to.id, title: to.title } });
+      if (to) await this.editPending(to.id, (q) => mergeInto(q, pr).queue);
+      await this.editPending(sid, (q) => q.filter((p) => idOfPr(p) !== idOfPr(pr)));
+      if (to) await this.feed.update(idOfPr(pr), keys, { session: { id: to.id, title: to.title } });
+      else await this.feed.update(idOfPr(pr), keys, { delivery: "skipped", reason: "No session follows it any more (branch moved, PR unlinked or follow-ups off)" });
     }
     return true;
   }
@@ -659,7 +676,7 @@ export class FollowService implements Gh {
       const routeOf = (id: string) => {
         const f = this.follows.get(id);
         const repo = (linked.get(id)?.repo ?? f?.repo ?? id.split("#")[0]).toLowerCase();
-        return { to: target(takers(id, f?.author ?? me)), unsettled: this.round.unsettled.has(repo) };
+        return { to: target(takers(id, f?.author ?? me)), unsettled: this.round.unsettled.has(repo) || this.round.unsettled.has("*") };
       };
       for (const id of new Set([...linked.keys(), ...this.follows.keys(), ...[...this.pending.values()].flat().map(idOfPr)])) routes.set(id, routeOf(id));
       this.routes = routes;
@@ -704,7 +721,12 @@ export class FollowService implements Gh {
           console.warn(`review follow-ups failed: ${message(e)}`);
         }
       }
-      for (const sid of [...this.pending.keys()]) await this.flush(sid);
+      // Each session with something waiting, once; also one a hand-over re-routed something to meanwhile.
+      const flushed = new Set<string>();
+      for (let sid: string | undefined; (sid = [...this.pending.keys()].find((k) => !flushed.has(k))) !== undefined; ) {
+        flushed.add(sid);
+        await this.flush(sid);
+      }
     });
   }
 
@@ -719,10 +741,14 @@ export class FollowService implements Gh {
     const route = this.routes?.get(id);
     if (!route || route.unsettled) return;
     await this.withLogs(activity);
+    this.pushesRead.delete(id);
     await this.found(id, route.to ? [route.to] : [], activity, me);
     const f = this.follows.get(id);
     if (!f?.unsent) return;
-    const next = { ...f, unsent: null };
+    // The pushes were read up to this look, unless reading the reflog failed: then the next
+    // look reads from where the last good read stood.
+    const read = this.pushesRead.get(id) !== false && activity.head?.at ? { pushes_since: activity.head.at } : {};
+    const next = { ...f, unsent: null, ...read };
     await this.store.put(id, next);
     this.follows.set(id, next);
   }
@@ -755,14 +781,22 @@ export class FollowService implements Gh {
    */
   async branchPullOf(s: Session): Promise<PrId | null> {
     if (s.folderless || !s.cwd) return null;
+    // A local git lookup that fails says nothing: routing waits (every repository unsettled)
+    // unless git confirms the folder is not a repository, or has no GitHub remote or no branch.
+    const unknown = () => {
+      this.round.unsettled.add("*");
+      return null;
+    };
     let branch: string | null;
     try {
       branch = await this.aura.git.currentBranch(s.cwd);
     } catch {
-      return null; // Not a git folder.
+      if (!(await this.notARepo(s.cwd))) return unknown();
+      return null;
     }
-    if (!branch) return null;
+    if (!branch) return null; // Detached: no branch.
     const where = await this.repoOf(s);
+    if (where === "failed") return unknown();
     if (!where) return null;
     const key = [s.cwd, where[0].toLowerCase(), where[1].toLowerCase(), branch].join("\u0000");
     const known = this.folderPulls.get(key);
@@ -804,11 +838,24 @@ export class FollowService implements Gh {
     }
   }
 
-  /** As the app: the folder's GitHub repository, and the head's (its upstream's for a fork); read once a poll. */
-  private repoOf(s: Session): Promise<[string, string] | null> {
+  /** Whether git confirms `cwd` is not in a repository (false when it cannot tell). */
+  private async notARepo(cwd: string): Promise<boolean> {
+    try {
+      const out = await this.aura.git.run(cwd, ["rev-parse", "--is-inside-work-tree"], { okCodes: [0, 128], timeoutMs: 10_000 });
+      return out.trim() !== "true";
+    } catch {
+      return false;
+    }
+  }
+
+  /**
+   * As the app: the folder's GitHub repository, and the head's (its upstream's for a fork); read
+   * once a poll. Null: no GitHub remote; "failed": git could not be read.
+   */
+  private repoOf(s: Session): Promise<[string, string] | null | "failed"> {
     const kept = this.round.repos.get(s.cwd);
     if (kept) return kept;
-    const read = (async (): Promise<[string, string] | null> => {
+    const read = (async (): Promise<[string, string] | null | "failed"> => {
       try {
         const remotes = await this.aura.git.remotes(s.cwd);
         let repo: string | null = null;
@@ -825,7 +872,7 @@ export class FollowService implements Gh {
         return [repo, typeof status?.upstream_repo === "string" && status.upstream_repo ? status.upstream_repo : repo];
       } catch (e) {
         console.debug(`branch of session ${s.id}: ${message(e)}`);
-        return null;
+        return "failed" as const;
       }
     })();
     this.round.repos.set(s.cwd, read);
@@ -839,15 +886,15 @@ export class FollowService implements Gh {
    * then is one push, and the commits between the ref before and after it are the ones it
    * pushed. Commits outside those ranges are someone else's. Empty outside git.
    */
-  private pushedFrom(s: Session, head: { repo: string; ref: string; since: string | null }): Promise<Set<string>> {
-    if (s.folderless || !s.cwd || !head.ref || head.since === null) return Promise.resolve(new Set());
+  private pushedFrom(s: Session, head: { repo: string; ref: string; since: string | null }): Promise<{ oids: Set<string>; ok: boolean }> {
+    if (s.folderless || !s.cwd || !head.ref || head.since === null) return Promise.resolve({ oids: new Set(), ok: true });
     const key = [s.cwd, head.repo.toLowerCase(), head.ref, head.since].join("\u0000");
     const kept = this.round.pushes.get(key);
     if (kept) return kept;
     const read = (async () => {
       const out = new Set<string>();
       const remote = (await this.aura.git.remotes(s.cwd)).find((r) => eqi(parseGithubRemote(r.url.trim()) ?? "", head.repo));
-      if (!remote) return out;
+      if (!remote) return { oids: out, ok: true };
       const ref = `refs/remotes/${remote.name}/${head.ref}`;
       const log = await this.aura.git.run(s.cwd, ["reflog", "show", "--date=unix", "--format=%H%x09%gd%x09%gs", ref, "--"], { timeoutMs: 10_000 });
       // Newest first: each entry's old value is the next entry's new one.
@@ -865,8 +912,8 @@ export class FollowService implements Gh {
         const commits = await this.aura.git.run(s.cwd, ["rev-list", ...range, "--"], { timeoutMs: 10_000 });
         for (const c of commits.split("\n")) if (c.trim()) out.add(c.trim());
       }
-      return out;
-    })().catch(() => new Set<string>());
+      return { oids: out, ok: true };
+    })().catch(() => ({ oids: new Set<string>(), ok: false }));
     this.round.pushes.set(key, read);
     return read;
   }
@@ -910,7 +957,8 @@ export class FollowService implements Gh {
     // branch brings others' in) are told apart from the rest of a look's commits, push by push.
     if (activity.head && activity.items.some((a) => a.kind === "commits")) {
       const pushed = await this.pushedFrom(to, activity.head);
-      if (pushed.size) activity = { ...activity, items: activity.items.flatMap((a) => splitPushed(a, pushed)) };
+      this.pushesRead.set(id, pushed.ok);
+      if (pushed.oids.size) activity = { ...activity, items: activity.items.flatMap((a) => splitPushed(a, pushed.oids)) };
     }
     // Those, and the user's own state changes and pushes (often the agent's, as the user), are only noted.
     const own = (a: Activity) => ownChange(a, me) || a.kind === "own_push";
@@ -1035,7 +1083,9 @@ export class FollowService implements Gh {
       number,
       title: str(pull, "title"),
       url: str(pull, "url"),
-      ...(headRepo && str(pull, "headRefName") ? { head: { repo: headRepo, ref: str(pull, "headRefName"), since: this.reads.get(prId(repo, number))?.[0] ?? null } } : {}),
+      ...(headRepo && str(pull, "headRefName")
+        ? { head: { repo: headRepo, ref: str(pull, "headRefName"), since: known?.pushes_since ?? this.reads.get(prId(repo, number))?.[0] ?? null, at: read.at } }
+        : {}),
     };
     const ownId = () => (next.seq = (next.seq ?? 0) + 1);
     if (eqi(next.author, me) || owned) {
@@ -1082,6 +1132,9 @@ export class FollowService implements Gh {
       if (open) this.headState(pull, looked ? known : null, next, items, ownId);
     }
     items.sort((a, b) => (a.kind < b.kind ? -1 : a.kind > b.kind ? 1 : a.id - b.id));
+    // With no commits to tell apart, the pushes are read up to this look; otherwise `deliver`
+    // moves it on once it read them.
+    if (!items.some((a) => a.kind === "commits") && !known?.unsent?.items.some((a) => a.kind === "commits")) next.pushes_since = read.at;
     // What is found goes in the same write as the watermarks that pass it; it is cleared once
     // given to a session (`deliver`), so a restart in between finds it here.
     if (items.length) {
