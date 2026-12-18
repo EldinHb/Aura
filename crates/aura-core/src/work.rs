@@ -316,6 +316,8 @@ pub struct WorkerView {
     pub title: String,
     pub state: WorkState,
     pub reason: WorkReason,
+    /// When it entered `state`.
+    pub since: Option<DateTime<Utc>>,
 }
 
 /// Everything the derivation reads besides the session's own facts.
@@ -331,6 +333,37 @@ pub struct Inputs {
     pub workers: Vec<WorkerView>,
     /// The pull requests of the session and every worker under it.
     pub prs: Vec<TreePr>,
+    /// Who the open approvals, questions and feature decisions are: their
+    /// ids, to tell a new one from one already there.
+    pub open_ids: Vec<String>,
+}
+
+/// Each fact that makes `s` need the user, by identity: an approval or a
+/// question by id, the blocker as it is, a worker in one spell of needing
+/// the user (by when it began), a pull request by URL and what it needs. A
+/// parked session wakes when one appears that was not there (§2.3).
+pub fn needs_keys(s: &Session, i: &Inputs) -> std::collections::BTreeSet<String> {
+    let mut keys: std::collections::BTreeSet<String> =
+        i.open_ids.iter().map(|id| format!("open:{id}")).collect();
+    if let Some(b) = &s.blocker {
+        keys.insert(format!(
+            "blocker:{}",
+            serde_json::to_string(b).unwrap_or_default()
+        ));
+    }
+    for w in i.workers.iter().filter(|w| w.state == WorkState::NeedsYou) {
+        keys.insert(format!(
+            "worker:{}:{}",
+            w.id,
+            w.since.map(|t| t.timestamp_millis()).unwrap_or_default()
+        ));
+    }
+    for p in i.prs.iter().filter(|p| !p.busy) {
+        if let Some(r) = pr_needs_you(&p.pr) {
+            keys.insert(format!("pr:{}:{}", p.pr.url.to_ascii_lowercase(), r.kind()));
+        }
+    }
+    keys
 }
 
 /// The work state of `s`, rules 2 to 7 (target-flow-spec §1.3): everything

@@ -133,9 +133,9 @@ struct Runtime {
     /// Where the latest turn starts in the stored history, so its items are
     /// read from there rather than from the session's first event.
     turn_start_seq: Option<u64>,
-    /// The work state under Later at the last derivation, with its reason
-    /// kind and the pending count, to tell a new reason to need the user.
-    work_basis: Option<(WorkState, &'static str, u32)>,
+    /// What made the session need the user at the last derivation, by
+    /// identity (see `work::needs_keys`): a parked session wakes for a new one.
+    work_basis: Option<std::collections::BTreeSet<String>>,
     /// An orchestrator turn whose result waits for its tree to settle: the
     /// turn and its `turn_seq`; reviewed once nothing runs under it.
     deferred_review: Option<(Turn, u64)>,

@@ -113,17 +113,20 @@ impl Manager {
         let inputs = self.work_inputs(&s);
         let under = wk::derive(&s, &inputs);
         // Later wakes early for a new reason to need the user (§2.3).
+        // Facts are told apart by identity: a second approval of the same
+        // kind wakes it, one that was there when it was parked does not.
+        let keys = wk::needs_keys(&s, &inputs);
         let woke = {
             let mut rts = self.inner.runtimes.lock();
             let rt = rts.entry(id.to_string()).or_default();
-            let kind = under.1.kind();
             let woke = s.later.is_some()
                 && cause != Cause::Restore
                 && under.0 == WorkState::NeedsYou
-                && rt.work_basis.is_some_and(|(state, k, pending)| {
-                    state != WorkState::NeedsYou || k != kind || s.pending_count > pending
-                });
-            rt.work_basis = Some((under.0, kind, s.pending_count));
+                && rt
+                    .work_basis
+                    .as_ref()
+                    .is_some_and(|before| keys.iter().any(|k| !before.contains(k)));
+            rt.work_basis = Some(keys);
             woke
         };
         let now = crate::now();
@@ -237,10 +240,13 @@ impl Manager {
 
     /// What the derivation of `s` reads besides its own facts.
     fn work_inputs(&self, s: &Session) -> Inputs {
+        let mut open_ids: Vec<String> = vec![];
         let (pending, live) = {
             let rts = self.inner.runtimes.lock();
             match rts.get(&s.id) {
                 Some(rt) => {
+                    open_ids.extend(rt.pending_approvals.keys().map(|k| format!("approval:{k}")));
+                    open_ids.extend(rt.pending_inputs.keys().map(|k| format!("input:{k}")));
                     let approval = rt
                         .pending_approvals
                         .values()
@@ -278,24 +284,29 @@ impl Manager {
         };
         let running = s.mode == SessionMode::Structured
             && (s.status == SessionStatus::Running || live || self.aura_in_flight(&s.id));
-        let feature_ask = s
-            .feature_owner
-            .then(|| self.feature(&s.id).ok())
-            .flatten()
-            .and_then(|f| {
+        let feature = s.feature_owner.then(|| self.feature(&s.id).ok()).flatten();
+        if let Some(f) = &feature {
+            open_ids.extend(
                 f.questions
                     .iter()
                     .filter(|q| q.open())
-                    .min_by_key(|q| q.asked_at)
-                    .map(|q| {
-                        let title = wk::clip(&wk::first_line(&q.question), 120);
-                        if q.kind == crate::features::QuestionKind::Checkpoint {
-                            WorkReason::Checkpoint { title }
-                        } else {
-                            WorkReason::Decision { title }
-                        }
-                    })
-            });
+                    .map(|q| format!("question:{}", q.id)),
+            );
+        }
+        let feature_ask = feature.and_then(|f| {
+            f.questions
+                .iter()
+                .filter(|q| q.open())
+                .min_by_key(|q| q.asked_at)
+                .map(|q| {
+                    let title = wk::clip(&wk::first_line(&q.question), 120);
+                    if q.kind == crate::features::QuestionKind::Checkpoint {
+                        WorkReason::Checkpoint { title }
+                    } else {
+                        WorkReason::Decision { title }
+                    }
+                })
+        });
         let workers = self
             .workers_of(&s.id)
             .into_iter()
@@ -305,6 +316,7 @@ impl Manager {
                 title: w.title,
                 state: w.work_state,
                 reason: w.work_reason,
+                since: w.work_since,
             })
             .collect();
         let prs = self
@@ -321,6 +333,7 @@ impl Manager {
             running,
             workers,
             prs,
+            open_ids,
         }
     }
 
@@ -1217,12 +1230,23 @@ impl Manager {
                 .as_ref()
                 .is_some_and(|l| l.until.is_some_and(|u| u <= now))
             {
+                // The deadline as it is now: parked again meanwhile for
+                // longer, or brought back, it stays as it is.
+                let mut cleared = false;
                 let _ = self.change_session(&s.id, false, |x| {
-                    x.later
-                        .take()
-                        .is_some_and(|l| l.until.is_some_and(|u| u <= now))
+                    let due = x
+                        .later
+                        .as_ref()
+                        .is_some_and(|l| l.until.is_some_and(|u| u <= now));
+                    if due {
+                        x.later = None;
+                        cleared = true;
+                    }
+                    due
                 });
-                self.refresh_work(&s.id, Cause::Timer);
+                if cleared {
+                    self.refresh_work(&s.id, Cause::Timer);
+                }
             }
         }
         self.refresh_all_work(Cause::Event);
