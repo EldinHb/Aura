@@ -266,12 +266,17 @@ impl Provider for CodexProvider {
         if let Some(i) = &session.instructions {
             params.insert("developerInstructions".into(), json!(i));
         }
-        if !session.mcp_servers.is_empty() {
-            let config: serde_json::Map<String, Value> = session
-                .mcp_servers
-                .iter()
-                .map(|m| (format!("mcp_servers.{}", m.name), mcp_server_config(m)))
-                .collect();
+        // Thread requests take effort as a config override. turn/start also
+        // takes it directly, including changes made after the thread opened.
+        let mut config: serde_json::Map<String, Value> = session
+            .mcp_servers
+            .iter()
+            .map(|m| (format!("mcp_servers.{}", m.name), mcp_server_config(m)))
+            .collect();
+        if let Some(e) = &session.effort {
+            config.insert("model_reasoning_effort".into(), json!(e));
+        }
+        if !config.is_empty() {
             params.insert("config".into(), Value::Object(config));
         }
         let (method, thread_hint) = match (&session.native_id, fork) {
@@ -315,7 +320,13 @@ impl Provider for CodexProvider {
                 setting: Setting::Model(m.into()),
             });
         }
-        if let Some(e) = res.get("reasoningEffort").and_then(|m| m.as_str()) {
+        // Some servers report their default even when turn/start overrides
+        // it. Never persist that default over the effort the driver will use.
+        if let Some(e) = session
+            .effort
+            .as_deref()
+            .or_else(|| res.get("reasoningEffort").and_then(Value::as_str))
+        {
             initial.push(Event::SettingChanged {
                 session_id: session.id.clone(),
                 setting: Setting::Effort(e.into()),
@@ -1178,6 +1189,124 @@ mod tests {
         let it = mapper.map_item(&json!({ "type": "contextCompaction", "id": "c" }), None);
         assert_eq!(it.kind, ItemKind::System);
         assert_eq!(it.data["boundary"], "compact");
+    }
+
+    #[tokio::test]
+    async fn codex_workers_keep_the_requested_effort_over_thread_and_specialist_defaults() {
+        use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+
+        let (client, server) = tokio::io::duplex(64 * 1024);
+        let (reader, writer) = tokio::io::split(client);
+        let provider = Arc::new(CodexProvider::with_binary("missing-test-codex"));
+        *provider.client.lock().await = Some(Client::from_io(reader, writer));
+        let (requests, mut received) = mpsc::unbounded_channel();
+        tokio::spawn(async move {
+            let (reader, mut writer) = tokio::io::split(server);
+            let mut lines = BufReader::new(reader).lines();
+            while let Some(line) = lines.next_line().await.unwrap() {
+                let req: Value = serde_json::from_str(&line).unwrap();
+                let result = match req["method"].as_str().unwrap() {
+                    "model/list" => json!({"data":[{
+                        "id":"gpt-6.3-astra", "defaultReasoningEffort":"low",
+                        "supportedReasoningEfforts":[{"reasoningEffort":"high"},{"reasoningEffort":"xhigh"},
+                            {"reasoningEffort":"ultra"},{"reasoningEffort":"persistent"}]
+                    }]}),
+                    "thread/start" => {
+                        json!({"thread":{"id":req["id"].to_string()},"reasoningEffort":"medium"})
+                    }
+                    "turn/start" => json!({}),
+                    other => panic!("unexpected request {other}"),
+                };
+                let response = json!({"id":req["id"],"result":result});
+                requests.send(req).unwrap();
+                writer
+                    .write_all(format!("{response}\n").as_bytes())
+                    .await
+                    .unwrap();
+            }
+        });
+        let manager = Manager::new(Arc::new(MemoryStore::default()), vec![provider], None);
+        manager.enable_orchestration("/opt/aura/aura".into(), "/data".into());
+        let dir = tempfile::tempdir().unwrap();
+        let owner = manager
+            .create_session(CreateSessionOpts {
+                provider: ProviderKind::Codex,
+                feature_owner: true,
+                feature_goal: Some("Test efforts".into()),
+                cwd: dir.path().to_string_lossy().into(),
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+        let start = received.recv().await.unwrap();
+        assert!(start["params"]["config"]
+            .get("model_reasoning_effort")
+            .is_none());
+        manager
+            .save_specialist(SpecialistInput {
+                id: "engineer".into(),
+                name: "Engineer".into(),
+                role: "Engineer".into(),
+                instructions: "Build it".into(),
+                agent: Some("codex".into()),
+                effort: Some("low".into()),
+                ..Default::default()
+            })
+            .unwrap();
+        let models = manager.list_models(ProviderKind::Codex).await.unwrap();
+        assert_eq!(received.recv().await.unwrap()["method"], "model/list");
+        let model = &models[0];
+        assert_eq!(model.default_effort.as_deref(), Some("low"));
+        assert_eq!(model.efforts, ["high", "xhigh", "ultra", "persistent"]);
+        for effort in &model.efforts {
+            let spec = WorkerSpec {
+                agent: "codex".into(),
+                model: Some(model.id.clone()),
+                effort: Some(effort.clone()),
+                prompt: "Build it".into(),
+                ..Default::default()
+            };
+            let worker = if effort == "high" {
+                manager
+                    .hire(
+                        &owner.id,
+                        HireSpec {
+                            specialist: "engineer".into(),
+                            worker: spec,
+                        },
+                    )
+                    .await
+                    .unwrap()
+            } else {
+                manager.start_worker(&owner.id, spec).await.unwrap()
+            };
+            assert_eq!(worker.effort.as_ref(), Some(effort));
+            let thread = received.recv().await.unwrap();
+            assert_eq!(thread["method"], "thread/start");
+            assert_eq!(
+                thread["params"]["config"]["model_reasoning_effort"],
+                *effort
+            );
+            assert!(thread["params"]["config"]["mcp_servers.aura"].is_object());
+            manager
+                .message_worker(&owner.id, &worker.id, "Again".into())
+                .await
+                .unwrap();
+            for _ in 0..2 {
+                let turn = received.recv().await.unwrap();
+                assert_eq!(turn["method"], "turn/start");
+                assert_eq!(turn["params"]["effort"], *effort);
+                assert_eq!(turn["params"]["model"], model.id);
+            }
+            assert_eq!(
+                manager.get_session(&worker.id).unwrap().effort.as_ref(),
+                Some(effort)
+            );
+        }
+        assert_eq!(
+            manager.get_session(&owner.id).unwrap().effort.as_deref(),
+            Some("medium")
+        );
     }
 
     fn live() -> bool {
