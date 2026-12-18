@@ -32,15 +32,42 @@ impl Manager {
 
     /// Work out the work state of `id` again, then of each session above it.
     pub(super) fn refresh_work(&self, id: &str, cause: Cause) {
-        let _work = self.inner.work.lock();
-        let mut cur = Some(id.to_string());
         let mut seen = HashSet::new();
-        while let Some(c) = cur.filter(|c| seen.insert(c.clone()) && seen.len() <= MAX_DEPTH) {
-            self.derive_one(&c, cause);
-            cur = self
-                .get_session(&c)
-                .ok()
-                .and_then(|s| s.orchestrator_id.clone());
+        {
+            let _work = self.inner.work.lock();
+            let mut cur = Some(id.to_string());
+            while let Some(c) = cur.filter(|c| seen.insert(c.clone()) && seen.len() <= MAX_DEPTH) {
+                self.derive_one(&c, cause);
+                cur = self
+                    .get_session(&c)
+                    .ok()
+                    .and_then(|s| s.orchestrator_id.clone());
+            }
+        }
+        self.review_deferred(seen);
+    }
+
+    /// Orchestrators whose result waited for their tree: reviewed now if it
+    /// settled and no newer turn began.
+    fn review_deferred(&self, ids: impl IntoIterator<Item = String>) {
+        for id in ids {
+            let due = {
+                let rts = self.inner.runtimes.lock();
+                rts.get(&id)
+                    .and_then(|rt| rt.deferred_review.clone())
+                    .filter(|(_, seq)| rts.get(&id).is_some_and(|rt| rt.turn_seq == *seq))
+            };
+            let Some((turn, seq)) = due else { continue };
+            let Ok(s) = self.get_session(&id) else {
+                continue;
+            };
+            if !self.turn_is_latest(&id, seq) || !self.tree_settled(&s) {
+                continue;
+            }
+            if let Some(rt) = self.inner.runtimes.lock().get_mut(&id) {
+                rt.deferred_review = None;
+            }
+            self.set_review(&id, &turn, seq);
         }
     }
 
@@ -60,9 +87,11 @@ impl Manager {
         };
         let mut order: Vec<(usize, &Session)> = all.iter().map(|s| (depth(s), s)).collect();
         order.sort_by_key(|o| std::cmp::Reverse(o.0));
-        for (_, s) in order {
+        for (_, s) in &order {
             self.derive_one(&s.id, cause);
         }
+        drop(_work);
+        self.review_deferred(all.iter().filter(|s| s.orchestrator).map(|s| s.id.clone()));
     }
 
     /// Derive one session's work state from its facts and the runtime;
@@ -229,10 +258,7 @@ impl Manager {
                         .flatten()
                         .min_by_key(|(at, _)| *at)
                         .map(|(_, r)| r);
-                    let live = rt.current_turn.is_some()
-                        || rt
-                            .awaiting_turn
-                            .is_some_and(|t| t.elapsed() < idle::AWAITING_TURN_LIMIT);
+                    let live = rt.current_turn.is_some() || rt.awaiting();
                     (pending, live)
                 }
                 None => (None, false),
@@ -309,9 +335,12 @@ impl Manager {
     /// message is on its way and no report waits (§2.2).
     fn tree_settled(&self, s: &Session) -> bool {
         self.tree(&s.id).iter().all(|m| {
-            let live = self.inner.runtimes.lock().get(&m.id).is_some_and(|rt| {
-                (m.id != s.id && rt.current_turn.is_some()) || rt.awaiting_turn.is_some()
-            });
+            let live = self
+                .inner
+                .runtimes
+                .lock()
+                .get(&m.id)
+                .is_some_and(|rt| (m.id != s.id && rt.current_turn.is_some()) || rt.awaiting());
             !live
                 && (m.id == s.id || m.status != SessionStatus::Running)
                 && !self.aura_in_flight(&m.id)
@@ -418,8 +447,15 @@ impl Manager {
         }
         let settled = !s.orchestrator || self.tree_settled(&s);
         let user = origin == Origin::User;
-        let qualifies = settled && (user || changed || (s.orchestrator && report_turn));
-        if qualifies {
+        let worth = user || changed || (s.orchestrator && report_turn);
+        if worth && !settled {
+            // Reviewed once the tree settles (see `review_deferred`).
+            if let Some(rt) = self.inner.runtimes.lock().get_mut(id) {
+                rt.deferred_review = Some((turn.clone(), seq));
+            }
+            return;
+        }
+        if worth {
             self.set_review(id, turn, seq);
             return;
         }

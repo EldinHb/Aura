@@ -52,6 +52,8 @@ impl Provider for Agents {
             binary: None,
             capabilities: CapabilitySet {
                 structured: true,
+                // Like Codex: a message may steer the running turn.
+                steer: true,
                 ..Default::default()
             },
             agents: vec![],
@@ -427,6 +429,83 @@ async fn an_orchestrator_works_until_its_workers_settle_and_a_workers_question_r
         w.m.get_session(&worker.id).unwrap().work_state,
         WorkState::Review
     );
+}
+
+#[tokio::test]
+async fn steering_reserves_no_turn_and_a_deferred_review_comes_once_the_tree_settles() {
+    let w = world();
+    let o = w
+        .session(CreateSessionOpts {
+            orchestrator: true,
+            ..Default::default()
+        })
+        .await;
+    // A message steered into the running turn starts no turn of its own: once
+    // that turn ends, nothing is in flight and the result is ready.
+    w.turn(&o.id, false, vec![], TurnStatus::Running).await;
+    w.until_with(&o.id, |s| s.status == SessionStatus::Running)
+        .await;
+    w.m.send(
+        &o.id,
+        Input {
+            text: "also this".into(),
+            steer: true,
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+    let running = w.sinks.lock().get(&o.id).cloned().unwrap();
+    let turn_id = {
+        // The test's turn: the one it started above.
+        let ev = w.m.history(&o.id, 0, 1000).unwrap();
+        ev.iter()
+            .rev()
+            .find_map(|e| match &e.event {
+                Event::TurnStarted { turn, .. } => Some(turn.id.clone()),
+                _ => None,
+            })
+            .unwrap()
+    };
+    running
+        .send(Event::TurnCompleted {
+            session_id: o.id.clone(),
+            turn: Turn {
+                id: turn_id,
+                session_id: o.id.clone(),
+                status: TurnStatus::Completed,
+                started_at: now(),
+                ended_at: Some(now()),
+                usage: None,
+                error: None,
+                stop_reason: None,
+            },
+        })
+        .unwrap();
+    w.until(&o.id, WorkState::Review).await;
+
+    // Its next turn ends while a worker runs: the review waits, and comes
+    // when the tree settles, here by archiving the worker (no report turn).
+    let worker = w
+        .session(CreateSessionOpts {
+            orchestrator_id: Some(o.id.clone()),
+            ..Default::default()
+        })
+        .await;
+    w.turn(&worker.id, false, vec![], TurnStatus::Running).await;
+    w.turn(
+        &o.id,
+        false,
+        vec![reply("Dispatched.")],
+        TurnStatus::Completed,
+    )
+    .await;
+    w.until_with(&o.id, |s| {
+        s.work_reason == WorkReason::WorkersRunning { count: 1 }
+    })
+    .await;
+    w.m.set_archived(&worker.id, true).await.unwrap();
+    w.until(&o.id, WorkState::Review).await;
 }
 
 #[tokio::test]
