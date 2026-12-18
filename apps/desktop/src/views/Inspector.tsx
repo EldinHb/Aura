@@ -7,7 +7,7 @@ import { runCommand } from "../lib/commands";
 import { fmtTokens, fmtUsd, relTime, truncate } from "./transcript/format";
 import { PlanSection } from "./PlanSection";
 import { acpModes, acpSessionInfo } from "../lib/acp";
-import { useMemo } from "react";
+import { useMemo, useRef } from "react";
 import { statusClass } from "../lib/sessionStatus";
 import { openWorkerThread } from "../state/workerThreads";
 import { FeatureSection } from "./FeatureSection";
@@ -192,6 +192,8 @@ export function Inspector({ sessionId }: { sessionId: string | null }) {
   const hasModes = s?.provider === "acp" ? acpModes(acpSessionInfo(t?.providerInfo)).length > 0 : !!caps?.permission_modes.length;
   const openDialog = useStore((st) => st.openDialog);
   const setCursorItem = useStore((st) => st.setCursorItem);
+  // The first session shown after the Inspector opens fetches its base remote at once.
+  const openedFetch = useRef(true);
 
 
   const jump = (key: string) => {
@@ -212,7 +214,7 @@ export function Inspector({ sessionId }: { sessionId: string | null }) {
           {s.feature_owner && <FeatureSection s={s} />}
           <div className="inspector-section">
             <h4>Session</h4>
-            {!s.folderless && <SessionBaseStatus key={`${s.id}:${s.cwd}`} id={s.id} />}
+            {!s.folderless && <SessionBaseStatus key={`${s.id}:${s.cwd}`} id={s.id} opened={openedFetch} />}
             <div className="kv">
               <KV k="title" v={s.title} title={s.title} />
               <KV k="provider" v={<span className={clsx("chip", s.provider)}>{s.agent ?? s.provider}</span>} />

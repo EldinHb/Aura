@@ -1537,6 +1537,16 @@ async fn dispatch(
             let IdParams { id } = params(p)?;
             ok(crate::worktrees::base_status(m, &id).await?)
         }
+        "git.fetch_session_base" => {
+            #[derive(Deserialize)]
+            struct P {
+                id: String,
+                #[serde(default)]
+                opened: bool,
+            }
+            let P { id, opened } = params(p)?;
+            ok(crate::worktrees::fetch_base(m, &id, opened).await?)
+        }
         "git.update_session_base" => {
             let IdParams { id } = params(p)?;
             ok(crate::worktrees::update_base(m, &id).await?)

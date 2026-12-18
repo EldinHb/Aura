@@ -572,6 +572,10 @@ export class RpcClient {
   gitSessionBaseStatus(id: string) {
     return this.call<BaseStatus | null>("git.session_base_status", { id });
   }
+  /** Fetch the session's base remote in the background (at most every 10 minutes per repository; `opened`: the Inspector just opened) and read the status again. */
+  gitFetchSessionBase(id: string, opened = false) {
+    return this.call<BaseStatus | null>("git.fetch_session_base", { id, opened });
+  }
   gitUpdateSessionBase(id: string) {
     return this.call<BaseStatus | null>("git.update_session_base", { id });
   }

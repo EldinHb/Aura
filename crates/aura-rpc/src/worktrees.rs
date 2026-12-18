@@ -82,12 +82,36 @@ pub(crate) async fn base_status(manager: &Manager, id: &str) -> Result<Option<Ba
     tokio::task::spawn_blocking(move || freshness::status(&s.cwd, s.worktree.as_ref())).await?
 }
 
+/// Refresh the remote-tracking ref session `id` is compared with, in the
+/// background (`opened`: the Inspector just opened), and say how far behind
+/// it is now.
+pub(crate) async fn fetch_base(
+    manager: &Manager,
+    id: &str,
+    opened: bool,
+) -> Result<Option<BaseStatus>> {
+    let s = manager.get_session(id)?;
+    if s.folderless {
+        return Ok(None);
+    }
+    let why = if opened {
+        freshness::FetchReason::Fresh
+    } else {
+        freshness::FetchReason::Background
+    };
+    // Offline or no remote-tracking base: the status from the refs there are.
+    if let Err(e) = freshness::fetch_session_base(&s.cwd, s.worktree.as_ref(), why).await {
+        tracing::debug!("background fetch for session {id}: {e:#}");
+    }
+    base_status(manager, id).await
+}
+
 pub(crate) async fn update_base(manager: &Manager, id: &str) -> Result<Option<BaseStatus>> {
     let s = manager.get_session(id)?;
     if s.folderless {
         bail!("This session has no repository");
     }
-    freshness::fetch_session_base(&s.cwd, s.worktree.as_ref()).await?;
+    freshness::fetch_session_base(&s.cwd, s.worktree.as_ref(), freshness::FetchReason::Now).await?;
     manager
         .with_session_worktree(id, |s| {
             freshness::fast_forward(&s.cwd, s.worktree.as_ref())?;

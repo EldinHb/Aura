@@ -14,9 +14,33 @@ use std::{
 use ts_rs::TS;
 
 const FETCH_TIMEOUT: Duration = Duration::from_secs(8);
-const FETCH_INTERVAL: Duration = Duration::from_secs(60);
+/// After a failed fetch (offline, say), creating a worktree does not try
+/// again for this long, so it does not wait out the timeout each time.
+const FAILED_COOLDOWN: Duration = Duration::from_secs(60);
+/// The background fetch for the behind chip runs at most this often per
+/// repository.
+const BACKGROUND_INTERVAL: Duration = Duration::from_secs(600);
 
-type FetchGate = Arc<tokio::sync::Mutex<Option<Instant>>>;
+/// Why a fetch is wanted, which decides when an earlier one is enough.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FetchReason {
+    /// A worktree is being created, or the Inspector opened: fetch unless
+    /// the last fetch failed within [`FAILED_COOLDOWN`].
+    Fresh,
+    /// The behind chip's background refresh: at most every
+    /// [`BACKGROUND_INTERVAL`].
+    Background,
+    /// The user asked (Update): always fetch.
+    Now,
+}
+
+#[derive(Default)]
+struct FetchState {
+    /// When the last fetch finished, and its error if it failed.
+    last: Option<(Instant, Option<String>)>,
+}
+
+type FetchGate = Arc<tokio::sync::Mutex<FetchState>>;
 static RECENT_FETCHES: LazyLock<parking_lot::Mutex<HashMap<(String, String), FetchGate>>> =
     LazyLock::new(Default::default);
 
@@ -123,7 +147,7 @@ pub(crate) async fn refresh(cwd: &str, worktree: Option<&WorktreeOpts>) -> Resul
     let target =
         tokio::task::spawn_blocking(move || refresh_target(&cwd, worktree.as_ref())).await??;
     if let Some((root, common, remote)) = target {
-        fetch_recent(&root, common, &remote, false).await?;
+        fetch_recent(&root, common, &remote, FetchReason::Fresh).await?;
     }
     Ok(())
 }
@@ -181,28 +205,51 @@ fn fetch_target(cwd: &str, remote: &str) -> Result<(String, String, String)> {
     Ok((cwd.to_owned(), common, remote.to_owned()))
 }
 
-async fn fetch_recent(cwd: &str, common: String, remote: &str, force: bool) -> Result<()> {
+/// Fetch `remote` of the repository whose common dir is `common`, one fetch
+/// at a time per remote. A caller that waited for a fetch already running
+/// takes its result rather than fetching again.
+async fn fetch_recent(cwd: &str, common: String, remote: &str, why: FetchReason) -> Result<()> {
     let gate = {
         let mut recent = RECENT_FETCHES.lock();
         recent.retain(|_, gate| {
             Arc::strong_count(gate) > 1
-                || gate
-                    .try_lock()
-                    .is_ok_and(|last| last.is_some_and(|last| last.elapsed() < FETCH_INTERVAL))
+                || gate.try_lock().is_ok_and(|state| {
+                    state
+                        .last
+                        .as_ref()
+                        .is_some_and(|(at, _)| at.elapsed() < BACKGROUND_INTERVAL)
+                })
         });
         recent
             .entry((common, remote.to_owned()))
             .or_default()
             .clone()
     };
-    let mut last = gate.lock().await;
-    if !force && last.is_some_and(|last| last.elapsed() < FETCH_INTERVAL) {
-        return Ok(());
+    let asked = Instant::now();
+    let mut state = gate.lock().await;
+    if let Some((at, error)) = &state.last {
+        let finished_meanwhile = *at >= asked;
+        let skip = finished_meanwhile
+            || match why {
+                FetchReason::Fresh => error.is_some() && at.elapsed() < FAILED_COOLDOWN,
+                FetchReason::Background => {
+                    at.elapsed() < BACKGROUND_INTERVAL
+                        || (error.is_some() && at.elapsed() < FAILED_COOLDOWN)
+                }
+                FetchReason::Now => false,
+            };
+        if skip {
+            return match error {
+                Some(e) if finished_meanwhile => bail!("{e}"),
+                _ => Ok(()),
+            };
+        }
     }
     let result = fetch(cwd, remote).await;
-    if !force || result.is_ok() {
-        *last = Some(Instant::now());
-    }
+    state.last = Some((
+        Instant::now(),
+        result.as_ref().err().map(|e| format!("{e:#}")),
+    ));
     result
 }
 
@@ -315,6 +362,7 @@ pub fn status(cwd: &str, worktree: Option<&aura_core::WorktreeInfo>) -> Result<O
 pub async fn fetch_session_base(
     cwd: &str,
     worktree: Option<&aura_core::WorktreeInfo>,
+    why: FetchReason,
 ) -> Result<()> {
     let cwd = cwd.to_owned();
     let worktree = worktree.cloned();
@@ -327,7 +375,7 @@ pub async fn fetch_session_base(
         fetch_target(&cwd, remote)
     })
     .await??;
-    fetch_recent(&root, common, &remote, true).await
+    fetch_recent(&root, common, &remote, why).await
 }
 
 pub fn fast_forward(cwd: &str, worktree: Option<&aura_core::WorktreeInfo>) -> Result<()> {
