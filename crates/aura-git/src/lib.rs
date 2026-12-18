@@ -268,8 +268,8 @@ mod tests {
             .remove(0);
         assert!(before.blocker.is_none());
 
-        // A manually registered tree also needs protection, even though Aura
-        // doesn't offer it for cleanup.
+        // A tree registered inside an Aura worktree is listed too, so it can
+        // be removed first; the one containing it is protected meanwhile.
         let nested = Path::new(&parent.path).join("manual");
         git(
             cwd,
@@ -279,8 +279,13 @@ mod tests {
         std::fs::write(nested.join("draft"), "uncommitted work").unwrap();
         let after = worktree_cleanup::list(cwd, &[]).unwrap();
         let blocker = "Contains the worktree `nested`. Remove it first.";
-        assert_eq!(after.worktrees.len(), 1);
-        let parent = after.worktrees.into_iter().next().unwrap();
+        assert_eq!(after.worktrees.len(), 2);
+        let (parent, inner): (Vec<_>, Vec<_>) = after
+            .worktrees
+            .into_iter()
+            .partition(|t| t.branch.as_deref() == Some("parent"));
+        assert_eq!(inner[0].branch.as_deref(), Some("nested"));
+        let parent = parent.into_iter().next().unwrap();
         assert_eq!(parent.blocker.as_deref(), Some(blocker));
 
         let request = worktree_cleanup::WorktreeRemoval {

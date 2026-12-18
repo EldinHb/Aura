@@ -74,12 +74,15 @@ fn registered(cwd: &str, known: &[String]) -> Result<RegisteredWorktrees> {
         .skip(1)
         .filter(|(tree, _)| {
             let path = Path::new(&tree.path);
+            // Under an Aura worktree directory of any worktree of the repo,
+            // at any depth: a worktree made inside another Aura worktree
+            // (`outer/inner` or `outer/.aura-worktrees/inner`) is listed
+            // too, so it can be removed before the one that contains it.
             known.iter().any(|known| Path::new(known) == path)
-                || path.parent().is_some_and(|parent| {
-                    parent
-                        .file_name()
-                        .is_some_and(|dir| dir == super::WORKTREES_DIR)
-                        && parent.parent().is_some_and(|root| {
+                || path.ancestors().skip(1).any(|dir| {
+                    dir.file_name()
+                        .is_some_and(|name| name == super::WORKTREES_DIR)
+                        && dir.parent().is_some_and(|root| {
                             records.iter().any(|(t, _)| Path::new(&t.path) == root)
                         })
                 })
