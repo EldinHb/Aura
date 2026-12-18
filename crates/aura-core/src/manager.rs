@@ -225,6 +225,7 @@ impl Manager {
         });
         let m = Self { inner };
         m.spawn_event_loop(sink_rx);
+        m.load_model_prices();
         m
     }
 
@@ -791,11 +792,13 @@ impl Manager {
             _ => None,
         };
         let Some(d) = delivered else { return };
-        let stored = serde_json::to_string(&d).map_err(anyhow::Error::from).and_then(|v| {
-            self.inner
-                .store
-                .set_setting(&format!("{CONVERSATION_PROMPT}{native}"), &v)
-        });
+        let stored = serde_json::to_string(&d)
+            .map_err(anyhow::Error::from)
+            .and_then(|v| {
+                self.inner
+                    .store
+                    .set_setting(&format!("{CONVERSATION_PROMPT}{native}"), &v)
+            });
         if let Err(e) = stored {
             tracing::warn!("could not keep the prompt of conversation {native}: {e}");
         }
@@ -2071,14 +2074,15 @@ impl Manager {
                     rt.driver = Some(driver.clone());
                     rt.kept_prompt = !driver.got_instructions();
                     if !rt.kept_prompt {
-                        rt.delivered = s.instructions.clone().map(|text| {
-                            crate::prompts::DeliveredPrompt {
-                                text,
-                                model: s.model.clone(),
-                                effort: s.effort.clone(),
-                                kept_on_resume: driver.keeps_prompt_on_resume(),
-                            }
-                        });
+                        rt.delivered =
+                            s.instructions
+                                .clone()
+                                .map(|text| crate::prompts::DeliveredPrompt {
+                                    text,
+                                    model: s.model.clone(),
+                                    effort: s.effort.clone(),
+                                    kept_on_resume: driver.keeps_prompt_on_resume(),
+                                });
                     } else if rt.delivered.is_none() {
                         rt.delivered = self.conversation_prompt(&s);
                     }

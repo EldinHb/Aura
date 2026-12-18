@@ -95,7 +95,8 @@ keyboard, while the agents keep working in the background.
 - **Usage and cost.** Every reply shows what its turn spent (tokens, cache, context and
   cost); per-session and global dashboards break it down by day, session, feature,
   project, model and agent, and Aura can write a summary of any period, or one every
-  day. `⌘K` → Usage and cost.
+  day. `⌘K` → Usage and cost. Models without a known price (Codex and Gemini ones, say)
+  count in tokens only until you give them a price per million tokens in Settings → Usage.
 - **Session templates.** Save the new-session dialog's options as a template and start
   the next session from it, on the desktop or the phone.
 - **Other computers, one window.** Pair the desktop with Aura on another machine (a home

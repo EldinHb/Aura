@@ -6,6 +6,14 @@
 //! never this table. A model that is not listed here, or a price that is not
 //! known (`None`), leaves the turn without a cost: Aura then shows its tokens
 //! only. Add a model here only with a price you are sure of.
+//!
+//! The user can price other models (or correct these) in Settings → Usage:
+//! [`set_user_prices`]. Those win over this table.
+
+use parking_lot::RwLock;
+use serde::{Deserialize, Serialize};
+use std::sync::LazyLock;
+use ts_rs::TS;
 
 /// One model's list price, USD per million tokens.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -87,9 +95,74 @@ pub fn normalize_model(model: &str) -> String {
     m.trim_end_matches('-').to_string()
 }
 
-/// The estimated price of `model`, if Aura knows it.
+/// A price the user set for a model in Settings → Usage, USD per million
+/// tokens.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct UserModelPrice {
+    /// The model id as agents report it; matched like the built-in table
+    /// (case, provider prefix and date snapshot do not matter).
+    pub model: String,
+    pub input: f64,
+    pub output: f64,
+    /// Cached input read back. None: not known.
+    #[serde(default)]
+    pub cache_read: Option<f64>,
+    /// Input written to the cache. None: not known.
+    #[serde(default)]
+    pub cache_write: Option<f64>,
+}
+
+static USER_PRICES: LazyLock<RwLock<Vec<(String, ModelPrice)>>> = LazyLock::new(Default::default);
+
+/// Check the user's prices: a model id each, once, and prices that are
+/// numbers of zero or more.
+pub fn validate_user_prices(prices: &[UserModelPrice]) -> anyhow::Result<()> {
+    let mut seen = std::collections::HashSet::new();
+    for p in prices {
+        let id = normalize_model(&p.model);
+        if id.is_empty() {
+            anyhow::bail!("a price needs a model id");
+        }
+        if !seen.insert(id.clone()) {
+            anyhow::bail!("`{id}` is priced twice");
+        }
+        let ok = |v: f64| v.is_finite() && v >= 0.0;
+        if !ok(p.input)
+            || !ok(p.output)
+            || !p.cache_read.is_none_or(ok)
+            || !p.cache_write.is_none_or(ok)
+        {
+            anyhow::bail!("prices for `{id}` must be numbers of 0 or more");
+        }
+    }
+    Ok(())
+}
+
+/// Use `prices` from now on, ahead of the built-in table.
+pub fn set_user_prices(prices: &[UserModelPrice]) {
+    *USER_PRICES.write() = prices
+        .iter()
+        .map(|p| {
+            (
+                normalize_model(&p.model),
+                ModelPrice {
+                    input: p.input,
+                    output: p.output,
+                    cache_read: p.cache_read,
+                    cache_write: p.cache_write,
+                },
+            )
+        })
+        .collect();
+}
+
+/// The price of `model`: the user's, else the estimate Aura knows.
 pub fn price(model: &str) -> Option<ModelPrice> {
     let id = normalize_model(model);
+    if let Some((_, p)) = USER_PRICES.read().iter().find(|(m, _)| *m == id) {
+        return Some(*p);
+    }
     PRICES.iter().find(|(m, _)| *m == id).map(|(_, p)| *p)
 }
 

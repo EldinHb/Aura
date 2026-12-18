@@ -129,6 +129,7 @@ export * from './UsageSummary';
 export * from './UsageTotals';
 export * from './UserInputRequest';
 export * from './UserInputResponse';
+export * from './UserModelPrice';
 export * from './UserQuestion';
 export * from './Weekday';
 export * from './Workspace';

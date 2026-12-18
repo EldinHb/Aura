@@ -417,7 +417,10 @@ async fn session_creation_and_update_use_the_tracked_base_without_overwriting_wo
         .call("git.session_base_status", json!({"id": plain.id}))
         .await
         .unwrap();
-    assert_eq!(status, json!({"upstream": "upstream/main", "behind": 1, "ahead": 0}));
+    assert_eq!(
+        status,
+        json!({"upstream": "upstream/main", "behind": 1, "ahead": 0})
+    );
 
     let explicit = create(json!({"branch": "explicit", "base": "main"}))
         .await

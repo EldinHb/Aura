@@ -82,3 +82,8 @@
   border: 1px solid var(--md-outline); color-scheme: dark;
 }
 :root[data-theme="light"] .resume-question input[type="datetime-local"] { color-scheme: light; }
+.usage-prices { border-collapse: collapse; font-size: 12px; }
+.usage-prices th { text-align: left; font-weight: 500; padding: 2px 4px; color: var(--fg-dim); }
+.usage-prices td { padding: 2px 4px; }
+.usage-prices input { width: 80px; }
+.usage-prices td:first-child input { width: 160px; }

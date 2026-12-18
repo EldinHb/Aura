@@ -7,7 +7,7 @@
 import { useEffect } from "react";
 import { create } from "zustand";
 import type {
-  DailyUsageSettings, FeatureCost, SessionUsage, UsageGroupBy, UsageReport, UsageSummary, Event,
+  DailyUsageSettings, FeatureCost, SessionUsage, UsageGroupBy, UsageReport, UsageSummary, Event, UserModelPrice,
 } from "../../gen";
 import { registerCommands } from "../../lib/commands";
 import { rpc, shownRpc } from "../../lib/call";
@@ -37,6 +37,9 @@ export const usage = {
   localReports: () => rpc<UsageReport[]>("usage.reports"),
   daily: () => rpc<DailyUsageSettings>("usage.daily"),
   setDaily: (s: DailyUsageSettings) => rpc<DailyUsageSettings>("usage.set_daily", s),
+  /** The prices the user set per model, USD per million tokens. */
+  prices: () => rpc<UserModelPrice[]>("usage.prices"),
+  setPrices: (prices: UserModelPrice[]) => rpc<UserModelPrice[]>("usage.set_prices", { prices }),
 };
 
 /** Each session's own turns as the daemon keeps them, for the line under its replies. */

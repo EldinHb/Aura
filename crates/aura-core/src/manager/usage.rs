@@ -11,6 +11,8 @@ use chrono::{DateTime, Duration, Local, Utc};
 
 /// Setting: [`DailyUsageSettings`] as JSON.
 pub const DAILY_USAGE_KEY: &str = "usage.daily";
+/// Setting: the user's model prices, [`crate::pricing::UserModelPrice`]s as JSON.
+pub const MODEL_PRICES_KEY: &str = "usage.model_prices";
 /// Setting: a local date (`YYYY-MM-DD`) on and before which no daily summary
 /// is written: the day it was turned on after its time had passed.
 const DAILY_USAGE_START_KEY: &str = "usage.daily.start_after";
@@ -235,6 +237,45 @@ impl Manager {
             .collect();
         all.sort_by_key(|r| std::cmp::Reverse(r.to));
         Ok(all)
+    }
+
+    /// The prices the user set for models (Settings → Usage).
+    pub fn model_prices(&self) -> Vec<crate::pricing::UserModelPrice> {
+        self.inner
+            .store
+            .get_setting(MODEL_PRICES_KEY)
+            .ok()
+            .flatten()
+            .and_then(|v| serde_json::from_str(&v).ok())
+            .unwrap_or_default()
+    }
+
+    /// Replace the user's model prices; usage and feature costs use them at once.
+    pub fn set_model_prices(
+        &self,
+        prices: Vec<crate::pricing::UserModelPrice>,
+    ) -> Result<Vec<crate::pricing::UserModelPrice>> {
+        let prices: Vec<_> = prices
+            .into_iter()
+            .map(|p| crate::pricing::UserModelPrice {
+                model: p.model.trim().to_string(),
+                ..p
+            })
+            .collect();
+        crate::pricing::validate_user_prices(&prices)?;
+        self.inner
+            .store
+            .set_setting(MODEL_PRICES_KEY, &serde_json::to_string(&prices)?)?;
+        crate::pricing::set_user_prices(&prices);
+        Ok(prices)
+    }
+
+    /// Put the stored model prices to use (at start).
+    pub(super) fn load_model_prices(&self) {
+        let prices = self.model_prices();
+        if !prices.is_empty() {
+            crate::pricing::set_user_prices(&prices);
+        }
     }
 
     pub fn daily_usage(&self) -> DailyUsageSettings {

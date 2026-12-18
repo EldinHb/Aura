@@ -2292,6 +2292,15 @@ async fn dispatch(
         "usage.report" => ok(m.usage_report(&params(p)?)?),
         "usage.reports" => ok(m.usage_reports()?),
         "usage.daily" => ok(m.daily_usage()),
+        "usage.prices" => ok(m.model_prices()),
+        "usage.set_prices" => {
+            #[derive(Deserialize)]
+            struct P {
+                prices: Vec<aura_core::pricing::UserModelPrice>,
+            }
+            let P { prices } = params(p)?;
+            ok(m.set_model_prices(prices)?)
+        }
         "usage.set_daily" => ok(m.set_daily_usage(params(p)?)?),
         "template.list" => ok(m.list_templates()?),
         "template.create" => ok(m.create_template(params(p)?)?),
