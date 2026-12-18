@@ -57,6 +57,18 @@ async fn only_the_user_can_allow_more_permissive_workers() {
         .contains("session token"));
     let denied = err(&session, "orchestrator.start", request.clone()).await;
     assert!(denied.contains("Settings → Orchestrators"), "{denied}");
+    // Claude's dontAsk denies actions that would need approval. A default
+    // orchestrator may request it, but a dontAsk orchestrator cannot go up.
+    let mut restricted =
+        json!({"orchestrator":owner,"agent":"claude","permission_mode":"dontAsk","prompt":"work"});
+    let allowed = err(&session, "orchestrator.start", restricted.clone()).await;
+    assert!(allowed.contains("not registered"), "{allowed}");
+    m.set(&owner, Setting::PermissionMode("dontAsk".into()))
+        .await
+        .unwrap();
+    restricted["permission_mode"] = json!("default");
+    let denied = err(&session, "orchestrator.start", restricted).await;
+    assert!(denied.contains("Settings → Orchestrators"), "{denied}");
     user.call("settings.set", setting).await.unwrap();
     // With permission, the same request reaches the provider lookup.
     let allowed = err(&session, "orchestrator.start", request).await;

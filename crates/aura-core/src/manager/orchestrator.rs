@@ -185,12 +185,21 @@ pub(super) const ALLOW_UNATTENDED_WORKERS: &str = "orchestrators.allow_unattende
 
 /// Unknown ACP modes must not grant an orchestrator more authority or let
 /// it bypass the check by requesting an unfamiliar mode.
-fn permission_rank(mode: &str) -> Option<u8> {
+fn permission_rank(mode: &str, provider: ProviderKind, sandbox: Option<&str>) -> Option<u8> {
     match mode {
-        "plan" | "read-only" => Some(0),
-        "default" | "ask" | "on-request" | "untrusted" => Some(1),
-        "accept-edits" | "acceptEdits" => Some(2),
-        "auto" | "bypass" | "bypassPermissions" | "never" | "dontAsk" | "auto-approve" => Some(3),
+        "plan" | "read-only" | "dontAsk" => Some(0),
+        "untrusted" => Some(1),
+        "default" | "ask" | "on-request" => Some(2),
+        "accept-edits" | "acceptEdits" => Some(3),
+        "auto" => Some(4),
+        "never" if provider == ProviderKind::Codex => {
+            Some(if sandbox == Some("danger-full-access") {
+                5
+            } else {
+                4
+            })
+        }
+        "bypass" | "bypassPermissions" | "auto-approve" => Some(5),
         _ => None,
     }
 }
@@ -635,13 +644,16 @@ impl Manager {
         Ok(cwd)
     }
 
-    fn check_worker_permission(&self, orch: &Session, requested: &str) -> Result<()> {
-        let own = if orch.sandbox_mode.as_deref() == Some("read-only") {
-            "read-only"
-        } else {
-            orch.permission_mode.as_deref().unwrap_or("default")
-        };
-        if permission_rank(requested).unwrap_or(3) > permission_rank(own).unwrap_or(0)
+    fn check_worker_permission(
+        &self,
+        orch: &Session,
+        requested: &str,
+        provider: ProviderKind,
+        sandbox: Option<&str>,
+    ) -> Result<()> {
+        let own = orch.permission_mode.as_deref().unwrap_or("default");
+        if permission_rank(requested, provider, sandbox).unwrap_or(5)
+            > permission_rank(own, orch.provider, orch.sandbox_mode.as_deref()).unwrap_or(0)
             && self.get_setting(ALLOW_UNATTENDED_WORKERS)?.as_deref() != Some("true")
         {
             bail!("worker permission_mode `{requested}` is more permissive than the orchestrator's `{own}`. Choose a less permissive mode or enable “Let orchestrators start workers that skip approvals” in Settings → Orchestrators ({ALLOW_UNATTENDED_WORKERS}).");
@@ -723,9 +735,12 @@ impl Manager {
             self.may_staff(&orch.id)?;
         }
         let (provider, agent) = parse_agent(&spec.agent)?;
+        // Rank the worker using the sandbox it will actually inherit.
+        let same_agent = provider == orch.provider && agent == orch.agent;
+        let sandbox = orch.sandbox_mode.clone().filter(|_| same_agent);
         let mode = spec.permission_mode.filter(|m| !m.is_empty());
         if let Some(m) = &mode {
-            self.check_worker_permission(&orch, m)?;
+            self.check_worker_permission(&orch, m, provider, sandbox.as_deref())?;
         }
         let bare = |a: &str| a.trim().trim_start_matches("acp:").to_ascii_lowercase();
         let preferences = specialist.filter(|s| {
@@ -764,8 +779,6 @@ impl Manager {
             )
             .await?;
         let cwd = self.worker_cwd(&orch, spec.cwd.as_deref())?;
-        // Permission and sandbox modes only mean something to the same agent.
-        let same_agent = provider == orch.provider && agent == orch.agent;
         let started = self
             .create(
                 CreateSessionOpts {
@@ -781,7 +794,7 @@ impl Manager {
                     permission_mode: mode
                         .clone()
                         .or_else(|| orch.permission_mode.clone().filter(|_| same_agent)),
-                    sandbox_mode: orch.sandbox_mode.clone().filter(|_| same_agent),
+                    sandbox_mode: sandbox,
                     worktree: spec.branch.filter(|b| !b.trim().is_empty()).map(|branch| {
                         WorktreeOpts {
                             branch,
@@ -844,7 +857,12 @@ impl Manager {
         // Startup can include an agent handshake. Respect a restriction the
         // user applied while it was in progress, before sending the prompt.
         if let (Ok(parent), Some(mode)) = (&current, &mode) {
-            if let Err(e) = self.check_worker_permission(parent, mode) {
+            if let Err(e) = self.check_worker_permission(
+                parent,
+                mode,
+                session.provider,
+                session.sandbox_mode.as_deref(),
+            ) {
                 let _ = self.delete(&session.id, true).await;
                 return Err(e);
             }
