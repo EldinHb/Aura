@@ -237,6 +237,11 @@ pub struct Session {
     #[serde(skip)]
     #[ts(skip)]
     pub requested_settings: Vec<Setting>,
+    /// The Airlock's env and hook for the agent (see [`crate::airlock`]).
+    /// Set by the manager next to `instructions`; never stored or sent.
+    #[serde(skip)]
+    #[ts(skip)]
+    pub airlock: Option<crate::airlock::AgentAirlock>,
 
     // ---- work state (see `crate::work`): derived from the facts below ----
     // Optional in TypeScript: a daemon from before work states sends none.
@@ -1532,6 +1537,7 @@ impl Session {
             instructions: None,
             mcp_servers: vec![],
             requested_settings: vec![],
+            airlock: None,
             work_state: WorkState::Idle,
             work_reason: WorkReason::None,
             work_since: Some(now),

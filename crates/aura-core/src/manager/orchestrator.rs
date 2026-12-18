@@ -400,6 +400,11 @@ impl Manager {
         }
     }
 
+    /// The `aura` binary and the data directory it is pointed at, when known.
+    pub(super) fn aura_cli(&self) -> Option<(PathBuf, PathBuf)> {
+        self.inner.orchestration.lock().cli.clone()
+    }
+
     pub(super) fn mcp_servers_for(&self, s: &Session) -> Vec<McpServer> {
         let Some((aura, data_dir)) = self.inner.orchestration.lock().cli.clone() else {
             return vec![];

@@ -185,8 +185,7 @@ struct Inner {
     orchestration: Mutex<orchestrator::State>,
     /// Where sent images are kept; see `attachments`.
     attachments_dir: Mutex<Option<std::path::PathBuf>>,
-    // The B2 track's state; filled in by its steps (target-flow-addendum §9).
-    #[allow(dead_code)]
+    // The B2 track's state (target-flow-addendum §3-5).
     airlock: Mutex<airlock::State>,
     #[allow(dead_code)]
     envelopes: Mutex<envelopes::State>,
@@ -240,6 +239,7 @@ impl Manager {
         });
         let m = Self { inner };
         m.spawn_event_loop(sink_rx);
+        m.spawn_b2_tick();
         m.load_model_prices();
         m
     }
@@ -829,6 +829,7 @@ impl Manager {
         let mut s = s.clone();
         s.instructions = Some(self.instructions_for(&s)?);
         s.mcp_servers = self.mcp_servers_for(&s);
+        s.airlock = self.agent_airlock(&s);
         Ok(s)
     }
 
@@ -2270,6 +2271,10 @@ impl Manager {
         let _applying = self.inner.applying.lock();
         if self.stale(&sid, driver) {
             tracing::debug!("dropped an event of a replaced driver of session {sid}");
+            return;
+        }
+        // A gated command in a provider's approval is staged instead.
+        if self.airlock_intercepts(&sid, &ev) {
             return;
         }
         if matches!(ev, Event::UsageLimitReached { .. }) {

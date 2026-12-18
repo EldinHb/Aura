@@ -9,7 +9,30 @@ use crate::work::WorkError;
 #[derive(Default)]
 pub(super) struct State {}
 
+/// How often the B2 tick runs: envelopes of running turns, Airlock expiry,
+/// collision refreshes.
+pub(super) const TICK: std::time::Duration = std::time::Duration::from_secs(30);
+
 impl Manager {
+    /// The B2 tick, for as long as the manager lives.
+    pub(super) fn spawn_b2_tick(&self) {
+        let weak = Arc::downgrade(&self.inner);
+        let Ok(rt) = tokio::runtime::Handle::try_current() else {
+            return;
+        };
+        rt.spawn(async move {
+            let mut every = tokio::time::interval(TICK);
+            every.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+            every.tick().await;
+            loop {
+                every.tick().await;
+                let Some(inner) = weak.upgrade() else { break };
+                let m = Manager { inner };
+                m.airlock_tick();
+            }
+        });
+    }
+
     /// Every envelope (`envelope.list`).
     pub fn envelope_list(&self) -> Result<Vec<Envelope>> {
         Ok(vec![])

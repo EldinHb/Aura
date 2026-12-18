@@ -6,6 +6,10 @@
 //! remote helper (`git push`), a PATH shim (`gh`, `git`) and the provider's
 //! own gate (Claude's PreToolUse hook, Codex approvals, ACP permissions).
 
+pub mod git;
+pub mod parse;
+pub mod resolve;
+
 use crate::types::{PrFact, SessionId};
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
@@ -277,6 +281,9 @@ pub enum AirlockStageStatus {
     Staged,
     /// Not gated (or the Airlock is off here): the caller runs it.
     NotGated,
+    /// Allowed without the user (an own-branch push, `airlock.allow_own_branch_push`):
+    /// Aura ran it and kept a receipt; `message` says how it went.
+    Ran,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
@@ -287,6 +294,10 @@ pub struct AirlockStageResult {
     pub id: Option<String>,
     /// What to tell the agent (§3.4).
     pub message: Option<String>,
+    /// For `ran`: whether it succeeded.
+    #[serde(default)]
+    #[ts(optional)]
+    pub ok: Option<bool>,
 }
 
 /// `airlock.list` filters; all optional.
@@ -299,6 +310,184 @@ pub struct AirlockFilter {
     #[serde(default)]
     pub status: Option<AirlockStatus>,
 }
+
+// ------------------------------------------------------- the agent's side
+
+/// What the agent is told when its action is staged (§3.4).
+pub fn staged_message(id: &str, summary: &str) -> String {
+    format!(
+        "Aura staged this for the user's approval as airlock action {id}: {summary}. \
+         Do not retry it or work around it. Aura runs it when the user confirms and sends \
+         you the result. Continue with other work or end your turn."
+    )
+}
+
+/// The receipt the agent gets after Aura ran a confirmed action.
+pub fn receipt_message(action: &AirlockAction) -> String {
+    let head = crate::prompts::aura_header("Airlock receipt");
+    let Some(r) = &action.receipt else {
+        return format!("{head}{} — no receipt.", action.summary);
+    };
+    if action.kind == AirlockKind::McpWrite {
+        return format!(
+            "{head}The user approved {}. Call the tool {} again with the same arguments; \
+             Aura lets that one call through.",
+            action.summary,
+            match &action.payload {
+                AirlockPayload::McpWrite { tool, .. } => tool.as_str(),
+                _ => "",
+            }
+        );
+    }
+    if r.exit_code == Some(0) {
+        let what = r
+            .url
+            .clone()
+            .or_else(|| {
+                r.remote_sha
+                    .as_ref()
+                    .map(|s| s[..s.len().min(12)].to_string())
+            })
+            .map(|w| format!(" {w}."))
+            .unwrap_or_default();
+        format!("{head}{} — done.{what}", action.summary)
+    } else {
+        let line = r
+            .stderr_tail
+            .lines()
+            .map(str::trim)
+            .find(|l| !l.is_empty())
+            .unwrap_or("no output");
+        let code = r
+            .exit_code
+            .map(|c| c.to_string())
+            .unwrap_or_else(|| "timeout".into());
+        format!("{head}{} — failed (exit {code}): {line}.", action.summary)
+    }
+}
+
+/// What the agent is told when the user declines its action.
+pub fn decline_message(summary: &str, note: Option<&str>) -> String {
+    let note = note
+        .map(str::trim)
+        .filter(|n| !n.is_empty())
+        .map(|n| format!(" Note: {n}"))
+        .unwrap_or_default();
+    format!(
+        "{}The user declined {summary}.{note}",
+        crate::prompts::aura_header("Airlock")
+    )
+}
+
+/// Printed by the shim or the remote helper when it cannot reach the daemon
+/// (a sandbox): one line, then the base64 JSON of an [`AirlockStageRequest`].
+/// Aura stages from it when the command's output arrives.
+pub const MARKER: &str = "AURA-AIRLOCK-STAGE ";
+/// The shim's exit code for a staged command (`EX_TEMPFAIL`).
+pub const STAGED_EXIT: i32 = 75;
+
+pub fn marker_line(req: &AirlockStageRequest) -> String {
+    use base64::Engine;
+    let json = serde_json::to_vec(req).unwrap_or_default();
+    format!(
+        "{MARKER}{}",
+        base64::engine::general_purpose::STANDARD.encode(json)
+    )
+}
+
+/// The stage requests in a command's output.
+pub fn markers_in(output: &str) -> Vec<AirlockStageRequest> {
+    use base64::Engine;
+    output
+        .lines()
+        .filter_map(|l| l.trim().strip_prefix(MARKER))
+        .filter_map(|b| {
+            base64::engine::general_purpose::STANDARD
+                .decode(b.trim())
+                .ok()
+        })
+        .filter_map(|j| serde_json::from_slice(&j).ok())
+        .collect()
+}
+
+/// The Airlock's part of an agent's start: env for its processes and, for
+/// Claude, the PreToolUse hook command. Never stored or sent.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct AgentAirlock {
+    pub env: Vec<(String, String)>,
+    /// `<aura> airlock hook`, quoted for a shell.
+    pub hook: String,
+}
+
+impl AgentAirlock {
+    /// Claude's `--settings` with the PreToolUse hook.
+    pub fn claude_settings(&self) -> String {
+        serde_json::json!({"hooks": {"PreToolUse": [{
+            "matcher": "Bash|mcp__.*",
+            "hooks": [{"type": "command", "command": self.hook}]
+        }]}})
+        .to_string()
+    }
+}
+
+/// The push redirect for `hosts`: `url.aura-airlock::<prefix>.pushInsteadOf
+/// = <prefix>` for https, scp-style and ssh URLs. Appended after the
+/// `GIT_CONFIG_*` entries already in `base` (the daemon's own).
+pub fn git_config_env(hosts: &[String], base: &[(String, String)]) -> Vec<(String, String)> {
+    let count = base
+        .iter()
+        .find(|(k, _)| k == "GIT_CONFIG_COUNT")
+        .and_then(|(_, v)| v.parse::<usize>().ok())
+        .unwrap_or(0);
+    let mut env = vec![];
+    let mut n = count;
+    for host in hosts {
+        for prefix in [
+            format!("https://{host}/"),
+            format!("git@{host}:"),
+            format!("ssh://git@{host}/"),
+        ] {
+            env.push((
+                format!("GIT_CONFIG_KEY_{n}"),
+                format!("url.aura-airlock::{prefix}.pushInsteadOf"),
+            ));
+            env.push((format!("GIT_CONFIG_VALUE_{n}"), prefix));
+            n += 1;
+        }
+    }
+    env.push(("GIT_CONFIG_COUNT".into(), n.to_string()));
+    env.push(("AURA_AIRLOCK_GIT_CONFIG_BASE".into(), count.to_string()));
+    env
+}
+
+/// The shims Aura puts first on an agent's PATH, by file name. `AURA` is
+/// replaced with the quoted path of the `aura` binary.
+#[cfg(unix)]
+pub const SHIMS: &[(&str, &str)] = &[
+    (
+        "git",
+        "#!/bin/sh\n# Aura's Airlock: `git push` is staged for the user; everything else is git.\n\
+         for a in \"$@\"; do\n  if [ \"$a\" = push ]; then exec AURA airlock exec -- git \"$@\"; fi\ndone\n\
+         self=\"${0%/*}\"\nIFS=:\nfor d in $PATH; do\n  [ \"$d\" = \"$self\" ] && continue\n\
+         [ -x \"$d/git\" ] && exec \"$d/git\" \"$@\"\ndone\necho \"git: not found\" >&2\nexit 127\n",
+    ),
+    (
+        "gh",
+        "#!/bin/sh\n# Aura's Airlock: gh writes are staged for the user.\n\
+         exec AURA airlock exec -- gh \"$@\"\n",
+    ),
+];
+#[cfg(windows)]
+pub const SHIMS: &[(&str, &str)] = &[
+    ("git.cmd", "@echo off\r\nAURA airlock exec -- git %*\r\n"),
+    ("gh.cmd", "@echo off\r\nAURA airlock exec -- gh %*\r\n"),
+];
+/// The remote helper's file name (a link to, or copy of, `aura`).
+pub const REMOTE_HELPER: &str = if cfg!(windows) {
+    "git-remote-aura-airlock.exe"
+} else {
+    "git-remote-aura-airlock"
+};
 
 // ------------------------------------------------------------------ settings
 
