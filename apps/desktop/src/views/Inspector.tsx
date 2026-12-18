@@ -14,6 +14,7 @@ import { FeatureSection } from "./FeatureSection";
 import { InspectorModSections } from "../mods/Slots";
 import { SessionBaseStatus } from "../components/SessionBaseStatus";
 import { WorkSection } from "./work/WorkSection";
+import { AirlockSection, EnvelopeSection, OverlapsSection } from "./work/InspectorWork";
 
 function KV({ k, v, mono, title }: { k: string; v: React.ReactNode; mono?: boolean; title?: string }) {
   return (
@@ -209,6 +210,9 @@ export function Inspector({ sessionId }: { sessionId: string | null }) {
       {s && (
         <>
           <WorkSection s={s} />
+          <AirlockSection s={s} />
+          <OverlapsSection s={s} />
+          <EnvelopeSection s={s} />
           {/* Mods' sections: issue and PR links, reviewer watches, … */}
           <InspectorModSections session={s} />
           <PlanSection sessionId={s.id} />

@@ -1348,3 +1348,5 @@ input[type=checkbox], input[type=radio] { accent-color: var(--md-primary); }
 .handover-grid ul { margin: 0; padding: 0; list-style: none; display: grid; gap: 4px; }
 .handover-grid p { margin: 0 0 4px; }
 .handover-big { font-size: 24px; }
+.airlock-history { display: grid; gap: 8px; }
+.envelope-section { display: grid; gap: 6px; }

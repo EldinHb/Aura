@@ -13,6 +13,8 @@ import { useWorkSettings } from "../state/workSettings";
 import { itemLabel } from "../views/transcript/format";
 import { attentionLabel } from "./WorkspaceSwitcher";
 import { RecapStrip } from "../views/work/RecapStrip";
+import { StagedChip } from "../views/work/InspectorWork";
+import { CollisionChip } from "../views/work/WorkContext";
 import { folderOf } from "../lib/sessionFolder";
 import type { Session } from "../gen";
 import { basename, relTime } from "../lib/platform";
@@ -84,6 +86,8 @@ function SessionRowDetails({ session: s, selected, workers, reason }: { session:
       <div className="sub">
         {reason}
         {s.follows && <FollowsChip id={s.follows} />}
+        <StagedChip leaderId={s.id} />
+        <CollisionChip sessionId={s.id} />
         <span className={clsx("agent", s.provider)} title={`Agent: ${agent}`}>{agent}</span>
         {s.feature_owner ? (
           <span className="feature-owner-mark" role="img" aria-label="Feature owner" title="Feature owner: owns a feature and directs the specialists under it" />

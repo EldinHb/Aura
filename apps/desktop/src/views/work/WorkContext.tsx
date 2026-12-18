@@ -123,7 +123,8 @@ export function collisionText(c: Collision, titleOf: (id: string) => string): st
 
 /** "⚠ overlaps Other session" or "⚠ conflicts with …": a row chip, the files in its tooltip. */
 export function CollisionChip({ sessionId }: { sessionId: string }) {
-  const list = useWorkViews((s) => collisionsOf(s.collisions, sessionId));
+  const all = useWorkViews((s) => s.collisions);
+  const list = collisionsOf(all, sessionId);
   const sessions = useStore((s) => s.sessions);
   if (!list.length) return null;
   const worst = list.some((c) => c.worst === "conflict");
