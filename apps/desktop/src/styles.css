@@ -920,6 +920,14 @@ input[type=checkbox], input[type=radio] { accent-color: var(--md-primary); }
 .prompt-part { margin-bottom: 12px; }
 .prompt-part-head { display: flex; gap: 8px; align-items: center; margin-bottom: 4px; font-size: 12px; font-weight: 500; }
 .prompt-part pre { margin: 0; white-space: pre-wrap; word-break: break-word; background: var(--md-surface-container); padding: 10px 12px; border-radius: var(--shape-sm); font-size: 12px; user-select: text; }
+.prompt-section { margin-top: 24px; }
+.prompt-section .section-head { margin: 0 0 4px; }
+.prompt-section > .prompt-help { display: block; margin: 0 0 12px; }
+.behaviours-hidden, .behaviours-add { margin-bottom: 12px; flex-wrap: wrap; }
+.modal input.behaviour-name { width: 260px; padding: 4px 10px; }
+.agent-file-conflict { padding-left: 0; list-style: none; }
+.chip.agent-file-new { margin-left: 8px; }
+.prompt-field > .prompt-help { display: block; margin-bottom: 4px; }
 .chip.prompt-source-user { border-color: var(--md-primary); color: var(--md-primary); }
 .chip.prompt-source-specialist { border-color: var(--accent); color: var(--accent-2); }
 .keymap-tab { display: flex; flex-direction: column; height: 100%; min-height: 0; }

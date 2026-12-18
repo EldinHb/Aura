@@ -1,6 +1,6 @@
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import type { EffectivePrompt, PromptContext, ProviderInfo, Session, SystemPrompts } from "../../gen";
+import type { AgentFile, Behaviour, EffectivePrompt, PromptContext, ProviderInfo, Session, SystemPrompts } from "../../gen";
 import type { RpcClient } from "../../lib/rpc";
 import { useStore } from "../../state/store";
 import { SettingsDialog } from "./SettingsDialog";
@@ -26,6 +26,14 @@ const renderPrompt = vi.fn(async (text: string, context: PromptContext) => ({
   warnings: text.includes("{{#if sunny}}") ? ["unknown condition `sunny`: the block is left as written"] : [],
 }));
 const writeText = vi.fn(async () => {});
+const setBehaviours = vi.fn(async (behaviours: Behaviour[]) => {
+  prompts = { ...prompts, behaviours: behaviours.map((b) => ({ ...b, id: b.id || "data-work" })) };
+  return prompts;
+});
+const claudeMd: AgentFile = { id: "claude", agents: ["Claude Code"], path: "/home/me/.claude/CLAUDE.md", exists: true, content: "Old rules", note: null };
+const saveAgentFile = vi.fn(async (_id: string, content: string, _expected: string | null, force: boolean) =>
+  force ? { saved: true, file: { ...claudeMd, content } } : { saved: false, file: { ...claudeMd, content: "Edited elsewhere" } },
+);
 
 const providers = [
   { kind: "claude", display_name: "Claude Code", agents: [] },
@@ -45,7 +53,10 @@ beforeEach(() => {
     new_conversation: false,
   };
   Object.assign(navigator, { clipboard: { writeText } });
-  prompts = { global: "Sign GitHub posts", global_is_default: true, default_global: "Sign GitHub posts", agents: { "acp:gemini": "Be brief" } };
+  prompts = { global: "Sign GitHub posts", global_is_default: true, default_global: "Sign GitHub posts", agents: { "acp:gemini": "Be brief" }, behaviours: [
+    { id: "testing", name: "Testing", prompt: "", hidden: false, built_in: true },
+    { id: "research", name: "Research", prompt: "", hidden: false, built_in: true },
+  ] };
   vi.clearAllMocks();
   useStore.setState({
     providers,
@@ -58,6 +69,9 @@ beforeEach(() => {
       setSystemPrompt,
       effectivePrompt: () => Promise.resolve(effective),
       renderPrompt,
+      setBehaviours,
+      agentFiles: () => Promise.resolve([claudeMd]),
+      saveAgentFile,
     } as unknown as RpcClient,
   });
 });
@@ -82,7 +96,7 @@ it("edits the global prompt, resets it to the default and sets per-agent prompts
   fireEvent.click(screen.getByText("Gemini CLI", { selector: "label" }).parentElement!.querySelector<HTMLButtonElement>(".btn.primary")!);
   await waitFor(() => expect(setAgentPrompt).toHaveBeenCalledWith("acp:gemini", null));
   const labels = [...document.querySelectorAll(".prompt-field label")].map((l) => l.textContent);
-  expect(labels).toEqual(["Global · Aura's default", "Claude Code", "Gemini CLI"]);
+  expect(labels.slice(0, 3)).toEqual(["Global · Aura's default", "Claude Code", "Gemini CLI"]);
 });
 
 it("saves a session's own prompt", async () => {
@@ -142,4 +156,29 @@ it("previews conditional sections in the chosen context and warns about unknown 
 
   fireEvent.change(global, { target: { value: "{{#if sunny}}x{{/if}}" } });
   expect(await screen.findByText("unknown condition `sunny`: the block is left as written")).toBeTruthy();
+});
+
+it("adds a behaviour and hides a built-in one", async () => {
+  render(<SettingsDialog tab="prompts" />);
+  fireEvent.change(await screen.findByLabelText("Name of a new behaviour"), { target: { value: "Data work" } });
+  fireEvent.click(screen.getByText("Add behaviour"));
+  await waitFor(() => expect(setBehaviours).toHaveBeenLastCalledWith([prompts.behaviours[0], prompts.behaviours[1], expect.objectContaining({ id: "", name: "Data work" })]));
+  expect(await screen.findByText("Data work", { selector: "label" })).toBeTruthy();
+
+  fireEvent.click(screen.getByText("Research", { selector: "label" }).parentElement!.querySelector<HTMLButtonElement>(".prompt-actions .btn")!);
+  await waitFor(() => expect(setBehaviours).toHaveBeenLastCalledWith(expect.arrayContaining([expect.objectContaining({ id: "research", hidden: true })])));
+  expect(await screen.findByRole("button", { name: "Show Research" })).toBeTruthy();
+});
+
+it("saves an agent's instruction file, and asks before overwriting a file changed on disk", async () => {
+  render(<SettingsDialog tab="prompts" />);
+  const editor = (await screen.findByText(claudeMd.path)).closest(".prompt-field")!.querySelector("textarea")!;
+  expect(editor.value).toBe("Old rules");
+  fireEvent.change(editor, { target: { value: "New rules" } });
+  fireEvent.click(editor.closest(".prompt-field")!.querySelector<HTMLButtonElement>(".btn.primary")!);
+  expect(await screen.findByRole("alert")).toBeTruthy();
+  expect(saveAgentFile).toHaveBeenLastCalledWith("claude", "New rules", "Old rules", false);
+  fireEvent.click(screen.getByText("Overwrite"));
+  await waitFor(() => expect(saveAgentFile).toHaveBeenLastCalledWith("claude", "New rules", "Old rules", true));
+  await waitFor(() => expect(screen.queryByRole("alert")).toBeNull());
 });

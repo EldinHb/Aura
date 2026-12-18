@@ -5,6 +5,7 @@
 //! native protocols into these types; the [`manager::Manager`] owns sessions,
 //! persists events through a [`store::Store`] and fans them out to clients.
 
+pub mod agent_files;
 pub mod autonomy;
 pub mod css;
 pub mod event;
@@ -36,7 +37,8 @@ pub use load_balancer::{LoadBalancer, LoadBalancerUpdate};
 pub use manager::*;
 pub use meetings::{MeetingMode, MeetingSettings};
 pub use prompts::{
-    EffectivePrompt, PromptContext, PromptPart, PromptSource, RenderedPrompt, SystemPrompts,
+    Behaviour, EffectivePrompt, PromptContext, PromptPart, PromptSource, RenderedPrompt,
+    SystemPrompts,
 };
 pub use provider::*;
 pub use schedule::{

@@ -303,6 +303,28 @@ there you can also preview a prompt as a plain session, an orchestrator (with or
 without the load balancer) or a worker. When the load balancer is turned on or off,
 idle agents whose prompt that changes restart with it.
 
+**Behaviours**, also in Settings → Prompts, are prompts per kind of work: Writing
+code, Testing, Code review, Debugging, Refactoring, UI/frontend, Research,
+Documentation, Git & pull requests, Security and Planning & design, plus your own
+(add, rename, delete). Built-in ones can stay empty or be hidden. Every agent gets
+the ones with text in one **Behaviours** part, after its agent's prompt and before
+the session's, each as `### When you are <name>`. A worker hired as a built-in
+specialist gets its own kinds of work first, marked "(your main work)": a tester
+Testing, a code reviewer Code review, a security reviewer Security, a frontend
+engineer UI/frontend and Writing code, a backend engineer Writing code, a UX or UI
+designer Planning & design.
+
+**Agent instruction files**, at the bottom of Settings → Prompts, edits the global
+instruction files the installed agents' CLIs read themselves, in every session and
+also outside Aura: `~/.claude/CLAUDE.md` (Claude Code), `$CODEX_HOME/AGENTS.md`
+(Codex, default `~/.codex`; `AGENTS.override.md` is shown when it exists, since Codex
+reads it instead), `~/.gemini/GEMINI.md` (Gemini CLI and Antigravity both read it;
+Antigravity's `~/.gemini/AGENTS.md` and `~/.gemini/config/` files are shown when they
+exist) and `$XDG_CONFIG_HOME/opencode/AGENTS.md` (OpenCode, default `~/.config`).
+Saving creates the file and its folder, writes it whole, and asks before writing over
+changes made on disk since it was loaded. Only these files can be read or written,
+and only by the app, not by a session's tools or a remote device.
+
 `{{agent}}`, `{{model}}` and `{{effort}}` are filled in, after the conditions, with
 the values the agent starts with. Claude Code gets the prompt through `--append-system-prompt` and Codex
 as developer instructions, in Aura's view and in their own TUI. ACP has no system

@@ -267,6 +267,45 @@ impl Manager {
         v
     }
 
+    /// Installed agents as (agent key, name): `claude`, `codex`, `acp:<id>`.
+    fn installed_agents(&self) -> Vec<(String, String)> {
+        let mut out = vec![];
+        for p in self.inner.providers.values() {
+            let info = p.info();
+            match info.kind {
+                ProviderKind::Claude | ProviderKind::Codex if info.available => {
+                    out.push((info.kind.as_str().to_string(), info.display_name))
+                }
+                ProviderKind::Acp => out.extend(
+                    info.agents
+                        .into_iter()
+                        .filter(|a| a.available)
+                        .map(|a| (format!("acp:{}", a.id), a.display_name)),
+                ),
+                _ => {}
+            }
+        }
+        out
+    }
+
+    /// The global instruction files of the installed agents.
+    pub fn agent_files(&self) -> Result<Vec<crate::agent_files::AgentFile>> {
+        let env = crate::agent_files::Env::from_process().context("no home directory")?;
+        crate::agent_files::list(&env, &self.installed_agents())
+    }
+
+    /// Save agent instruction file `id` (see [`crate::agent_files::write`]).
+    pub fn save_agent_file(
+        &self,
+        id: &str,
+        content: &str,
+        expected: Option<&str>,
+        force: bool,
+    ) -> Result<crate::agent_files::AgentFileSaved> {
+        let env = crate::agent_files::Env::from_process().context("no home directory")?;
+        crate::agent_files::write(&env, &self.installed_agents(), id, content, expected, force)
+    }
+
     pub fn provider(&self, kind: ProviderKind) -> Result<Arc<dyn Provider>> {
         self.inner
             .providers
@@ -409,6 +448,21 @@ impl Manager {
         Ok(stored.view())
     }
 
+    /// Replace the behaviours (see [`crate::prompts::Stored::set_behaviours`]).
+    pub async fn set_behaviours(
+        &self,
+        behaviours: Vec<crate::prompts::Behaviour>,
+    ) -> Result<SystemPrompts> {
+        let mut stored = self.stored_prompts()?;
+        stored.set_behaviours(behaviours)?;
+        self.inner.store.set_setting(
+            crate::prompts::SETTING_KEY,
+            &serde_json::to_string(&stored)?,
+        )?;
+        self.restart_idle_agents(|_| true).await;
+        Ok(stored.view())
+    }
+
     /// Set a session's own prompt.
     pub async fn set_session_prompt(&self, id: &str, prompt: Option<String>) -> Result<Session> {
         self.update_session(id, |s| {
@@ -534,10 +588,17 @@ impl Manager {
             (_, None) => s.provider.as_str().to_string(),
         };
         let ctx = self.prompt_context(s, lb);
+        // A specialist's own kinds of work come first.
+        let main = s
+            .specialist_id
+            .as_deref()
+            .map_or(&[][..], crate::specialists::behaviours_of);
+        let behaviours = crate::prompts::behaviours_text(&stored.behaviours(), main, &ctx);
         let mut parts = crate::prompts::user_parts(
             global,
             source,
             stored.agents.get(&key).map(String::as_str),
+            &behaviours,
             s,
             &name,
             &ctx,

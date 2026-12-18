@@ -3595,6 +3595,13 @@ async fn the_effective_prompt_is_what_the_agent_starts_with() {
     m.set_agent_prompt("claude", Some("Claude rule".into()))
         .await
         .unwrap();
+    m.set_behaviours(vec![Behaviour {
+        id: "testing".into(),
+        prompt: "Run the tests.".into(),
+        ..Default::default()
+    }])
+    .await
+    .unwrap();
     // Checked right after each start: the last prompt handed out is its own.
     let parts = |id: &str| {
         let e = m.effective_prompt(id).unwrap();
@@ -3632,6 +3639,7 @@ async fn the_effective_prompt_is_what_the_agent_starts_with() {
         ("Global prompt", Dflt),
         ("Formatting", Aura),
         ("Fake prompt", User),
+        ("Behaviours", User),
     ];
     assert_eq!(
         parts(&plain.id),
@@ -3681,6 +3689,15 @@ async fn the_effective_prompt_is_what_the_agent_starts_with() {
             ]
         ]
         .concat())
+    );
+
+    // A tester's own behaviour comes first, as its main work.
+    let t = m.hire(&owner.id, hire_spec("tester")).await.unwrap();
+    parts(&t.id);
+    let behaviours = m.effective_prompt(&t.id).unwrap().parts[3].clone();
+    assert_eq!(
+        behaviours.text,
+        "### When you are testing (your main work)\n\nRun the tests."
     );
 
     // Conditions in the user's prompts follow the session and the load

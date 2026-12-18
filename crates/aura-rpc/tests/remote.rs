@@ -605,6 +605,8 @@ async fn forbidden_methods_on_the_remote_listener() {
         "session.delete",
         "session.delete_many",
         "session.set_system_prompt",
+        "agent_files.list",
+        "agent_files.write",
         "workspace.delete",
         "workspace.touch",
         "mods.list",

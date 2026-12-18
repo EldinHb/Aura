@@ -147,6 +147,12 @@ async fn a_sessions_token_acts_for_that_session_alone_and_never_as_the_user() {
         ),
         ("settings.set", json!({ "key": "k", "value": "v" })),
         ("settings.get", json!({ "key": "k" })),
+        ("agent_files.list", json!({})),
+        (
+            "agent_files.write",
+            json!({ "id": "claude", "content": "x", "expected": null, "force": true }),
+        ),
+        ("prompts.set_behaviours", json!({ "behaviours": [] })),
         ("session.list", json!({})),
         (
             "session.send",

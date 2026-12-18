@@ -6,7 +6,7 @@ import { chordFromEvent, formatKeys, type Binding } from "../../lib/keymap";
 import { buildBindings } from "../../hooks/useKeyboard";
 import { isMac } from "../../lib/platform";
 import { findConflicts, isConflicting } from "./keymapUtils";
-import type { Autonomy, CapabilitySet, LoadBalancer, LoadBalancerUpdate, MeetingSettings, PromptContext, SystemPrompts } from "../../gen";
+import type { Autonomy, CapabilitySet, LoadBalancer, LoadBalancerUpdate, MeetingSettings, SystemPrompts } from "../../gen";
 import clsx from "clsx";
 import { providerChoices } from "../../lib/acp";
 import { useGroups } from "../../state/groups";
@@ -15,7 +15,10 @@ import { MAX_SOUND_FILE, SOUND_CHOICES, playSound } from "../../lib/sound";
 import { SpecialistsTab } from "./SpecialistsTab";
 import { RemoteTab } from "./RemoteTab";
 import { AutonomyPicker } from "../AutonomyPicker";
-import { PREVIEW_CONTEXTS, PromptChecks, useRenderedPrompt } from "../PromptConditions";
+import { PREVIEW_CONTEXTS } from "../PromptConditions";
+import { PromptEditor } from "./PromptEditor";
+import { BehavioursSection } from "./BehavioursSection";
+import { AgentFilesSection } from "./AgentFilesSection";
 import { checkForUpdates, useUpdates } from "../../features/updates/updates";
 import { cssLayersSupported, isBuiltinTheme, NO_LAYERS_NOTE, resolveTheme, useThemes } from "../../state/themes";
 import { openApprovalPrompt } from "../../mods/ApprovalDialog";
@@ -618,12 +621,15 @@ function PromptsTab() {
   const preview = PREVIEW_CONTEXTS.find((c) => c.id === contextId) ?? PREVIEW_CONTEXTS[0];
   const [agentPick, setPreviewAgent] = useState<string | null>(null);
   const previewAgent = agentPick ?? agents[0]?.key ?? "claude";
+  /** Whether it saved; a failure is toasted. */
   const run = async (f: () => Promise<SystemPrompts>, done: string) => {
     try {
       setPrompts(await f());
       toast(done);
+      return true;
     } catch (e) {
       toast(e instanceof Error ? e.message : String(e), "error");
+      return false;
     }
   };
   if (error) return <div className="err-text">{error}</div>;
@@ -674,48 +680,13 @@ function PromptsTab() {
           onSave={(v) => run(() => client.setAgentPrompt(a.key, v.trim() ? v : null), `${a.name} prompt saved`)}
         />
       ))}
-    </div>
-  );
-}
-
-const NO_CONTEXT: PromptContext = { orchestrator: false, worker: false, feature_owner: false, load_balancer: false, agent: "" };
-
-/** A prompt's text with Save and Discard; given a `context`, its conditional sections are checked and previewed in it. */
-function PromptEditor({ label, initial, placeholder, autofocus, rows, context, previewLabel, onSave, extra }: { label: string; initial: string; placeholder?: string; autofocus?: boolean; rows?: number; context?: PromptContext; previewLabel?: string; onSave: (v: string) => Promise<void>; extra?: React.ReactNode }) {
-  const client = useStore(selectLocalClient);
-  const [value, setValue] = useState(initial);
-  const dirty = value !== initial;
-  // Only the user's system prompts have conditional sections.
-  const rendered = useRenderedPrompt(context ? client : null, value, context ?? NO_CONTEXT);
-  return (
-    <div className="field prompt-field">
-      <label>{label}</label>
-      <textarea
-        className="prompt-input"
-        rows={rows ?? (label.startsWith("Global") ? 10 : 3)}
-        data-autofocus={autofocus || undefined}
-        placeholder={placeholder}
-        value={value}
-        onChange={(e) => setValue(e.target.value)}
-        onKeyDown={(e) => {
-          if (e.key === "Enter" && (e.metaKey || e.ctrlKey) && dirty) {
-            e.preventDefault();
-            e.stopPropagation();
-            void onSave(value);
-          }
-        }}
+      <BehavioursSection
+        behaviours={prompts.behaviours}
+        context={{ ...preview.context, agent: previewAgent }}
+        previewLabel={`${preview.label} on ${agents.find((a) => a.key === previewAgent)?.name ?? previewAgent}`}
+        onSave={(list, done) => run(() => client.setBehaviours(list), done)}
       />
-      <PromptChecks rendered={rendered} previewLabel={previewLabel} />
-      <div className="prompt-actions">
-        {extra}
-        <span style={{ flex: 1 }} />
-        {dirty && (
-          <>
-            <button type="button" className="btn small" data-hint onClick={() => setValue(initial)}>Discard</button>
-            <button type="button" className="btn small primary" data-hint onClick={() => void onSave(value)}>Save <kbd>⌘↩</kbd></button>
-          </>
-        )}
-      </div>
+      <AgentFilesSection />
     </div>
   );
 }

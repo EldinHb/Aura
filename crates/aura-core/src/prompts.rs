@@ -52,6 +52,9 @@ pub struct Stored {
     pub global: Option<String>,
     #[serde(default)]
     pub agents: BTreeMap<String, String>,
+    /// Built-in behaviours the user wrote or hid, and their own ones.
+    #[serde(default)]
+    pub behaviours: Vec<Behaviour>,
 }
 
 impl Stored {
@@ -64,8 +67,169 @@ impl Stored {
             global_is_default: self.global.is_none(),
             default_global: DEFAULT_GLOBAL_PROMPT.into(),
             agents: self.agents.clone(),
+            behaviours: self.behaviours(),
         }
     }
+
+    /// Every behaviour: the built-in ones in their order, then the user's.
+    pub fn behaviours(&self) -> Vec<Behaviour> {
+        let saved = |id: &str| self.behaviours.iter().find(|b| b.id == id);
+        BUILT_IN_BEHAVIOURS
+            .iter()
+            .map(|(id, name)| Behaviour {
+                id: (*id).into(),
+                name: (*name).into(),
+                prompt: saved(id).map(|b| b.prompt.clone()).unwrap_or_default(),
+                hidden: saved(id).is_some_and(|b| b.hidden),
+                built_in: true,
+            })
+            .chain(
+                self.behaviours
+                    .iter()
+                    .filter(|b| !is_built_in_behaviour(&b.id))
+                    .map(|b| Behaviour {
+                        built_in: false,
+                        ..b.clone()
+                    }),
+            )
+            .collect()
+    }
+
+    /// Replace the behaviours. Built-in ones keep their name and are kept
+    /// only when written or hidden; the user's need a name of their own.
+    pub fn set_behaviours(&mut self, list: Vec<Behaviour>) -> anyhow::Result<()> {
+        // Built-in names are taken whether or not the list has them.
+        let mut names: std::collections::HashSet<String> = BUILT_IN_BEHAVIOURS
+            .iter()
+            .map(|(_, n)| n.to_lowercase())
+            .collect();
+        let mut out: Vec<Behaviour> = vec![];
+        for mut b in list {
+            b.id = b.id.trim().to_string();
+            if let Some((_, name)) = BUILT_IN_BEHAVIOURS.iter().find(|(id, _)| *id == b.id) {
+                b.name = (*name).into();
+                b.built_in = true;
+                if out.iter().any(|o| o.id == b.id) {
+                    anyhow::bail!("{} is listed twice", b.name);
+                }
+                if b.hidden || !b.prompt.trim().is_empty() {
+                    out.push(b);
+                }
+                continue;
+            }
+            b.name = b.name.trim().to_string();
+            if b.name.is_empty() {
+                anyhow::bail!("a behaviour needs a name");
+            }
+            if !names.insert(b.name.to_lowercase()) {
+                anyhow::bail!("there is already a behaviour called {}", b.name);
+            }
+            // A new one's id comes from its name, clear of every other id.
+            let taken = |id: &str, out: &[Behaviour]| {
+                id.is_empty() || is_built_in_behaviour(id) || out.iter().any(|o| o.id == id)
+            };
+            if taken(&b.id, &out) {
+                let base = slug(&b.name);
+                let base = if base.is_empty() {
+                    "behaviour".to_string()
+                } else {
+                    base
+                };
+                b.id = (1..)
+                    .map(|n| {
+                        if n == 1 {
+                            base.clone()
+                        } else {
+                            format!("{base}-{n}")
+                        }
+                    })
+                    .find(|id| !taken(id, &out))
+                    .expect("an unused id, at some count");
+            }
+            b.built_in = false;
+            b.hidden = false;
+            out.push(b);
+        }
+        self.behaviours = out;
+        Ok(())
+    }
+}
+
+/// Aura's behaviours, as (id, name), in the order they are listed.
+pub const BUILT_IN_BEHAVIOURS: &[(&str, &str)] = &[
+    ("writing-code", "Writing code"),
+    ("testing", "Testing"),
+    ("code-review", "Code review"),
+    ("debugging", "Debugging"),
+    ("refactoring", "Refactoring"),
+    ("ui-frontend", "UI/frontend"),
+    ("research", "Research"),
+    ("documentation", "Documentation"),
+    ("git", "Git & pull requests"),
+    ("security", "Security"),
+    ("planning-design", "Planning & design"),
+];
+
+fn is_built_in_behaviour(id: &str) -> bool {
+    BUILT_IN_BEHAVIOURS.iter().any(|(b, _)| *b == id)
+}
+
+/// `name` as an id: lower case, words joined by `-`.
+fn slug(name: &str) -> String {
+    name.to_lowercase()
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|w| !w.is_empty())
+        .collect::<Vec<_>>()
+        .join("-")
+}
+
+/// A kind of work with a prompt of its own, for every agent.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct Behaviour {
+    pub id: String,
+    pub name: String,
+    #[serde(default)]
+    pub prompt: String,
+    /// A built-in behaviour the user hid: it adds nothing.
+    #[serde(default)]
+    pub hidden: bool,
+    /// One of Aura's: it cannot be renamed or deleted. Worked out on
+    /// reading, whatever was stored.
+    #[serde(default)]
+    pub built_in: bool,
+}
+
+/// The "Behaviours" part: every behaviour with text, after its conditions,
+/// as `### When you are <name>`. The ones in `main` (by id) come first,
+/// marked as the agent's main work.
+pub fn behaviours_text(list: &[Behaviour], main: &[&str], ctx: &PromptContext) -> String {
+    let mut ordered: Vec<(&Behaviour, bool)> = main
+        .iter()
+        .filter_map(|id| list.iter().find(|b| b.id == *id))
+        .map(|b| (b, true))
+        .collect();
+    ordered.extend(
+        list.iter()
+            .filter(|b| !main.contains(&b.id.as_str()))
+            .map(|b| (b, false)),
+    );
+    ordered
+        .into_iter()
+        .filter(|(b, _)| !b.hidden)
+        .filter_map(|(b, main)| {
+            let text = conditions::apply(&b.prompt, ctx);
+            let text = text.trim();
+            (!text.is_empty()).then(|| {
+                format!(
+                    "### When you are {}{}\n\n{text}",
+                    b.name.to_lowercase(),
+                    if main { " (your main work)" } else { "" }
+                )
+            })
+        })
+        .collect::<Vec<_>>()
+        .join("\n\n")
 }
 
 /// The agent a per-agent prompt applies to: `claude`, `codex`, or `acp:<agent id>`.
@@ -89,6 +253,8 @@ pub struct SystemPrompts {
     pub default_global: String,
     /// Agent key (see [`agent_key`]) to prompt. Only agents with a prompt are listed.
     pub agents: BTreeMap<String, String>,
+    /// Every behaviour, built-in ones first (see [`Stored::behaviours`]).
+    pub behaviours: Vec<Behaviour>,
 }
 
 /// Added to an orchestrator's system prompt. `tools` says whether Aura could
@@ -273,6 +439,7 @@ pub fn user_parts(
     global: &str,
     global_source: PromptSource,
     agent: Option<&str>,
+    behaviours: &str,
     session: &Session,
     agent_name: &str,
     ctx: &PromptContext,
@@ -295,6 +462,11 @@ pub fn user_parts(
             FORMAT_PROMPT,
         )),
         agent.map(|a| PromptPart::new(format!("{agent_name} prompt"), PromptSource::User, a)),
+        Some(PromptPart::new(
+            "Behaviours",
+            PromptSource::User,
+            behaviours,
+        )),
         session
             .system_prompt
             .as_deref()
@@ -334,6 +506,7 @@ pub fn compose(
         global,
         PromptSource::User,
         agent,
+        "",
         session,
         agent_name,
         ctx,
@@ -416,6 +589,7 @@ mod tests {
             "Hi {{agent}}.\n{{#if orchestrator}}\n{{#unless load_balancer}}\nAsk which model.\n{{/unless}}\nOrchestrate on {{model}}.\n{{/if}}",
             PromptSource::User,
             Some("{{#if agent=codex}}Codex only.{{/if}}"),
+            "",
             &s,
             "Claude Code",
             &ctx,
@@ -429,6 +603,44 @@ mod tests {
         assert_eq!(
             compose(parts[0].text.as_str(), None, &s, "Codex", &ctx),
             join(&parts)
+        );
+    }
+
+    #[test]
+    fn behaviours_are_stored_beside_older_settings_and_composed_main_work_first() {
+        let mut stored: Stored = serde_json::from_str(r#"{"global":"G","agents":{}}"#).unwrap();
+        assert_eq!(stored.behaviours().len(), BUILT_IN_BEHAVIOURS.len());
+        let b = |id: &str, name: &str, prompt: &str| Behaviour {
+            id: id.into(),
+            name: name.into(),
+            prompt: prompt.into(),
+            ..Default::default()
+        };
+        stored
+            .set_behaviours(vec![
+                b(
+                    "testing",
+                    "Renamed",
+                    "Run the tests.{{#if worker}} Report them.{{/if}}",
+                ),
+                b("debugging", "Debugging", ""),
+                b("", "Data work", "Back up first."),
+            ])
+            .unwrap();
+        // Built-in names stay; an empty built-in is not kept.
+        assert_eq!(
+            stored
+                .behaviours
+                .iter()
+                .map(|b| b.id.as_str())
+                .collect::<Vec<_>>(),
+            ["testing", "data-work"]
+        );
+        assert!(stored.set_behaviours(vec![b("", "Testing", "x")]).is_err());
+        let ctx = PromptContext::default();
+        assert_eq!(
+            behaviours_text(&stored.behaviours(), &["data-work"], &ctx),
+            "### When you are data work (your main work)\n\nBack up first.\n\n### When you are testing\n\nRun the tests."
         );
     }
 

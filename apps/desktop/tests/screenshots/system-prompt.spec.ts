@@ -33,7 +33,17 @@ const providers = [
 ] as unknown as ProviderInfo[];
 
 const GLOBAL = "You are running inside Aura and act on behalf of the user.\n\n{{#if orchestrator}}\n{{#unless load_balancer}}\nWhen the user has not said which model and effort a worker uses, ask them.\n{{/unless}}\n{{/if}}\nEnd every GitHub post with a line saying an AI agent wrote it.\n{{#if sunny}}Enjoy the weather.{{/if}}";
-const prompts: SystemPrompts = { global: GLOBAL, global_is_default: false, default_global: "", agents: { codex: "Run `cargo fmt` before you commit." } };
+const prompts: SystemPrompts = { global: GLOBAL, global_is_default: false, default_global: "", agents: { codex: "Run `cargo fmt` before you commit." }, behaviours: [
+  { id: "writing-code", name: "Writing code", prompt: "Read the surrounding code first and match its style.", hidden: false, built_in: true },
+  { id: "testing", name: "Testing", prompt: "Run the tests you touched{{#if worker}} and report the command{{/if}}.", hidden: false, built_in: true },
+  { id: "research", name: "Research", prompt: "", hidden: true, built_in: true },
+  { id: "data-migrations", name: "Data migrations", prompt: "Back up first; make every migration reversible.", hidden: false, built_in: false },
+] };
+const agentFiles = [
+  { id: "claude", agents: ["Claude Code"], path: "/Users/sam/.claude/CLAUDE.md", exists: true, content: "# Global rules\n\nAsk before pushing.", note: null },
+  { id: "codex", agents: ["Codex"], path: "/Users/sam/.codex/AGENTS.md", exists: false, content: "", note: null },
+  { id: "gemini", agents: ["Antigravity"], path: "/Users/sam/.gemini/GEMINI.md", exists: true, content: "Be concise.", note: "Gemini CLI and Antigravity both read this file." },
+];
 const effective: EffectivePrompt = {
   parts: [
     { label: "Global prompt", source: "user", text: "You are running inside Aura and act on behalf of the user.\n\nEnd every GitHub post with a line saying an AI agent wrote it." },
@@ -75,6 +85,7 @@ async function mockDaemon(page: Page) {
         case "prompts.get": result = prompts; break;
         case "prompts.effective": result = effective; break;
         case "prompts.render": result = render(params.text, params.context); break;
+        case "agent_files.list": result = agentFiles; break;
         default:
           if (/history|commands|native|list|candidates|status|diff_stat|log|worktrees|branches|search_files|inbox/.test(method)) result = [];
       }
@@ -102,9 +113,15 @@ for (const scheme of ["dark", "light"] as const) {
     await page.evaluate((path) => import(path).then((m) => m.useStore.getState().openDialog({ kind: "settings", tab: "prompts" })), STORE);
     await page.locator(".prompt-syntax summary").click();
     await page.getByLabel("Preview as").selectOption("orchestrator");
-    await page.getByText(/^Preview · Orchestrator on/).click();
+    await page.getByText(/^Preview · Orchestrator on/).first().click();
     await expect(page.getByText("unknown condition `sunny`: the block is left as written")).toBeVisible();
     await page.waitForTimeout(300);
     await page.locator(".modal").screenshot({ path: `${OUT}/settings-${scheme}.png` });
+    await page.locator("#behaviours-head").scrollIntoViewIfNeeded();
+    await page.waitForTimeout(200);
+    await page.locator(".modal").screenshot({ path: `${OUT}/behaviours-${scheme}.png` });
+    await page.locator("#agent-files-head").scrollIntoViewIfNeeded();
+    await page.waitForTimeout(200);
+    await page.locator(".modal").screenshot({ path: `${OUT}/agent-files-${scheme}.png` });
   });
 }
