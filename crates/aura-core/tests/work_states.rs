@@ -201,7 +201,10 @@ impl World {
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
         let s = self.m.get_session(id).unwrap();
-        panic!("work state never came: {:?} {:?}", s.work_state, s.work_reason);
+        panic!(
+            "work state never came: {:?} {:?}",
+            s.work_state, s.work_reason
+        );
     }
 }
 
@@ -244,8 +247,13 @@ async fn turns_end_in_review_idle_or_needs_you_by_how_they_finished() {
     assert_eq!(s.work_state, WorkState::Idle);
 
     // A user's turn that finished: its result waits for review, with a summary.
-    w.turn(&s.id, false, vec![file_change(), reply("Done.\nDetails")], TurnStatus::Completed)
-        .await;
+    w.turn(
+        &s.id,
+        false,
+        vec![file_change(), reply("Done.\nDetails")],
+        TurnStatus::Completed,
+    )
+    .await;
     let r = w.until(&s.id, WorkState::Review).await;
     assert_eq!(r.work_reason, WorkReason::ResultReady);
     for _ in 0..50 {
@@ -255,8 +263,19 @@ async fn turns_end_in_review_idle_or_needs_you_by_how_they_finished() {
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
     let result = w.m.get_session(&s.id).unwrap().result.unwrap();
-    assert_eq!((result.outcome_line.as_str(), result.files, result.added, result.deleted), ("Done.", 1, 2, 1));
-    assert_eq!(w.m.work_result(&s.id, None).await.unwrap().file_stats.len(), 1);
+    assert_eq!(
+        (
+            result.outcome_line.as_str(),
+            result.files,
+            result.added,
+            result.deleted
+        ),
+        ("Done.", 1, 2, 1)
+    );
+    assert_eq!(
+        w.m.work_result(&s.id, None).await.unwrap().file_stats.len(),
+        1
+    );
 
     // Interrupted by the user: idle, not finished, and no attention (bug 2).
     w.turn(&s.id, false, vec![], TurnStatus::Interrupted).await;
@@ -267,29 +286,47 @@ async fn turns_end_in_review_idle_or_needs_you_by_how_they_finished() {
     // Failed: needs the user, with the first line of the error.
     w.turn(&s.id, false, vec![], TurnStatus::Failed).await;
     let failed = w.until(&s.id, WorkState::NeedsYou).await;
-    assert_eq!(failed.work_reason, WorkReason::Failed { message: "overloaded".into() });
+    assert_eq!(
+        failed.work_reason,
+        WorkReason::Failed {
+            message: "overloaded".into()
+        }
+    );
 
     // An ACP agent that hit its token limit stopped without finishing.
     w.m.send(&s.id, Input::default()).await.unwrap();
-    w.play(&s.id, vec![], TurnStatus::Completed, Some("max_tokens")).await;
+    w.play(&s.id, vec![], TurnStatus::Completed, Some("max_tokens"))
+        .await;
     for _ in 0..50 {
-        if matches!(w.m.get_session(&s.id).unwrap().work_reason, WorkReason::AgentStopped { .. }) {
+        if matches!(
+            w.m.get_session(&s.id).unwrap().work_reason,
+            WorkReason::AgentStopped { .. }
+        ) {
             break;
         }
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
     assert_eq!(
         w.m.get_session(&s.id).unwrap().work_reason,
-        WorkReason::AgentStopped { stop_reason: "max_tokens".into() }
+        WorkReason::AgentStopped {
+            stop_reason: "max_tokens".into()
+        }
     );
     w.m.work_dismiss(&s.id).unwrap();
     w.until(&s.id, WorkState::Idle).await;
 
     // From Aura (a PR follow-up, say): news only when it changed something.
-    w.turn(&s.id, true, vec![reply("Nothing to do.")], TurnStatus::Completed).await;
+    w.turn(
+        &s.id,
+        true,
+        vec![reply("Nothing to do.")],
+        TurnStatus::Completed,
+    )
+    .await;
     tokio::time::sleep(Duration::from_millis(100)).await;
     assert_eq!(w.m.get_session(&s.id).unwrap().work_state, WorkState::Idle);
-    w.turn(&s.id, true, vec![file_change()], TurnStatus::Completed).await;
+    w.turn(&s.id, true, vec![file_change()], TurnStatus::Completed)
+        .await;
     w.until(&s.id, WorkState::Review).await;
 }
 
@@ -311,9 +348,17 @@ async fn an_orchestrator_works_until_its_workers_settle_and_a_workers_question_r
 
     // The worker runs; the orchestrator ends the turn that dispatched it.
     w.turn(&worker.id, false, vec![], TurnStatus::Running).await;
-    w.turn(&o.id, false, vec![reply("Dispatched.")], TurnStatus::Completed).await;
-    w.until_with(&o.id, |s| s.work_reason == WorkReason::WorkersRunning { count: 1 })
-        .await;
+    w.turn(
+        &o.id,
+        false,
+        vec![reply("Dispatched.")],
+        TurnStatus::Completed,
+    )
+    .await;
+    w.until_with(&o.id, |s| {
+        s.work_reason == WorkReason::WorkersRunning { count: 1 }
+    })
+    .await;
 
     // The worker asks the user: the orchestrator needs them, by the worker's name.
     w.emit(
@@ -331,7 +376,10 @@ async fn an_orchestrator_works_until_its_workers_settle_and_a_workers_question_r
         },
     );
     let needs = w.until(&o.id, WorkState::NeedsYou).await;
-    assert!(matches!(needs.work_reason, WorkReason::WorkerNeedsYou { count: 1, .. }));
+    assert!(matches!(
+        needs.work_reason,
+        WorkReason::WorkerNeedsYou { count: 1, .. }
+    ));
     w.m.respond_input(
         &worker.id,
         UserInputResponse {
@@ -364,45 +412,80 @@ async fn an_orchestrator_works_until_its_workers_settle_and_a_workers_question_r
     w.until(&o.id, WorkState::Working).await;
     // Two reports (the question, then the finish): the first report turn
     // ends with the second on its way, so it is not ready yet.
-    w.play(&o.id, vec![reply("Noted.")], TurnStatus::Completed, None).await;
+    w.play(&o.id, vec![reply("Noted.")], TurnStatus::Completed, None)
+        .await;
     tokio::time::sleep(Duration::from_millis(100)).await;
-    assert_eq!(w.m.get_session(&o.id).unwrap().work_state, WorkState::Working);
-    w.play(&o.id, vec![reply("All done.")], TurnStatus::Completed, None).await;
+    assert_eq!(
+        w.m.get_session(&o.id).unwrap().work_state,
+        WorkState::Working
+    );
+    w.play(&o.id, vec![reply("All done.")], TurnStatus::Completed, None)
+        .await;
     w.until(&o.id, WorkState::Review).await;
     // The worker's own result stays inside its leader.
-    assert_eq!(w.m.get_session(&worker.id).unwrap().work_state, WorkState::Review);
+    assert_eq!(
+        w.m.get_session(&worker.id).unwrap().work_state,
+        WorkState::Review
+    );
 }
 
 #[tokio::test]
 async fn accept_and_merge_close_the_loop_and_viewing_changes_nothing() {
     let w = world();
     let s = w.session(Default::default()).await;
-    w.turn(&s.id, false, vec![reply("Ready.")], TurnStatus::Completed).await;
+    w.turn(&s.id, false, vec![reply("Ready.")], TurnStatus::Completed)
+        .await;
     w.until(&s.id, WorkState::Review).await;
 
     // Opening it is not reviewing it.
     let seen = w.m.mark_seen(&s.id).unwrap();
     assert_eq!(seen.work_state, WorkState::Review);
     assert!(seen.seen_at.is_some());
+    // Marking it unread again is only the marker, too.
+    let unread = w.m.mark_unread(&s.id).unwrap();
+    assert_eq!(
+        (unread.attention, unread.work_state),
+        (Some(Attention::Done), WorkState::Review)
+    );
 
     // Accept, undo, accept again.
-    assert_eq!(w.m.work_accept(&s.id, false).await.unwrap().work_state, WorkState::Done);
-    assert_eq!(w.m.work_unaccept(&s.id).unwrap().work_state, WorkState::Review);
+    assert_eq!(
+        w.m.work_accept(&s.id, false).await.unwrap().work_state,
+        WorkState::Done
+    );
+    assert_eq!(
+        w.m.work_unaccept(&s.id).unwrap().work_state,
+        WorkState::Review
+    );
     let err = w.m.work_bring_back(&s.id).unwrap_err();
     assert_eq!(err.downcast_ref::<WorkError>().unwrap().code, "not_later");
 
     // A merge of a never-accepted result counts as Accept, and is news.
     let mut rx = w.m.subscribe();
-    w.m.report_pr(&s.id, pr(PrState::Open, ChecksState::Pending), "pr-status").unwrap();
-    assert_eq!(w.m.get_session(&s.id).unwrap().work_state, WorkState::Review);
-    w.m.report_pr(&s.id, pr(PrState::Merged, ChecksState::Passing), "pr-status").unwrap();
+    w.m.report_pr(&s.id, pr(PrState::Open, ChecksState::Pending), "pr-status")
+        .unwrap();
+    assert_eq!(
+        w.m.get_session(&s.id).unwrap().work_state,
+        WorkState::Review
+    );
+    w.m.report_pr(
+        &s.id,
+        pr(PrState::Merged, ChecksState::Passing),
+        "pr-status",
+    )
+    .unwrap();
     let done = w.m.get_session(&s.id).unwrap();
     assert_eq!(done.work_state, WorkState::Done);
     assert_eq!(done.acceptance.unwrap().by, AcceptedBy::Merge);
     assert!(matches!(done.work_reason, WorkReason::Merged { .. }));
     let mut merged = None;
     while let Ok(Ok(ev)) = tokio::time::timeout(Duration::from_millis(100), rx.recv()).await {
-        if let Event::WorkChanged { to: WorkState::Done, notify, .. } = ev {
+        if let Event::WorkChanged {
+            to: WorkState::Done,
+            notify,
+            ..
+        } = ev
+        {
             merged = Some(notify);
         }
     }
@@ -413,7 +496,9 @@ async fn accept_and_merge_close_the_loop_and_viewing_changes_nothing() {
     w.m.report_pr(&s.id, stale, "pr-status").unwrap();
     assert_eq!(w.m.get_session(&s.id).unwrap().work_state, WorkState::Done);
     // The recap has it, once.
-    let recap = w.m.work_recap(now() - chrono::Duration::minutes(5)).unwrap();
+    let recap =
+        w.m.work_recap(now() - chrono::Duration::minutes(5))
+            .unwrap();
     assert_eq!((recap.done, recap.merged, recap.entries.len()), (1, 1, 1));
 }
 
@@ -421,22 +506,37 @@ async fn accept_and_merge_close_the_loop_and_viewing_changes_nothing() {
 async fn later_returns_on_time_and_wakes_early_only_to_need_you() {
     let w = world();
     let s = w.session(Default::default()).await;
-    w.turn(&s.id, false, vec![reply("Ready.")], TurnStatus::Completed).await;
+    w.turn(&s.id, false, vec![reply("Ready.")], TurnStatus::Completed)
+        .await;
     w.until(&s.id, WorkState::Review).await;
 
-    let past = w.m.work_later(&s.id, Some(now() - chrono::Duration::minutes(1)));
-    assert_eq!(past.unwrap_err().downcast_ref::<WorkError>().unwrap().code, "in_past");
+    let past =
+        w.m.work_later(&s.id, Some(now() - chrono::Duration::minutes(1)));
+    assert_eq!(
+        past.unwrap_err().downcast_ref::<WorkError>().unwrap().code,
+        "in_past"
+    );
     let until = now() + chrono::Duration::minutes(1);
-    assert_eq!(w.m.work_later(&s.id, Some(until)).unwrap().work_state, WorkState::Later);
+    assert_eq!(
+        w.m.work_later(&s.id, Some(until)).unwrap().work_state,
+        WorkState::Later
+    );
     // Not yet; then the timer brings it back to where it was, with a notification.
     w.m.work_tick(now()).await;
     assert_eq!(w.m.get_session(&s.id).unwrap().work_state, WorkState::Later);
     let mut rx = w.m.subscribe();
     w.m.work_tick(until + chrono::Duration::seconds(1)).await;
-    assert_eq!(w.m.get_session(&s.id).unwrap().work_state, WorkState::Review);
+    assert_eq!(
+        w.m.get_session(&s.id).unwrap().work_state,
+        WorkState::Review
+    );
     let back = loop {
         match tokio::time::timeout(Duration::from_millis(200), rx.recv()).await {
-            Ok(Ok(Event::WorkChanged { from: WorkState::Later, notify, .. })) => break notify,
+            Ok(Ok(Event::WorkChanged {
+                from: WorkState::Later,
+                notify,
+                ..
+            })) => break notify,
             Ok(Ok(_)) => continue,
             _ => panic!("no WorkChanged out of Later"),
         }
@@ -470,9 +570,17 @@ async fn later_returns_on_time_and_wakes_early_only_to_need_you() {
     );
     let woke = w.until(&s.id, WorkState::NeedsYou).await;
     assert_eq!(woke.later, None);
-    assert_eq!(woke.work_reason, WorkReason::Approval { title: "rm -rf build".into() });
+    assert_eq!(
+        woke.work_reason,
+        WorkReason::Approval {
+            title: "rm -rf build".into()
+        }
+    );
     let err = w.m.work_accept(&s.id, true).await.unwrap_err();
-    assert_eq!(err.downcast_ref::<WorkError>().unwrap().code, "pending_open");
+    assert_eq!(
+        err.downcast_ref::<WorkError>().unwrap().code,
+        "pending_open"
+    );
 }
 
 #[tokio::test]
@@ -480,7 +588,13 @@ async fn work_states_survive_a_restart_and_an_open_approval_becomes_a_blocker() 
     let store = Arc::new(MemoryStore::default());
     let w = world_with(store.clone());
     let ready = w.session(Default::default()).await;
-    w.turn(&ready.id, false, vec![reply("Ready.")], TurnStatus::Completed).await;
+    w.turn(
+        &ready.id,
+        false,
+        vec![reply("Ready.")],
+        TurnStatus::Completed,
+    )
+    .await;
     w.until(&ready.id, WorkState::Review).await;
     let asking = w.session(Default::default()).await;
     let t = w.turn(&asking.id, false, vec![], TurnStatus::Running).await;
@@ -507,8 +621,14 @@ async fn work_states_survive_a_restart_and_an_open_approval_becomes_a_blocker() 
     let again = world_with(w.store.clone());
     again.m.restore().unwrap();
     let r = again.m.get_session(&ready.id).unwrap();
-    assert_eq!((r.work_state, r.review.is_some()), (WorkState::Review, true));
+    assert_eq!(
+        (r.work_state, r.review.is_some()),
+        (WorkState::Review, true)
+    );
     let a = again.m.get_session(&asking.id).unwrap();
-    assert_eq!((a.work_state, a.work_reason), (WorkState::NeedsYou, WorkReason::StoppedOnRestart));
+    assert_eq!(
+        (a.work_state, a.work_reason),
+        (WorkState::NeedsYou, WorkReason::StoppedOnRestart)
+    );
     drop(store);
 }

@@ -68,10 +68,9 @@ impl WorkError {
 /// Check a work setting before it is stored. Other keys pass.
 pub fn validate_setting(key: &str, value: &str) -> anyhow::Result<()> {
     if key == DONE_ARCHIVE_DAYS_KEY {
-        value
-            .trim()
-            .parse::<u32>()
-            .map_err(|_| anyhow::anyhow!("expected a whole number of days (0 = never) for {key}"))?;
+        value.trim().parse::<u32>().map_err(|_| {
+            anyhow::anyhow!("expected a whole number of days (0 = never) for {key}")
+        })?;
     } else if key == TEST_PATTERNS_KEY {
         let list: Vec<String> = serde_json::from_str(value)
             .map_err(|_| anyhow::anyhow!("expected a JSON array of commands for {key}"))?;
@@ -90,7 +89,12 @@ pub fn validate_setting(key: &str, value: &str) -> anyhow::Result<()> {
 /// or unreadable.
 pub fn test_patterns(raw: Option<&str>) -> Vec<String> {
     raw.and_then(|r| serde_json::from_str::<Vec<String>>(r).ok())
-        .unwrap_or_else(|| TEST_PATTERNS_DEFAULT.iter().map(|p| p.to_string()).collect())
+        .unwrap_or_else(|| {
+            TEST_PATTERNS_DEFAULT
+                .iter()
+                .map(|p| p.to_string())
+                .collect()
+        })
 }
 
 /// The simple commands of a shell command line: split at `&&`, `||`, `;`,
@@ -100,9 +104,7 @@ fn simple_commands(command: &str) -> Vec<Vec<&str>> {
         .split(['\n', ';', '|', '&'])
         .map(|part| {
             part.split_whitespace()
-                .skip_while(|w| {
-                    w.contains('=') && !w.starts_with('-') && !w.starts_with('=')
-                })
+                .skip_while(|w| w.contains('=') && !w.starts_with('-') && !w.starts_with('='))
                 .collect::<Vec<_>>()
         })
         .filter(|words| !words.is_empty())
@@ -287,7 +289,10 @@ pub fn derive(s: &Session, i: &Inputs) -> (WorkState, WorkReason) {
         return (WorkState::Working, WorkReason::Running);
     }
     if running > 0 {
-        return (WorkState::Working, WorkReason::WorkersRunning { count: running });
+        return (
+            WorkState::Working,
+            WorkReason::WorkersRunning { count: running },
+        );
     }
     // 4: a result to review.
     if s.review.is_some() {
@@ -530,7 +535,8 @@ pub fn changes_something(item: &Item) -> bool {
     match item.kind {
         ItemKind::FileChange => item.status == ItemStatus::Completed,
         ItemKind::CommandExec => {
-            exit_code_of(item) == Some(0) && command_of(item).is_some_and(|c| is_outward_command(&c))
+            exit_code_of(item) == Some(0)
+                && command_of(item).is_some_and(|c| is_outward_command(&c))
         }
         _ => false,
     }
@@ -543,7 +549,12 @@ pub const STOPPED_REASONS: &[&str] = &["max_tokens", "refusal", "max_turn_reques
 /// what needs more than the event: a turn end that qualifies for review,
 /// and a usage limit (see the manager). `requested`: the user (or Aura)
 /// stopped the process, so its exit is no failure.
-pub fn event_facts(s: &mut Session, ev: &crate::event::Event, origin: Option<Origin>, requested: bool) {
+pub fn event_facts(
+    s: &mut Session,
+    ev: &crate::event::Event,
+    origin: Option<Origin>,
+    requested: bool,
+) {
     use crate::event::Event;
     match ev {
         Event::TurnStarted { .. } => match origin.unwrap_or(Origin::User) {

@@ -1571,6 +1571,19 @@ impl Manager {
         })
     }
 
+    /// The user marks the session unread: with no attention set, it gets
+    /// `done`, as if a turn had just finished. Not activity; the work state
+    /// does not change, and a session already marked is left alone.
+    pub fn mark_unread(&self, id: &str) -> Result<Session> {
+        self.change_session(id, false, |s| {
+            if s.attention.is_some() {
+                return false;
+            }
+            s.attention = Some(Attention::Done);
+            true
+        })
+    }
+
     pub async fn set_archived(&self, id: &str, archived: bool) -> Result<Session> {
         let _gate = self.gate(id).await;
         if archived {

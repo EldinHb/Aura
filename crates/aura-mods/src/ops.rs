@@ -312,7 +312,9 @@ impl ModOps {
                 self.need(p.reports_prs(), "report pull request state")?;
                 let sid = str_arg(&a, "id")?;
                 let pr: aura_core::PrFact = arg(&a, "pr")?;
-                host.manager.report_pr(&sid, pr, id).map_err(unknown_session)?;
+                host.manager
+                    .report_pr(&sid, pr, id)
+                    .map_err(unknown_session)?;
                 Ok(Value::Null)
             }
             "sessions.clearPr" => {

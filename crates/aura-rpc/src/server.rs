@@ -2396,6 +2396,10 @@ async fn dispatch(
             let P { id } = params(p)?;
             ok(m.mark_seen(&id)?)
         }
+        "session.mark_unread" => {
+            let IdParams { id } = params(p)?;
+            ok(m.mark_unread(&id)?)
+        }
         "work.accept" => {
             #[derive(Deserialize)]
             struct P {

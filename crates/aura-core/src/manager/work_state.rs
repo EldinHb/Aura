@@ -212,18 +212,18 @@ impl Manager {
                                 },
                             )
                         });
-                    let question = rt
-                        .pending_inputs
-                        .values()
-                        .min_by_key(|r| r.created_at)
-                        .map(|r| {
-                            let text = r
-                                .questions
-                                .first()
-                                .map(|q| wk::clip(&wk::first_line(&q.question), 120))
-                                .unwrap_or_default();
-                            (r.created_at, WorkReason::Question { text })
-                        });
+                    let question =
+                        rt.pending_inputs
+                            .values()
+                            .min_by_key(|r| r.created_at)
+                            .map(|r| {
+                                let text = r
+                                    .questions
+                                    .first()
+                                    .map(|q| wk::clip(&wk::first_line(&q.question), 120))
+                                    .unwrap_or_default();
+                                (r.created_at, WorkReason::Question { text })
+                            });
                     let pending = [approval, question]
                         .into_iter()
                         .flatten()
@@ -470,7 +470,10 @@ impl Manager {
                 turn_id: turn.id.clone(),
                 since: crate::now(),
             });
-            if s.acceptance.as_ref().is_some_and(|a| a.by == AcceptedBy::Auto) {
+            if s.acceptance
+                .as_ref()
+                .is_some_and(|a| a.by == AcceptedBy::Auto)
+            {
                 s.acceptance = None;
             }
             true
@@ -839,11 +842,9 @@ impl Manager {
                 }
             },
             (WorkState::Working, _) => {
-                return Err(WorkError::new(
-                    "working",
-                    "it is still working; accept once it stops",
+                return Err(
+                    WorkError::new("working", "it is still working; accept once it stops").into(),
                 )
-                .into())
             }
             (WorkState::Done, _) if s.acceptance.is_some() => return Ok(s),
             _ => {}
@@ -1002,7 +1003,9 @@ impl Manager {
             for _ in 0..MAX_DEPTH {
                 let Some(o) = cur else { break };
                 let prs: Vec<PrFact> = self.tree(&o).into_iter().flat_map(|m| m.prs).collect();
-                let all_landed = prs.iter().all(|p| matches!(p.state, PrState::Merged | PrState::Closed))
+                let all_landed = prs
+                    .iter()
+                    .all(|p| matches!(p.state, PrState::Merged | PrState::Closed))
                     && prs.iter().any(|p| p.state == PrState::Merged);
                 if all_landed {
                     let _ = self.change_session(&o, false, |s| merge_accept(s, None));
@@ -1034,9 +1037,14 @@ impl Manager {
     /// from the idle sweep.
     pub async fn work_tick(&self, now: DateTime<Utc>) {
         for s in self.list_sessions() {
-            if s.later.as_ref().is_some_and(|l| l.until.is_some_and(|u| u <= now)) {
+            if s.later
+                .as_ref()
+                .is_some_and(|l| l.until.is_some_and(|u| u <= now))
+            {
                 let _ = self.change_session(&s.id, false, |x| {
-                    x.later.take().is_some_and(|l| l.until.is_some_and(|u| u <= now))
+                    x.later
+                        .take()
+                        .is_some_and(|l| l.until.is_some_and(|u| u <= now))
                 });
                 self.refresh_work(&s.id, Cause::Timer);
             }
