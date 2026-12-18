@@ -11,7 +11,7 @@ function dirty({ tree }: WorktreeCleanupEntry) {
 
 function defaultPicks(entries: WorktreeCleanupEntry[]) {
   return Object.fromEntries(entries
-    .filter(({ tree, live_session }) => tree.merged && tree.changed === 0 && tree.untracked === 0 && !tree.blocker && !live_session)
+    .filter(({ tree, live_session }) => tree.merged && tree.changed === 0 && tree.untracked === 0 && tree.ignored === 0 && !tree.blocker && !live_session)
     .map(({ tree }) => [tree.path, { discard: false, deleteBranch: false }]));
 }
 
@@ -78,7 +78,9 @@ export function WorktreeCleanupDialog({ cwd }: { cwd?: string }) {
   };
 
   const selected = report?.entries.filter(({ tree }) => choices[tree.path]) ?? [];
-  const discarding = selected.filter(({ tree }) => choices[tree.path].discard);
+  const discarding = selected.some(({ tree }) => choices[tree.path].discard);
+  const ignored = selected.reduce((total, { tree }) => total + (tree.ignored ?? 0), 0);
+  const toConfirm = selected.filter(({ tree }) => choices[tree.path].discard || (tree.ignored ?? 0) > 0);
   const canRemove = selected.length > 0 && selected.every((entry) => !dirty(entry) || choices[entry.tree.path].discard);
 
   const remove = async () => {
@@ -95,6 +97,7 @@ export function WorktreeCleanupDialog({ cwd }: { cwd?: string }) {
         const result = await client.gitRemoveWorktree(report.root, {
           path: tree.path, branch: tree.branch, head: tree.head,
           discard_changes: choice.discard, delete_branch: choice.deleteBranch,
+          changed: tree.changed, untracked: tree.untracked, ignored: tree.ignored,
         });
         removed.add(tree.path);
         if (result.branch_error) errors.push(`${branchName(entry)} was removed. Could not delete its local branch. ${result.branch_error}`);
@@ -116,14 +119,15 @@ export function WorktreeCleanupDialog({ cwd }: { cwd?: string }) {
 
   if (confirm) {
     return (
-      <Modal key="confirm" title="Discard worktree changes?" onClose={() => setConfirm(false)} footer={
+      <Modal key="confirm" title={discarding ? "Discard worktree changes?" : "Remove ignored files?"} onClose={() => setConfirm(false)} footer={
         <>
           <button type="button" className="btn" data-autofocus onClick={() => setConfirm(false)}>Back</button>
-          <button type="button" className="btn danger" onClick={() => void remove()}>Discard changes and remove</button>
+          <button type="button" className="btn danger" onClick={() => void remove()}>{discarding ? "Discard changes and remove" : "Remove worktrees and ignored files"}</button>
         </>
       }>
-        <p>Uncommitted changes and untracked files in these worktrees will be permanently deleted.</p>
-        <ul>{discarding.map((entry) => <li key={entry.tree.path}>{branchName(entry)} <span className="dim">{entry.tree.path}</span></li>)}</ul>
+        {discarding && <p>Uncommitted changes and untracked files in these worktrees will be permanently deleted.</p>}
+        {ignored > 0 && <p>Removal will also permanently delete {ignored} ignored {ignored === 1 ? "entry" : "entries"}, including the contents of ignored directories.</p>}
+        <ul>{toConfirm.map((entry) => <li key={entry.tree.path}>{branchName(entry)} <span className="dim">{entry.tree.path}</span></li>)}</ul>
       </Modal>
     );
   }
@@ -134,8 +138,8 @@ export function WorktreeCleanupDialog({ cwd }: { cwd?: string }) {
         <>
           <button type="button" className="btn" onClick={close} disabled={busy}>Close</button>
           <button type="button" className="btn danger" disabled={busy || !canRemove}
-            onClick={() => discarding.length ? setConfirm(true) : void remove()}>
-            {busy ? "Removing…" : `Remove ${selected.length} worktree${selected.length === 1 ? "" : "s"}`}
+            onClick={() => toConfirm.length ? setConfirm(true) : void remove()}>
+            {busy ? "Removing…" : `Remove ${selected.length} worktree${selected.length === 1 ? "" : "s"}${ignored ? ` · ${ignored} ignored` : ""}`}
           </button>
         </>
       }>
@@ -173,7 +177,7 @@ export function WorktreeCleanupDialog({ cwd }: { cwd?: string }) {
               <span className="dim">{sessions.join(", ") || "No session"}</span>
               <div className="worktree-cleanup-details">
                 <span className="chip">{tree.merged === null ? "Merge status unknown" : tree.merged ? "Merged" : "Unmerged"}</span>
-                <span className="dim">{tree.changed === null ? "Files unavailable" : `${tree.changed} changed · ${tree.untracked} untracked`}</span>
+                <span className="dim">{tree.changed === null ? "Files unavailable" : `${tree.changed} changed · ${tree.untracked} untracked · ${tree.ignored} ignored`}</span>
                 <span className="dim">{tree.unpushed === null ? "Unpushed unknown" : `${tree.unpushed} unpushed`}</span>
                 {tree.last_commit && <time className="dim" dateTime={tree.last_commit} title={new Date(tree.last_commit).toLocaleString()}>
                   Last commit {new Date(tree.last_commit).toLocaleDateString()}
@@ -182,10 +186,10 @@ export function WorktreeCleanupDialog({ cwd }: { cwd?: string }) {
               {blocker && <span className="dim">{blocker}</span>}
               {choice && !blocker && (
                 <div className="worktree-cleanup-details">
-                  <label className="err-text">
+                  {dirty(entry) && <label className="err-text">
                     <input type="checkbox" checked={choice.discard} disabled={busy}
                       onChange={(e) => setChoices({ ...choices, [tree.path]: { ...choice, discard: e.target.checked } })} /> Discard changes
-                  </label>
+                  </label>}
                   {tree.can_delete_branch && <label>
                     <input type="checkbox" checked={choice.deleteBranch} disabled={busy}
                       onChange={(e) => setChoices({ ...choices, [tree.path]: { ...choice, deleteBranch: e.target.checked } })} /> Delete local branch

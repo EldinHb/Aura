@@ -403,7 +403,13 @@ async fn session_creation_and_update_use_the_tracked_base_without_overwriting_wo
             }),
         )
     };
-    // A plain session startup fetches but never advances the local checkout.
+    let implicit = create(json!({"branch": "implicit"})).await.unwrap();
+    assert_eq!(
+        git_fixture(Path::new(&implicit.cwd), &["rev-parse", "HEAD"]),
+        new
+    );
+
+    // The local checkout stays put even after the tracking ref advances.
     let plain = create(serde_json::Value::Null).await.unwrap();
     assert_eq!(git_fixture(&local, &["rev-parse", "upstream/main"]), new);
     assert_eq!(git_fixture(&local, &["rev-parse", "HEAD"]), old);
@@ -413,13 +419,6 @@ async fn session_creation_and_update_use_the_tracked_base_without_overwriting_wo
         .unwrap();
     assert_eq!(status, json!({"upstream": "upstream/main", "behind": 1}));
 
-    git_fixture(&producer, &["commit", "-qm", "third", "--allow-empty"]);
-    let newest = git_fixture(&producer, &["rev-parse", "HEAD"]);
-    let implicit = create(json!({"branch": "implicit"})).await.unwrap();
-    assert_eq!(
-        git_fixture(Path::new(&implicit.cwd), &["rev-parse", "HEAD"]),
-        newest
-    );
     let explicit = create(json!({"branch": "explicit", "base": "main"}))
         .await
         .unwrap();
@@ -431,7 +430,7 @@ async fn session_creation_and_update_use_the_tracked_base_without_overwriting_wo
             .call("git.session_base_status", id.clone())
             .await
             .unwrap(),
-        json!({"upstream": "upstream/main", "behind": 2})
+        json!({"upstream": "upstream/main", "behind": 1})
     );
 
     fs::write(worktree.join("keep.txt"), "keep").unwrap();
@@ -454,7 +453,20 @@ async fn session_creation_and_update_use_the_tracked_base_without_overwriting_wo
             .unwrap(),
         json!({"upstream": "upstream/main", "behind": 0})
     );
-    assert_eq!(git_fixture(worktree, &["rev-parse", "HEAD"]), newest);
+    assert_eq!(git_fixture(worktree, &["rev-parse", "HEAD"]), new);
+
+    git_fixture(&local, &["merge", "--ff-only", "upstream/main"]);
+    git_fixture(&local, &["commit", "-qm", "local-only", "--allow-empty"]);
+    let local_tip = git_fixture(&local, &["rev-parse", "HEAD"]);
+    let ahead = create(json!({"branch": "ahead"})).await.unwrap();
+    assert_eq!(
+        git_fixture(Path::new(&ahead.cwd), &["rev-parse", "HEAD"]),
+        local_tip
+    );
+    assert_eq!(
+        ahead.worktree.unwrap().base_ref.as_deref(),
+        Some("refs/remotes/upstream/main")
+    );
 
     manager.shutdown().await;
     client.call("daemon.shutdown", json!({})).await.unwrap();
@@ -470,6 +482,8 @@ async fn worktree_cleanup_rpc_rechecks_session_ownership_and_preserves_local_wor
     git_fixture(&root, &["init", "-q", "-b", "main"]);
     git_fixture(&root, &["config", "user.email", "test@example.com"]);
     git_fixture(&root, &["config", "user.name", "Test"]);
+    fs::write(root.join(".gitignore"), "cache/\n").unwrap();
+    git_fixture(&root, &["add", ".gitignore"]);
     git_fixture(&root, &["commit", "-qm", "base", "--allow-empty"]);
 
     let manager = Manager::new(
@@ -502,13 +516,25 @@ async fn worktree_cleanup_rpc_rechecks_session_ownership_and_preserves_local_wor
     assert_eq!(entry["live_session"], true);
     assert_eq!(entry["tree"]["merged"], true);
     let mut request = json!({ "path": session.cwd, "branch": "worker", "head": entry["tree"]["head"],
-        "discard_changes": true, "delete_branch": true });
+        "discard_changes": true, "delete_branch": true, "changed": 0, "untracked": 0, "ignored": 0 });
     assert!(remove(request.clone())
         .await
         .unwrap_err()
         .to_string()
         .contains("in use"));
     manager.set_archived(&session.id, true).await.unwrap();
+
+    fs::create_dir(worktree.join("cache")).unwrap();
+    fs::write(worktree.join("cache/data"), "keep").unwrap();
+    assert_eq!(list().await.unwrap()["entries"][0]["tree"]["ignored"], 1);
+    request["discard_changes"] = json!(false);
+    assert!(remove(request.clone())
+        .await
+        .unwrap_err()
+        .to_string()
+        .contains("ignored"));
+    assert!(worktree.join("cache/data").is_file());
+    request["ignored"] = json!(1);
 
     fs::write(worktree.join("precious.txt"), "keep").unwrap();
     assert_eq!(list().await.unwrap()["entries"][0]["tree"]["untracked"], 1);
@@ -519,6 +545,7 @@ async fn worktree_cleanup_rpc_rechecks_session_ownership_and_preserves_local_wor
         .to_string()
         .contains("has changes"));
     assert!(worktree.join("precious.txt").is_file());
+    request["untracked"] = json!(1);
 
     git_fixture(worktree, &["commit", "-qm", "local work", "--allow-empty"]);
     request["discard_changes"] = json!(true);

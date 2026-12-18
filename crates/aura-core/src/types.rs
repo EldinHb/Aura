@@ -123,10 +123,15 @@ pub struct WorktreeInfo {
     pub repo_root: String,
     pub path: String,
     pub branch: String,
-    // Full base ref (or a pinned commit). Absent for older sessions.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
+    // Full base ref or pinned commit. A missing field predates base tracking.
+    // Explicit null means Aura reused a branch with no upstream.
+    #[serde(default = "legacy_worktree_base")]
+    #[ts(optional = nullable)]
     pub base_ref: Option<String>,
+}
+
+fn legacy_worktree_base() -> Option<String> {
+    Some("HEAD".into())
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]

@@ -20,6 +20,7 @@ pub struct WorktreeCleanupRow {
     pub can_delete_branch: bool,
     pub changed: Option<u32>,
     pub untracked: Option<u32>,
+    pub ignored: Option<u32>,
     pub unpushed: Option<u32>,
     pub last_commit: Option<String>,
     pub blocker: Option<String>,
@@ -40,6 +41,9 @@ pub struct WorktreeRemoval {
     pub head: Option<String>,
     pub discard_changes: bool,
     pub delete_branch: bool,
+    pub changed: Option<u32>,
+    pub untracked: Option<u32>,
+    pub ignored: Option<u32>,
 }
 
 #[derive(Debug, PartialEq, Serialize, TS)]
@@ -132,26 +136,45 @@ fn row(
     } else {
         None
     };
-    let (changed, untracked) = if Path::new(&tree.path).is_dir() {
-        let state = ops::worktree_operation_in_progress(&tree.path)
-            .and_then(|in_progress| Ok((in_progress, ops::worktree_changes(&tree.path)?)));
+    let (changed, untracked, ignored) = if Path::new(&tree.path).is_dir() {
+        let state = (|| -> Result<_> {
+            let in_progress = ops::worktree_operation_in_progress(&tree.path)?;
+            let changes = ops::worktree_changes(&tree.path)?;
+            let ignored = git(
+                &tree.path,
+                &[
+                    "ls-files",
+                    "-o",
+                    "-i",
+                    "--exclude-standard",
+                    "--directory",
+                    "-z",
+                ],
+            )?;
+            let ignored = ignored.split_terminator('\0').count() as u32;
+            Ok((in_progress, changes, ignored))
+        })();
         match state {
-            Ok((in_progress, files)) => {
+            Ok((in_progress, files, ignored)) => {
                 if in_progress {
                     blocker.get_or_insert_with(|| {
                         "Finish the Git operation in progress before removing this worktree".into()
                     });
                 }
                 let untracked = files.iter().filter(|file| file.staged == '?').count() as u32;
-                (Some(files.len() as u32 - untracked), Some(untracked))
+                (
+                    Some(files.len() as u32 - untracked),
+                    Some(untracked),
+                    Some(ignored),
+                )
             }
             Err(err) => {
                 blocker.get_or_insert_with(|| format!("Cannot read worktree changes: {err:#}"));
-                (None, None)
+                (None, None, None)
             }
         }
     } else {
-        (None, None)
+        (None, None, None)
     };
     Ok(WorktreeCleanupRow {
         path: tree.path,
@@ -161,6 +184,7 @@ fn row(
         can_delete_branch,
         changed,
         untracked,
+        ignored,
         unpushed,
         last_commit,
         blocker,
@@ -223,13 +247,20 @@ pub fn remove(
     } else {
         None
     };
-    if !request.discard_changes
-        && (current.changed.unwrap_or(0) > 0 || current.untracked.unwrap_or(0) > 0)
+    if current.ignored != request.ignored {
+        bail!("The worktree's ignored file or directory count changed. Review the refreshed list before removing it.");
+    }
+    let dirty = current.changed.unwrap_or(0) > 0 || current.untracked.unwrap_or(0) > 0;
+    if request.discard_changes
+        && (current.changed != request.changed || current.untracked != request.untracked)
     {
+        bail!("The worktree's changed or untracked file count changed. Review the refreshed list before removing it.");
+    }
+    if dirty && !request.discard_changes {
         bail!("This worktree has changes. Commit or stash them, or confirm that they can be discarded.");
     }
     let mut args = vec!["worktree", "remove"];
-    if request.discard_changes {
+    if dirty && request.discard_changes {
         args.push("--force");
     }
     args.extend(["--", &request.path]);

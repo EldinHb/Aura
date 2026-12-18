@@ -39,7 +39,7 @@ pub use workspaces::{DEFAULT_WORKSPACE_NAME, LAST_ACTIVE_WORKSPACE_KEY, WORKSPAC
 pub trait WorktreeBackend: Send + Sync {
     fn create(&self, cwd: &str, opts: &WorktreeOpts) -> Result<WorktreeInfo>;
     fn remove(&self, info: &WorktreeInfo) -> Result<()>;
-    async fn refresh(&self, _cwd: &str, _base: Option<&str>) -> Result<()> {
+    async fn refresh(&self, _cwd: &str, _worktree: Option<&WorktreeOpts>) -> Result<()> {
         Ok(())
     }
     /// Root of the main working tree of the repository containing `cwd`, also
@@ -744,12 +744,18 @@ impl Manager {
                 session.title = format!("{} · {role}", opts.label());
             }
         }
-        if !folderless {
-            if let Some(backend) = &self.inner.worktrees {
-                let base = opts.worktree.as_ref().and_then(|wt| wt.base.as_deref());
-                if let Err(e) = backend.refresh(&opts.cwd, base).await {
+        if let Some(backend) = self.inner.worktrees.clone().filter(|_| !folderless) {
+            let cwd = opts.cwd.clone();
+            let worktree = opts.worktree.clone();
+            let refresh = async move {
+                if let Err(e) = backend.refresh(&cwd, worktree.as_ref()).await {
                     tracing::warn!("refresh git refs before starting session: {e:#}");
                 }
+            };
+            if opts.worktree.is_some() {
+                refresh.await;
+            } else {
+                tokio::spawn(refresh);
             }
         }
         // A cleanup must see either the original directory or its new owner.

@@ -2,11 +2,23 @@
 
 use crate::{git, git_allow, ops};
 use anyhow::{bail, Context, Result};
+use aura_core::WorktreeOpts;
 use serde::Serialize;
-use std::{process::Stdio, time::Duration};
+use std::{
+    collections::HashMap,
+    path::Path,
+    process::Stdio,
+    sync::{Arc, LazyLock},
+    time::{Duration, Instant},
+};
 use ts_rs::TS;
 
 const FETCH_TIMEOUT: Duration = Duration::from_secs(8);
+const FETCH_INTERVAL: Duration = Duration::from_secs(60);
+
+type FetchGate = Arc<tokio::sync::Mutex<Option<Instant>>>;
+static RECENT_FETCHES: LazyLock<parking_lot::Mutex<HashMap<(String, String), FetchGate>>> =
+    LazyLock::new(Default::default);
 
 #[derive(Debug, Clone, PartialEq, Serialize, TS)]
 #[ts(export)]
@@ -44,7 +56,7 @@ fn branch_setting(cwd: &str, branch: &str, key: &str) -> Option<String> {
         .map(|s| s.trim_end().to_owned())
 }
 
-fn upstream(cwd: &str, branch: &str) -> Option<String> {
+pub(crate) fn upstream(cwd: &str, branch: &str) -> Option<String> {
     let name = branch.strip_prefix("refs/heads/")?;
     let upstream = symbolic_ref(cwd, &format!("{name}@{{upstream}}"))?;
     upstream.starts_with("refs/remotes/").then_some(upstream)
@@ -60,23 +72,32 @@ pub(crate) fn creation_base(cwd: &str, explicit: Option<&str>) -> Result<(String
         symbolic_ref(cwd, base)
     };
     let tracking = source.as_deref().and_then(|r| upstream(cwd, r));
-    let start = if explicit.is_none() {
-        tracking.as_deref().unwrap_or(base)
+    let local = commit_id(cwd, base)?;
+    let commit = if explicit.is_none() {
+        tracking
+            .as_deref()
+            .and_then(|reference| commit_id(cwd, reference).ok())
+            .filter(|tip| git(cwd, &["merge-base", "--is-ancestor", &local, tip]).is_ok())
+            .unwrap_or(local)
     } else {
-        base
+        local
     };
-    let commit = git(
+    let monitor = tracking.or(source).unwrap_or_else(|| commit.clone());
+    Ok((commit, monitor))
+}
+
+fn commit_id(cwd: &str, reference: &str) -> Result<String> {
+    Ok(git(
         cwd,
         &[
             "rev-parse",
             "--verify",
             "--end-of-options",
-            &format!("{start}^{{commit}}"),
+            &format!("{reference}^{{commit}}"),
         ],
-    )?;
-    let commit = commit.trim().to_owned();
-    let monitor = tracking.or(source).unwrap_or_else(|| commit.clone());
-    Ok((commit, monitor))
+    )?
+    .trim()
+    .to_owned())
 }
 
 pub(crate) fn remotes(cwd: &str) -> Result<Vec<String>> {
@@ -96,10 +117,32 @@ pub(crate) fn ref_remote<'a>(reference: &str, remotes: &'a [String]) -> Option<&
         .map(String::as_str)
 }
 
-pub(crate) async fn refresh(cwd: &str, base: Option<&str>) -> Result<()> {
-    if ops::repo_root(cwd)?.is_none() {
-        return Ok(());
+pub(crate) async fn refresh(cwd: &str, worktree: Option<&WorktreeOpts>) -> Result<()> {
+    let cwd = cwd.to_owned();
+    let worktree = worktree.cloned();
+    let target =
+        tokio::task::spawn_blocking(move || refresh_target(&cwd, worktree.as_ref())).await??;
+    if let Some((root, common, remote)) = target {
+        fetch_recent(&root, common, &remote, false).await?;
     }
+    Ok(())
+}
+
+fn refresh_target(
+    cwd: &str,
+    worktree: Option<&WorktreeOpts>,
+) -> Result<Option<(String, String, String)>> {
+    let Some(root) = ops::repo_root(cwd)? else {
+        return Ok(None);
+    };
+    let base = worktree.and_then(|wt| {
+        if crate::branch_exists(cwd, &wt.branch) {
+            Some(format!("refs/heads/{}", wt.branch))
+        } else {
+            wt.base.clone()
+        }
+    });
+    let base = base.as_deref();
     let source = base
         .filter(|b| *b != "HEAD")
         .and_then(|b| symbolic_ref(cwd, b));
@@ -126,20 +169,49 @@ pub(crate) async fn refresh(cwd: &str, base: Option<&str>) -> Result<()> {
             })
             .or_else(|| (remotes.len() == 1).then(|| remotes[0].as_str())),
     };
-    if let Some(remote) = remote {
-        fetch(cwd, remote).await?;
+    let Some(remote) = remote else {
+        return Ok(None);
+    };
+    fetch_target(&root, remote).map(Some)
+}
+
+fn fetch_target(cwd: &str, remote: &str) -> Result<(String, String, String)> {
+    let common = git(cwd, &["rev-parse", "--git-common-dir"])?;
+    let common = crate::canonical(&Path::new(cwd).join(common.trim_end_matches(['\r', '\n'])));
+    Ok((cwd.to_owned(), common, remote.to_owned()))
+}
+
+async fn fetch_recent(cwd: &str, common: String, remote: &str, force: bool) -> Result<()> {
+    let gate = {
+        let mut recent = RECENT_FETCHES.lock();
+        recent.retain(|_, gate| {
+            Arc::strong_count(gate) > 1
+                || gate
+                    .try_lock()
+                    .is_ok_and(|last| last.is_some_and(|last| last.elapsed() < FETCH_INTERVAL))
+        });
+        recent
+            .entry((common, remote.to_owned()))
+            .or_default()
+            .clone()
+    };
+    let mut last = gate.lock().await;
+    if !force && last.is_some_and(|last| last.elapsed() < FETCH_INTERVAL) {
+        return Ok(());
     }
+    fetch(cwd, remote).await?;
+    *last = Some(Instant::now());
     Ok(())
 }
 
 async fn fetch(cwd: &str, remote: &str) -> Result<()> {
     // Limit config refspecs to remote-tracking refs. Mirror or custom refspecs
     // targeting local branches or tags must never move those refs on startup.
-    let specs = git_allow(
-        cwd,
-        &["config", "--get-all", &format!("remote.{remote}.fetch")],
-        &[1],
-    )?;
+    let dir = cwd.to_owned();
+    let key = format!("remote.{remote}.fetch");
+    let specs =
+        tokio::task::spawn_blocking(move || git_allow(&dir, &["config", "--get-all", &key], &[1]))
+            .await??;
     let specs: Vec<&str> = specs
         .lines()
         .filter(|s| {
@@ -207,12 +279,12 @@ fn session_base(cwd: &str, worktree: Option<&aura_core::WorktreeInfo>) -> Option
             }
             match wt.base_ref.as_deref() {
                 Some(base) if base.starts_with("refs/remotes/") => Some(base.to_owned()),
-                Some(base) => upstream(cwd, base),
-                // Sessions predating base tracking used HEAD by default. Its
-                // original name is unavailable, so use the repo's default.
-                None => {
+                // Older sessions did not persist the starting branch name.
+                Some("HEAD") => {
                     crate::cleanup::default_base_ref(cwd).filter(|r| r.starts_with("refs/remotes/"))
                 }
+                Some(base) => upstream(cwd, base),
+                None => None,
             }
         }
         None => upstream(cwd, &head_branch(cwd)?),
@@ -242,10 +314,18 @@ pub async fn fetch_session_base(
     cwd: &str,
     worktree: Option<&aura_core::WorktreeInfo>,
 ) -> Result<()> {
-    let base = session_base(cwd, worktree).context("This session has no remote-tracking base")?;
-    let remotes = remotes(cwd)?;
-    let remote = ref_remote(&base, &remotes).context("The base remote is no longer configured")?;
-    fetch(cwd, remote).await
+    let cwd = cwd.to_owned();
+    let worktree = worktree.cloned();
+    let (root, common, remote) = tokio::task::spawn_blocking(move || {
+        let base = session_base(&cwd, worktree.as_ref())
+            .context("This session has no remote-tracking base")?;
+        let remotes = remotes(&cwd)?;
+        let remote =
+            ref_remote(&base, &remotes).context("The base remote is no longer configured")?;
+        fetch_target(&cwd, remote)
+    })
+    .await??;
+    fetch_recent(&root, common, &remote, true).await
 }
 
 pub fn fast_forward(cwd: &str, worktree: Option<&aura_core::WorktreeInfo>) -> Result<()> {

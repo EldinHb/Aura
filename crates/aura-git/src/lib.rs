@@ -108,8 +108,8 @@ pub struct Git;
 
 #[async_trait::async_trait]
 impl WorktreeBackend for Git {
-    async fn refresh(&self, cwd: &str, base: Option<&str>) -> Result<()> {
-        freshness::refresh(cwd, base).await
+    async fn refresh(&self, cwd: &str, worktree: Option<&WorktreeOpts>) -> Result<()> {
+        freshness::refresh(cwd, worktree).await
     }
 
     fn create(&self, cwd: &str, opts: &WorktreeOpts) -> Result<WorktreeInfo> {
@@ -121,7 +121,6 @@ impl WorktreeBackend for Git {
             &["check-ref-format", &format!("refs/heads/{}", opts.branch)],
         )?;
         let existing = branch_exists(&root, &opts.branch);
-        let base = freshness::creation_base(&root, opts.base.as_deref());
         let path = match &opts.path {
             Some(p) => Path::new(&root).join(p),
             None => PathBuf::from(&root)
@@ -135,9 +134,9 @@ impl WorktreeBackend for Git {
         ensure_excluded(&root)?;
         let base_ref = if existing {
             git(&root, &["worktree", "add", "--", &path_str, &opts.branch])?;
-            base.ok().map(|(_, base_ref)| base_ref)
+            freshness::upstream(&root, &format!("refs/heads/{}", opts.branch))
         } else {
-            let (base, base_ref) = base?;
+            let (base, base_ref) = freshness::creation_base(&root, opts.base.as_deref())?;
             let mut args = vec!["worktree", "add"];
             // A feature branch created from a fetched base should have its own
             // upstream when it is published. Explicit bases retain Git's setup.

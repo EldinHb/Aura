@@ -388,11 +388,20 @@ pub fn worktrees(cwd: &str) -> Result<Vec<Worktree>> {
 }
 
 pub(crate) fn worktree_records(cwd: &str) -> Result<Vec<(Worktree, bool)>> {
-    let out = git(cwd, &["worktree", "list", "--porcelain", "-z"])?;
+    let (out, record_separator, field_separator) =
+        match git(cwd, &["worktree", "list", "--porcelain", "-z"]) {
+            Ok(out) => (out, "\0\0", '\0'),
+            // Git older than 2.36 does not support -z for worktree list.
+            Err(_) => (
+                git(cwd, &["worktree", "list", "--porcelain"])?.replace("\r\n", "\n"),
+                "\n\n",
+                '\n',
+            ),
+        };
     Ok(out
-        .split("\0\0")
+        .split(record_separator)
         .filter_map(|record| {
-            let mut fields = record.split('\0');
+            let mut fields = record.split(field_separator);
             let path = fields.next()?.strip_prefix("worktree ")?.to_owned();
             let mut tree = Worktree {
                 path,
