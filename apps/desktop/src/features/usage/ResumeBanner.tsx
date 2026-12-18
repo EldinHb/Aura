@@ -27,9 +27,10 @@ function Question({ plan, decide }: { plan: ResumePlan; decide: (d: ResumeDecisi
   const [busy, setBusy] = useState(false);
   const [now, setNow] = useState(Date.now);
   useEffect(() => {
+    if (plan.resume_at) return;
     const timer = setInterval(() => setNow(Date.now()), 15000);
     return () => clearInterval(timer);
-  }, []);
+  }, [plan.resume_at]);
   const selected = plan.session_ids.filter((id) => !excluded.includes(id));
   const count = plan.session_ids.length;
   async function submit(ids: string[], at: string | null = null) {
@@ -38,6 +39,19 @@ function Question({ plan, decide }: { plan: ResumePlan; decide: (d: ResumeDecisi
     try { await decide({ id: plan.id, revision: plan.revision, session_ids: ids, at }); }
     catch (e) { setError(e instanceof Error ? e.message : String(e)); }
     finally { setBusy(false); }
+  }
+  if (plan.resume_at) {
+    return (
+      <section className="usage-card resume-question" aria-label="Scheduled resume">
+        <div className="usage-toolbar">
+          <strong>{heading(plan)}</strong>
+          <span>Scheduled to resume <time dateTime={plan.resume_at}>{new Date(plan.resume_at).toLocaleString()}</time></span>
+          <button className="btn small" data-hint disabled={busy} onClick={() => void submit([])}>Cancel</button>
+        </div>
+        <div>{plan.session_ids.map((id) => sessions[id]?.title || id).join(", ")}</div>
+        {error && <div role="alert" className="usage-error">{error}</div>}
+      </section>
+    );
   }
   return (
     <section className="usage-card resume-question" aria-label={heading(plan)}>
@@ -83,7 +97,7 @@ export function ResumeBanner() {
       const all = await client!.call<ResumePlan[]>("usage.resume_plans").catch(() => null);
       if (!all || version !== current) return;
       const pending = all.filter((p) => !p.resume_at);
-      setPlans(pending);
+      setPlans(all);
       for (const p of pending) {
         if (!announced.current.has(p.id) && useStore.getState().settings.notifications) {
           void desktopNotify(heading(p), resetLine(p.resets_at, Date.now()) + " Open Aura to choose which sessions to resume.", {});

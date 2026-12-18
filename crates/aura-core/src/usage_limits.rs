@@ -63,9 +63,10 @@ fn from_message(message: &str, now: DateTime<Utc>) -> Option<DateTime<Utc>> {
     static REL: LazyLock<Regex> = LazyLock::new(|| {
         Regex::new(concat!(
             r"(?i)\b(?:try again|resets?) in\s+",
-            r"(?:(\d+)\s*h(?:ours?)?\b\s*)?",
-            r"(?:(\d+)\s*m(?:inutes?)?\b\s*)?",
-            r"(?:(\d+)\s*s(?:econds?)?\b)?"
+            r"(?:(\d+)\s*d(?:ays?)?\s*)?",
+            r"(?:(\d+)\s*h(?:ours?)?\s*)?",
+            r"(?:(\d+)\s*m(?:in(?:utes?)?)?\s*)?",
+            r"(?:(\d+)\s*s(?:econds?)?)?\b"
         ))
         .unwrap()
     });
@@ -75,16 +76,15 @@ fn from_message(message: &str, now: DateTime<Utc>) -> Option<DateTime<Utc>> {
                 .and_then(|v| v.as_str().parse::<u32>().ok())
                 .unwrap_or_default() as i64
         };
-        let secs = n(1) * 3600 + n(2) * 60 + n(3);
+        let secs = n(1) * 86400 + n(2) * 3600 + n(3) * 60 + n(4);
         if secs > 0 {
             return now.checked_add_signed(Duration::try_seconds(secs)?);
         }
-        return None;
     }
     static CLOCK: LazyLock<Regex> = LazyLock::new(|| {
         Regex::new(concat!(
             r"(?i)\b(?:try again at|resets?(?: at)?)\s+",
-            r"(?:([a-z]{3,9})\s+(\d{1,2}),?\s+(?:(\d{4})\s+)?)?",
+            r"(?:([a-z]{3,9})\s+(\d{1,2})(?:st|nd|rd|th)?,?\s+(?:(\d{4})\s+)?)?",
             r"(\d{1,2})(?::(\d{2}))?\s*(am|pm)?\b(?:\s*\(([^)]+)\))?"
         ))
         .unwrap()
@@ -131,7 +131,10 @@ fn next<T: TimeZone>(
     let mut day = today;
     if let Some((month, d, year)) = date {
         let y = year.map_or(Some(today.year()), |y| y.parse().ok())?;
-        day = NaiveDate::parse_from_str(&format!("{month} {d} {y}"), "%b %d %Y").ok()?;
+        let date = format!("{month} {d} {y}");
+        day = NaiveDate::parse_from_str(&date, "%B %d %Y")
+            .or_else(|_| NaiveDate::parse_from_str(&date, "%b %d %Y"))
+            .ok()?;
         if year.is_none() && day < today {
             day = day.with_year(y + 1)?;
         }
@@ -139,9 +142,15 @@ fn next<T: TimeZone>(
     if date.is_none() && time <= now.with_timezone(&zone).time() {
         day = today.succ_opt()?;
     }
+    let local = day.and_time(time);
     let at = zone
-        .from_local_datetime(&day.and_time(time))
-        .latest()?
+        .from_local_datetime(&local)
+        .latest()
+        // In the spring DST gap, keep the minutes and advance one hour.
+        .or_else(|| {
+            zone.from_local_datetime(&local.checked_add_signed(Duration::hours(1))?)
+                .latest()
+        })?
         .with_timezone(&Utc);
     (at > now).then_some(at)
 }

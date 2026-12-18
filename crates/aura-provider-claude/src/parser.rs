@@ -80,6 +80,7 @@ pub struct Parser {
     // A warning or an overage that kept working is not a stopped turn.
     rejected_limit: Option<Value>,
     limit_error: Option<String>,
+    agent_output: bool,
 }
 
 impl Parser {
@@ -101,6 +102,7 @@ impl Parser {
         if self.current_turn.is_none() {
             self.rejected_limit = None;
             self.limit_error = None;
+            self.agent_output = false;
             let turn = Turn {
                 id: aura_core::new_id(),
                 session_id: self.sid(),
@@ -438,6 +440,7 @@ impl Parser {
                 };
                 if let Some(text) = text.filter(|t| !t.is_empty()) {
                     if let Some(item) = self.items.get_mut(&item_id) {
+                        self.agent_output |= item.kind == ItemKind::AgentMessage;
                         item.text.push_str(text);
                     }
                     out.push(Event::ItemDelta {
@@ -539,6 +542,7 @@ impl Parser {
                         }
                     };
                     if !full.is_empty() {
+                        self.agent_output |= kind == ItemKind::AgentMessage;
                         item.text = full;
                     }
                     if item.parent_id.is_none() {
@@ -826,9 +830,19 @@ impl Parser {
             .filter(|s| usage_limits::hard_limit(s))
             .or(reported.as_deref())
             .unwrap_or(result);
-        // Older versions also put the CLI's literal error in a success result.
-        let literal = raw.starts_with("Claude AI usage limit reached|")
-            || (raw.len() < 240
+        // A successful result repeats the agent's last message. It can be
+        // discussing a limit. Only the exact legacy sentinel stands alone.
+        let sentinel = result
+            .strip_prefix("Claude AI usage limit reached|")
+            .is_some_and(|stamp| {
+                stamp.bytes().all(|b| b.is_ascii_digit())
+                    && stamp
+                        .parse::<i64>()
+                        .is_ok_and(|t| t > 0 && chrono::DateTime::from_timestamp(t, 0).is_some())
+            });
+        let literal = sentinel
+            || ((info.is_some() || !self.agent_output)
+                && raw.len() < 240
                 && !raw.contains('\n')
                 && (raw.starts_with("You've hit your ")
                     || raw.starts_with("You’ve hit your ")
@@ -1738,5 +1752,29 @@ fn claude_rejected_window_beats_message_but_warnings_do_not_stop_work() {
         };
         let events = parser.handle_line(&json!({"type":"result","is_error":true,"result":result}));
         assert_eq!(events.iter().any(|e| matches!(e, Event::UsageLimitReached {resets_at:Some(t),..} if t.timestamp()==4102444800)), status=="rejected");
+    }
+}
+
+#[test]
+fn successful_result_does_not_mistake_agent_text_for_a_limit() {
+    for (text, expected) in [
+        ("You've hit your session limit · resets 3pm", false),
+        ("5-hour limit reached ∙ resets 3pm", false),
+        ("Claude AI usage limit reached|4102444800 example", false),
+        ("Claude AI usage limit reached|4102444800", true),
+    ] {
+        let mut p = Parser::new("s");
+        p.start_turn("show examples");
+        p.handle_line(
+            &json!({"type":"assistant","message":{"content":[{"type":"text","text":text}]}}),
+        );
+        let events = p.handle_line(&json!({"type":"result","is_error":false,"result":text}));
+        assert_eq!(
+            events
+                .iter()
+                .any(|e| matches!(e, Event::UsageLimitReached { .. })),
+            expected,
+            "{text}"
+        );
     }
 }

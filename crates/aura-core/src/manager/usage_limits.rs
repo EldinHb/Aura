@@ -53,7 +53,10 @@ impl Plans {
 impl Manager {
     pub(super) fn restore_limits(&self) -> Result<()> {
         for (_, json) in self.inner.store.feature_records(RECORDS)? {
-            let mut plans: Plans = serde_json::from_str(&json)?;
+            let mut plans: Plans = serde_json::from_str(&json).unwrap_or_else(|e| {
+                tracing::warn!("Ignoring unreadable usage resume plans: {e}");
+                Plans::default()
+            });
             for id in plans.stopped.clone() {
                 if self.get_session(&id).is_err() {
                     plans.remove(&id);
@@ -139,11 +142,17 @@ impl Manager {
     }
 
     pub fn decide_resume(&self, d: ResumeDecision) -> Result<()> {
+        // Serialize cancellation with the timer's membership check and claim.
+        let _applying = self.inner.applying.lock();
         self.edit_plans(|state| {
             let p = state
                 .plans
                 .iter_mut()
-                .find(|p| p.id == d.id && p.revision == d.revision && p.resume_at.is_none())
+                .find(|p| {
+                    p.id == d.id
+                        && p.revision == d.revision
+                        && (p.resume_at.is_none() || d.session_ids.is_empty())
+                })
                 .context("The affected sessions changed. Check the list again.")?;
             if !d.session_ids.iter().all(|id| p.session_ids.contains(id)) {
                 bail!("Select only sessions in this plan");
@@ -152,6 +161,7 @@ impl Manager {
                 state.plans.retain(|p| p.id != d.id);
                 return Ok(());
             }
+            p.revision += 1;
             p.session_ids.retain(|id| d.session_ids.contains(id));
             p.resume_at = Some(match d.at {
                 Some(at) if at > crate::now() => at,
@@ -220,8 +230,32 @@ impl Manager {
                             .push(format!("{} ({})", s.title, s.id));
                     }
                 }
+                // Cancelled or superseded before the timer acquired the gate.
                 Ok(false) => {}
-                Err(e) => tracing::warn!("could not resume session {}: {e}", s.id),
+                Err(e) => {
+                    let message = format!(
+                        "Aura could not resume this session after the usage limit reset. {e}"
+                    );
+                    self.publish(Event::Notice {
+                        session_id: s.id.clone(),
+                        level: NoticeLevel::Warn,
+                        message: message.clone(),
+                    });
+                    if let Some(owner) = s.orchestrator_id {
+                        self.queue_note(
+                            &owner,
+                            orchestrator::Note {
+                                text: format!(
+                                    "{}Worker {} ({}): {message}",
+                                    crate::prompts::aura_header("Worker resume failed"),
+                                    s.title,
+                                    s.id
+                                ),
+                                about: None,
+                            },
+                        );
+                    }
+                }
             }
         }
     }
@@ -253,12 +287,19 @@ impl Manager {
             state.stopped.insert(id.into());
             Ok(())
         })?;
-        Ok(!(busy
-            || s.archived
-            || self.paused(id)
-            || s.mode != SessionMode::Structured
-            || self.waiting_on_user(&s)
-            || !matches!(s.status, SessionStatus::Idle | SessionStatus::Error)))
+        if s.archived || s.mode != SessionMode::Structured {
+            bail!("The session is archived or in terminal mode.");
+        }
+        if self.paused(id) {
+            bail!("The session is paused.");
+        }
+        if self.waiting_on_user(&s) {
+            bail!("The session is waiting for user input.");
+        }
+        if busy || !matches!(s.status, SessionStatus::Idle | SessionStatus::Error) {
+            bail!("The session is no longer idle.");
+        }
+        Ok(true)
     }
 
     async fn resume_one(&self, plan: &str, id: &str, text: String) -> Result<bool> {
@@ -280,4 +321,13 @@ impl Manager {
         .await?;
         Ok(true)
     }
+}
+
+#[tokio::test]
+async fn corrupt_plans_do_not_block_startup() {
+    let store = Arc::new(MemoryStore::default());
+    store.save_feature_record(RECORDS, "plans", "{").unwrap();
+    let manager = Manager::new(store, vec![], None);
+    manager.restore().unwrap();
+    assert!(manager.resume_plans().is_empty());
 }

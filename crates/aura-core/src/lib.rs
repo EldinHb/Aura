@@ -27,6 +27,7 @@ pub mod test_support;
 pub mod themes;
 pub mod types;
 pub mod usage;
+pub mod usage_limits;
 pub mod which;
 
 pub use autonomy::{Autonomy, AutonomyLevel, Checkpoint};
@@ -56,4 +57,3 @@ pub fn new_id() -> String {
 pub fn now() -> chrono::DateTime<chrono::Utc> {
     chrono::Utc::now()
 }
-pub mod usage_limits;
