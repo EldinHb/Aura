@@ -1175,6 +1175,7 @@ mod tests {
             repo_root: "/src/app".into(),
             path: "/src/app/.aura-worktrees/x".into(),
             branch: "x".into(),
+            base_ref: None,
         });
         let usage = Usage {
             input_tokens: 100,

@@ -147,21 +147,59 @@ pub fn clean(cwd: &str, branches: &[String], prune_worktrees: bool) -> Result<Cl
 /// The default branch to measure merges against: the remote's HEAD, else a
 /// `main` or `master` that exists.
 fn default_base(root: &str) -> Option<String> {
-    if let Ok(head) = git(
-        root,
-        &[
-            "symbolic-ref",
-            "--quiet",
-            "--short",
-            "refs/remotes/origin/HEAD",
-        ],
-    ) {
-        return Some(head.trim().to_string());
+    default_base_ref(root).map(|reference| base_label(&reference).to_owned())
+}
+
+pub(crate) fn base_label(reference: &str) -> &str {
+    reference
+        .strip_prefix("refs/remotes/")
+        .or_else(|| reference.strip_prefix("refs/heads/"))
+        .unwrap_or(reference)
+}
+
+pub(crate) fn default_base_ref(root: &str) -> Option<String> {
+    let remotes = crate::freshness::remotes(root).ok()?;
+    let remote = remotes
+        .iter()
+        .find(|r| r.as_str() == "origin")
+        .or_else(|| (remotes.len() == 1).then(|| &remotes[0]));
+    let exists = |r: &str| {
+        git(
+            root,
+            &["rev-parse", "--verify", "--quiet", "--end-of-options", r],
+        )
+        .is_ok()
+    };
+    if let Some(remote) = remote {
+        let prefix = format!("refs/remotes/{remote}");
+        if let Ok(head) = git(
+            root,
+            &["symbolic-ref", "--quiet", &format!("{prefix}/HEAD")],
+        ) {
+            let head = head.trim();
+            if head.starts_with(&format!("{prefix}/")) && exists(head) {
+                return Some(head.to_owned());
+            }
+        }
+        if let Some(base) = [format!("{prefix}/main"), format!("{prefix}/master")]
+            .into_iter()
+            .find(|r| exists(r))
+        {
+            return Some(base);
+        }
     }
-    ["origin/main", "origin/master", "main", "master"]
+    ["refs/heads/main", "refs/heads/master"]
         .into_iter()
-        .find(|r| git(root, &["rev-parse", "--verify", "--quiet", r]).is_ok())
+        .find(|r| exists(r))
         .map(String::from)
+}
+
+pub(crate) fn default_branch_name<'a>(base: &'a str, remotes: &[String]) -> Option<&'a str> {
+    if let Some(local) = base.strip_prefix("refs/heads/") {
+        return Some(local);
+    }
+    let remote = crate::freshness::ref_remote(base, remotes)?;
+    base_label(base).strip_prefix(remote)?.strip_prefix('/')
 }
 
 /// Branches never offered for deletion: the default branch and every branch

@@ -129,10 +129,11 @@ const ACTIONS: { command: string; label: string }[] = [
   { command: "workspace.rename", label: "Rename workspace…" },
   { command: "workspace.delete", label: "Delete workspace…" },
   { command: "workers.cleanup", label: "Clean up worker sessions…" },
+  { command: "git.worktree-cleanup", label: "Clean up worktrees…" },
   { command: "workspace.new", label: "New workspace…" },
 ];
 
-/** The ⋯ menu: rename, delete, clean up workers, new workspace. */
+/** The ⋯ menu of workspace actions. */
 function ActionsMenu({ onClose }: { onClose: () => void }) {
   const only = useStore((s) => s.workspaces.length < 2);
   const remote = useStore((s) => s.computer !== LOCAL);

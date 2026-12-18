@@ -6,7 +6,7 @@ export type WorktreeOpts = {
  */
 branch: string, 
 /**
- * Base ref to branch from. Defaults to HEAD.
+ * Base ref to branch from. Defaults to HEAD's remote-tracking ref or HEAD.
  */
 base: string | null, 
 /**

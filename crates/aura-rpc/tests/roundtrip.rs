@@ -339,3 +339,238 @@ async fn workspaces_over_ws() {
     assert!(list.is_empty());
     let _ = server.shutdown.send(());
 }
+
+fn git_fixture(cwd: &std::path::Path, args: &[&str]) -> String {
+    let output = aura_core::process::output(
+        std::process::Command::new("git")
+            .arg("-C")
+            .arg(cwd)
+            .args(args),
+    )
+    .unwrap();
+    assert!(
+        output.status.success(),
+        "git {args:?}: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    String::from_utf8(output.stdout).unwrap().trim().to_owned()
+}
+
+#[tokio::test]
+async fn session_creation_and_update_use_the_tracked_base_without_overwriting_work() {
+    use std::{fs, path::Path};
+    let temp = tempfile::tempdir().unwrap();
+    let producer = temp.path().join("producer");
+    let local = temp.path().join("local");
+    fs::create_dir(&producer).unwrap();
+    git_fixture(&producer, &["init", "-q", "-b", "main"]);
+    git_fixture(&producer, &["config", "user.email", "test@example.com"]);
+    git_fixture(&producer, &["config", "user.name", "Test"]);
+    git_fixture(&producer, &["commit", "-qm", "base", "--allow-empty"]);
+    let old = git_fixture(&producer, &["rev-parse", "HEAD"]);
+    git_fixture(
+        temp.path(),
+        &[
+            "clone",
+            "-q",
+            "-o",
+            "upstream",
+            producer.to_str().unwrap(),
+            local.to_str().unwrap(),
+        ],
+    );
+    git_fixture(&local, &["config", "user.email", "test@example.com"]);
+    git_fixture(&local, &["config", "user.name", "Test"]);
+    git_fixture(&producer, &["commit", "-qm", "second", "--allow-empty"]);
+    let new = git_fixture(&producer, &["rev-parse", "HEAD"]);
+
+    let manager = Manager::new(
+        Arc::new(MemoryStore::default()),
+        vec![Arc::new(TerminalOnly)],
+        Some(Arc::new(aura_git::Git)),
+    );
+    let server = RpcServer::start(manager.clone(), &temp.path().join("daemon"), None)
+        .await
+        .unwrap();
+    let client = RpcClient::connect(server.info.port, &server.info.token)
+        .await
+        .unwrap();
+    let create = |worktree| {
+        client.call_as::<Session>(
+            "session.create",
+            json!({
+                "provider": "terminal", "cwd": local, "worktree": worktree,
+            }),
+        )
+    };
+    let implicit = create(json!({"branch": "implicit"})).await.unwrap();
+    assert_eq!(
+        git_fixture(Path::new(&implicit.cwd), &["rev-parse", "HEAD"]),
+        new
+    );
+
+    // The local checkout stays put even after the tracking ref advances.
+    let plain = create(serde_json::Value::Null).await.unwrap();
+    assert_eq!(git_fixture(&local, &["rev-parse", "upstream/main"]), new);
+    assert_eq!(git_fixture(&local, &["rev-parse", "HEAD"]), old);
+    let status = client
+        .call("git.session_base_status", json!({"id": plain.id}))
+        .await
+        .unwrap();
+    assert_eq!(status, json!({"upstream": "upstream/main", "behind": 1}));
+
+    let explicit = create(json!({"branch": "explicit", "base": "main"}))
+        .await
+        .unwrap();
+    let worktree = Path::new(&explicit.cwd);
+    assert_eq!(git_fixture(worktree, &["rev-parse", "HEAD"]), old);
+    let id = json!({"id": explicit.id});
+    assert_eq!(
+        client
+            .call("git.session_base_status", id.clone())
+            .await
+            .unwrap(),
+        json!({"upstream": "upstream/main", "behind": 1})
+    );
+
+    fs::write(worktree.join("keep.txt"), "keep").unwrap();
+    let err = client
+        .call("git.update_session_base", id.clone())
+        .await
+        .unwrap_err();
+    assert!(err.to_string().contains("untracked files"), "{err}");
+    assert_eq!(
+        fs::read_to_string(worktree.join("keep.txt")).unwrap(),
+        "keep"
+    );
+    assert_eq!(git_fixture(worktree, &["rev-parse", "HEAD"]), old);
+    fs::remove_file(worktree.join("keep.txt")).unwrap();
+
+    assert_eq!(
+        client
+            .call("git.update_session_base", id.clone())
+            .await
+            .unwrap(),
+        json!({"upstream": "upstream/main", "behind": 0})
+    );
+    assert_eq!(git_fixture(worktree, &["rev-parse", "HEAD"]), new);
+
+    git_fixture(&local, &["merge", "--ff-only", "upstream/main"]);
+    git_fixture(&local, &["commit", "-qm", "local-only", "--allow-empty"]);
+    let local_tip = git_fixture(&local, &["rev-parse", "HEAD"]);
+    let ahead = create(json!({"branch": "ahead"})).await.unwrap();
+    assert_eq!(
+        git_fixture(Path::new(&ahead.cwd), &["rev-parse", "HEAD"]),
+        local_tip
+    );
+    assert_eq!(
+        ahead.worktree.unwrap().base_ref.as_deref(),
+        Some("refs/remotes/upstream/main")
+    );
+
+    manager.shutdown().await;
+    client.call("daemon.shutdown", json!({})).await.unwrap();
+    server.wait().await;
+}
+
+#[tokio::test]
+async fn worktree_cleanup_rpc_rechecks_session_ownership_and_preserves_local_work() {
+    use std::{fs, path::Path};
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().join("repo");
+    fs::create_dir(&root).unwrap();
+    git_fixture(&root, &["init", "-q", "-b", "main"]);
+    git_fixture(&root, &["config", "user.email", "test@example.com"]);
+    git_fixture(&root, &["config", "user.name", "Test"]);
+    fs::write(root.join(".gitignore"), "cache/\n").unwrap();
+    git_fixture(&root, &["add", ".gitignore"]);
+    git_fixture(&root, &["commit", "-qm", "base", "--allow-empty"]);
+
+    let manager = Manager::new(
+        Arc::new(MemoryStore::default()),
+        vec![Arc::new(TerminalOnly)],
+        Some(Arc::new(aura_git::Git)),
+    );
+    let server = RpcServer::start(manager.clone(), &temp.path().join("daemon"), None)
+        .await
+        .unwrap();
+    let client = RpcClient::connect(server.info.port, &server.info.token)
+        .await
+        .unwrap();
+    let session: Session = client.call_as("session.create", json!({
+        "provider": "terminal", "cwd": root, "title": "Owner", "worktree": { "branch": "worker" },
+    })).await.unwrap();
+    let worktree = Path::new(&session.cwd);
+    let list = || client.call("git.worktree_cleanup_list", json!({"cwd": root}));
+    let remove = |request| {
+        client.call(
+            "git.worktree_cleanup_remove",
+            json!({"cwd": root, "worktree": request}),
+        )
+    };
+
+    let listing = list().await.unwrap();
+    assert_eq!(listing["entries"].as_array().unwrap().len(), 1);
+    let entry = &listing["entries"][0];
+    assert_eq!(entry["sessions"], json!(["Owner"]));
+    assert_eq!(entry["live_session"], true);
+    assert_eq!(entry["tree"]["merged"], true);
+    let mut request = json!({ "path": session.cwd, "branch": "worker", "head": entry["tree"]["head"],
+        "discard_changes": true, "delete_branch": true, "changed": 0, "untracked": 0, "ignored": 0 });
+    assert!(remove(request.clone())
+        .await
+        .unwrap_err()
+        .to_string()
+        .contains("in use"));
+    manager.set_archived(&session.id, true).await.unwrap();
+
+    fs::create_dir(worktree.join("cache")).unwrap();
+    fs::write(worktree.join("cache/data"), "keep").unwrap();
+    assert_eq!(list().await.unwrap()["entries"][0]["tree"]["ignored"], 1);
+    request["discard_changes"] = json!(false);
+    assert!(remove(request.clone())
+        .await
+        .unwrap_err()
+        .to_string()
+        .contains("ignored"));
+    assert!(worktree.join("cache/data").is_file());
+    request["ignored"] = json!(1);
+
+    fs::write(worktree.join("precious.txt"), "keep").unwrap();
+    assert_eq!(list().await.unwrap()["entries"][0]["tree"]["untracked"], 1);
+    request["discard_changes"] = json!(false);
+    assert!(remove(request.clone())
+        .await
+        .unwrap_err()
+        .to_string()
+        .contains("has changes"));
+    assert!(worktree.join("precious.txt").is_file());
+    request["untracked"] = json!(1);
+
+    git_fixture(worktree, &["commit", "-qm", "local work", "--allow-empty"]);
+    request["discard_changes"] = json!(true);
+    assert!(remove(request.clone())
+        .await
+        .unwrap_err()
+        .to_string()
+        .contains("changed"));
+    request["head"] = json!(git_fixture(worktree, &["rev-parse", "HEAD"]));
+    request["delete_branch"] = json!(false);
+    assert!(remove(request.clone())
+        .await
+        .unwrap_err()
+        .to_string()
+        .contains("Merge this worktree"));
+    assert!(worktree.join("precious.txt").is_file());
+
+    git_fixture(&root, &["merge", "--ff-only", "worker"]);
+    request["delete_branch"] = json!(true);
+    assert_eq!(
+        remove(request).await.unwrap(),
+        json!({"branch_deleted": true, "branch_error": null})
+    );
+    assert!(!worktree.exists());
+
+    client.call("daemon.shutdown", json!({})).await.unwrap();
+    server.wait().await;
+}

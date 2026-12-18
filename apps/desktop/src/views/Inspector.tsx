@@ -12,6 +12,7 @@ import { statusClass } from "../lib/sessionStatus";
 import { openWorkerThread } from "../state/workerThreads";
 import { FeatureSection } from "./FeatureSection";
 import { InspectorModSections } from "../mods/Slots";
+import { SessionBaseStatus } from "../components/SessionBaseStatus";
 
 function KV({ k, v, mono, title }: { k: string; v: React.ReactNode; mono?: boolean; title?: string }) {
   return (
@@ -211,6 +212,7 @@ export function Inspector({ sessionId }: { sessionId: string | null }) {
           {s.feature_owner && <FeatureSection s={s} />}
           <div className="inspector-section">
             <h4>Session</h4>
+            {!s.folderless && <SessionBaseStatus key={`${s.id}:${s.cwd}`} id={s.id} />}
             <div className="kv">
               <KV k="title" v={s.title} title={s.title} />
               <KV k="provider" v={<span className={clsx("chip", s.provider)}>{s.agent ?? s.provider}</span>} />

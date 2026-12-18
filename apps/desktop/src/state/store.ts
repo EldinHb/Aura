@@ -96,6 +96,7 @@ export type Dialog =
   | { kind: "workspace-gather" }
   /** Delete worker sessions: of one orchestrator, or of the active workspace (`scope`). */
   | { kind: "workers-cleanup"; orchestratorId?: string; scope?: "workspace" | "all" }
+  | { kind: "worktree-cleanup"; cwd?: string }
   | { kind: "image"; caption: string; preview: string | null; load?: () => Promise<Blob> }
   | { kind: "help" };
 

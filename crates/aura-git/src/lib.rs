@@ -8,8 +8,10 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 pub mod cleanup;
+pub mod freshness;
 pub mod ops;
 pub mod safe;
+pub mod worktree_cleanup;
 
 const WORKTREES_DIR: &str = ".aura-worktrees";
 
@@ -104,12 +106,23 @@ fn ensure_excluded(root: &str) -> Result<()> {
 
 pub struct Git;
 
+#[async_trait::async_trait]
 impl WorktreeBackend for Git {
+    async fn refresh(&self, cwd: &str, worktree: Option<&WorktreeOpts>) -> Result<()> {
+        freshness::refresh(cwd, worktree).await
+    }
+
     fn create(&self, cwd: &str, opts: &WorktreeOpts) -> Result<WorktreeInfo> {
         let root =
             ops::repo_root(cwd)?.ok_or_else(|| anyhow!("{cwd} is not inside a git repository"))?;
+        let repo_root = ops::main_repo_root(&root)?.unwrap_or_else(|| root.clone());
+        git(
+            &root,
+            &["check-ref-format", &format!("refs/heads/{}", opts.branch)],
+        )?;
+        let existing = branch_exists(&root, &opts.branch);
         let path = match &opts.path {
-            Some(p) => PathBuf::from(p),
+            Some(p) => Path::new(&root).join(p),
             None => PathBuf::from(&root)
                 .join(WORKTREES_DIR)
                 .join(opts.branch.replace('/', "-")),
@@ -118,28 +131,38 @@ impl WorktreeBackend for Git {
             std::fs::create_dir_all(parent)?;
         }
         let path_str = path.to_string_lossy().to_string();
-        if branch_exists(&root, &opts.branch) {
-            git(&root, &["worktree", "add", &path_str, &opts.branch])?;
-        } else {
-            let base = opts.base.as_deref().unwrap_or("HEAD");
-            git(
-                &root,
-                &["worktree", "add", "-b", &opts.branch, &path_str, base],
-            )?;
-        }
         ensure_excluded(&root)?;
+        let base_ref = if existing {
+            git(&root, &["worktree", "add", "--", &path_str, &opts.branch])?;
+            freshness::upstream(&root, &format!("refs/heads/{}", opts.branch))
+        } else {
+            let (base, base_ref) = freshness::creation_base(&root, opts.base.as_deref())?;
+            let mut args = vec!["worktree", "add"];
+            // A feature branch created from a fetched base should have its own
+            // upstream when it is published. Explicit bases retain Git's setup.
+            if opts.base.is_none() {
+                args.push("--no-track");
+            }
+            args.extend([
+                "-b",
+                &opts.branch,
+                "--",
+                &path_str,
+                opts.base.as_deref().unwrap_or(&base),
+            ]);
+            git(&root, &args)?;
+            Some(base_ref)
+        };
         Ok(WorktreeInfo {
-            repo_root: root,
+            repo_root,
             path: canonical(&path),
             branch: opts.branch.clone(),
+            base_ref,
         })
     }
 
     fn remove(&self, info: &WorktreeInfo) -> Result<()> {
-        match git(
-            &info.repo_root,
-            &["worktree", "remove", "--force", &info.path],
-        ) {
+        match git(&info.repo_root, &["worktree", "remove", "--", &info.path]) {
             Ok(_) => Ok(()),
             Err(e) => {
                 let msg = e.to_string();
@@ -223,6 +246,63 @@ mod tests {
         assert_eq!(ops::current_branch(&info.path).unwrap(), "existing");
         let branches = ops::branches(&cwd).unwrap();
         assert_eq!(branches.iter().filter(|b| *b == "existing").count(), 1);
+    }
+
+    #[test]
+    fn cleanup_protects_nested_worktrees_even_when_discarding_changes() {
+        let dir = repo();
+        let cwd = dir.path().to_str().unwrap();
+        let parent = Git
+            .create(
+                cwd,
+                &WorktreeOpts {
+                    branch: "parent".into(),
+                    base: None,
+                    path: None,
+                },
+            )
+            .unwrap();
+        let before = worktree_cleanup::list(cwd, &[])
+            .unwrap()
+            .worktrees
+            .remove(0);
+        assert!(before.blocker.is_none());
+
+        // A manually registered tree also needs protection, even though Aura
+        // doesn't offer it for cleanup.
+        let nested = Path::new(&parent.path).join("manual");
+        git(
+            cwd,
+            &["worktree", "add", "-qb", "nested", nested.to_str().unwrap()],
+        )
+        .unwrap();
+        std::fs::write(nested.join("draft"), "uncommitted work").unwrap();
+        let after = worktree_cleanup::list(cwd, &[]).unwrap();
+        let blocker = "Contains the worktree `nested`. Remove it first.";
+        assert_eq!(after.worktrees.len(), 1);
+        let parent = after.worktrees.into_iter().next().unwrap();
+        assert_eq!(parent.blocker.as_deref(), Some(blocker));
+
+        let request = worktree_cleanup::WorktreeRemoval {
+            path: parent.path,
+            branch: parent.branch,
+            head: parent.head,
+            discard_changes: true,
+            delete_branch: false,
+            changed: parent.changed,
+            untracked: parent.untracked,
+            ignored: parent.ignored,
+        };
+        assert_eq!(
+            worktree_cleanup::remove(cwd, &request, &[])
+                .unwrap_err()
+                .to_string(),
+            blocker
+        );
+        assert_eq!(
+            std::fs::read_to_string(nested.join("draft")).unwrap(),
+            "uncommitted work"
+        );
     }
 
     #[test]

@@ -2447,6 +2447,7 @@ impl WorktreeBackend for Worktrees {
             repo_root: cwd.into(),
             path,
             branch: opts.branch.clone(),
+            base_ref: None,
         })
     }
     fn remove(&self, info: &WorktreeInfo) -> anyhow::Result<()> {
