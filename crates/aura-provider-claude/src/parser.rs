@@ -831,15 +831,17 @@ impl Parser {
             .or(reported.as_deref())
             .unwrap_or(result);
         // A successful result repeats the agent's last message. It can be
-        // discussing a limit. Only the exact legacy sentinel stands alone.
-        let sentinel = result
-            .strip_prefix("Claude AI usage limit reached|")
-            .is_some_and(|stamp| {
-                stamp.bytes().all(|b| b.is_ascii_digit())
-                    && stamp
-                        .parse::<i64>()
-                        .is_ok_and(|t| t > 0 && chrono::DateTime::from_timestamp(t, 0).is_some())
-            });
+        // discussing a limit, or be nothing but the legacy sentinel: that one
+        // counts only in an error result or after a rejected rate limit.
+        let sentinel = (is_error || info.is_some())
+            && result
+                .strip_prefix("Claude AI usage limit reached|")
+                .is_some_and(|stamp| {
+                    stamp.bytes().all(|b| b.is_ascii_digit())
+                        && stamp.parse::<i64>().is_ok_and(|t| {
+                            t > 0 && chrono::DateTime::from_timestamp(t, 0).is_some()
+                        })
+                });
         let literal = sentinel
             || ((info.is_some() || !self.agent_output)
                 && raw.len() < 240
@@ -1757,18 +1759,24 @@ fn claude_rejected_window_beats_message_but_warnings_do_not_stop_work() {
 
 #[test]
 fn successful_result_does_not_mistake_agent_text_for_a_limit() {
-    for (text, expected) in [
-        ("You've hit your session limit · resets 3pm", false),
-        ("5-hour limit reached ∙ resets 3pm", false),
-        ("Claude AI usage limit reached|4102444800 example", false),
-        ("Claude AI usage limit reached|4102444800", true),
+    for (text, is_error, expected) in [
+        ("You've hit your session limit · resets 3pm", false, false),
+        ("5-hour limit reached ∙ resets 3pm", false, false),
+        (
+            "Claude AI usage limit reached|4102444800 example",
+            false,
+            false,
+        ),
+        // An agent whose whole reply is the sentinel.
+        ("Claude AI usage limit reached|4102444800", false, false),
+        ("Claude AI usage limit reached|4102444800", true, true),
     ] {
         let mut p = Parser::new("s");
         p.start_turn("show examples");
         p.handle_line(
             &json!({"type":"assistant","message":{"content":[{"type":"text","text":text}]}}),
         );
-        let events = p.handle_line(&json!({"type":"result","is_error":false,"result":text}));
+        let events = p.handle_line(&json!({"type":"result","is_error":is_error,"result":text}));
         assert_eq!(
             events
                 .iter()
