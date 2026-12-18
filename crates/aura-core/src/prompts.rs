@@ -447,6 +447,17 @@ pub struct EffectivePrompt {
     pub new_conversation: bool,
 }
 
+/// The system prompt an agent was handed, with the model and effort it was
+/// filled in with.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct DeliveredPrompt {
+    pub text: String,
+    #[serde(default)]
+    pub model: Option<String>,
+    #[serde(default)]
+    pub effort: Option<String>,
+}
+
 /// The parts joined with blank lines, as the agent gets them.
 pub fn join(parts: &[PromptPart]) -> String {
     parts

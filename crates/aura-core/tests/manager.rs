@@ -3807,6 +3807,33 @@ async fn the_effective_prompt_is_what_the_agent_starts_with() {
     assert!(e.pending && e.text.ends_with("New rule"), "{e:?}");
 }
 
+/// An alias the agent reports by its full id once it runs is no change to
+/// the prompt it was handed.
+#[tokio::test]
+async fn a_model_alias_resolving_to_its_full_id_leaves_the_prompt_current() {
+    let (m, knobs) = setup_with_knobs();
+    let dir = tempfile::tempdir().unwrap();
+    let s = m
+        .create_session(CreateSessionOpts {
+            provider: ProviderKind::Claude,
+            cwd: dir.path().to_string_lossy().to_string(),
+            model: Some("haiku".into()),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    let sink = knobs.lock().sink.clone().unwrap();
+    sink.send(Event::SettingChanged {
+        session_id: s.id.clone(),
+        setting: Setting::Model("claude-haiku-5-5".into()),
+    })
+    .unwrap();
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    let e = m.effective_prompt(&s.id).unwrap();
+    assert!(e.text.contains("claude-haiku-5-5"), "{}", e.text);
+    assert!(!e.pending && !e.new_conversation, "{e:?}");
+}
+
 /// An agent that resumes its conversation keeps the prompt it began with:
 /// the new one is pending, for a new conversation.
 #[tokio::test]

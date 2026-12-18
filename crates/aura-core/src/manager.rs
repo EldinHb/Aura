@@ -79,9 +79,10 @@ struct Runtime {
     /// of an older one (a process stopped while a new one started) are
     /// dropped: its exit must not clear the new driver or its state.
     generation: u64,
-    /// The system prompt the session's agent was last handed. An agent that
-    /// resumed a conversation keeps the one that conversation began with.
-    started_with: Option<String>,
+    /// The system prompt the session's agent was last handed, with the
+    /// model and effort it was filled in with. An agent that resumed a
+    /// conversation keeps the one that conversation began with.
+    delivered: Option<crate::prompts::DeliveredPrompt>,
     /// The agent in `driver` resumed a conversation and was not handed the
     /// system prompt (see `Driver::got_instructions`).
     kept_prompt: bool,
@@ -738,13 +739,25 @@ impl Manager {
         let parts = self.prompt_parts(&s)?;
         let text = crate::prompts::join(&parts);
         // Whether the running agent has another prompt, and whether it kept
-        // its conversation's.
-        let (pending, new_conversation) = match self.inner.runtimes.lock().get(id) {
+        // its conversation's. Compared with the prompt filled in with the
+        // model and effort it was delivered with: an alias the agent later
+        // reports by its full id is no change.
+        let running = match self.inner.runtimes.lock().get(id) {
             Some(rt) if s.mode == SessionMode::Structured && rt.driver.is_some() => {
-                let other = rt.started_with.as_deref() != Some(text.as_str());
-                (other, other && rt.kept_prompt)
+                Some((rt.delivered.clone(), rt.kept_prompt))
             }
-            _ => (false, false),
+            _ => None,
+        };
+        let (pending, new_conversation) = match running {
+            Some((Some(d), kept)) => {
+                let mut then = s.clone();
+                then.model = d.model.clone();
+                then.effort = d.effort.clone();
+                let other = crate::prompts::join(&self.prompt_parts(&then)?) != d.text;
+                (other, other && kept)
+            }
+            Some((None, kept)) => (true, kept),
+            None => (false, false),
         };
         Ok(crate::prompts::EffectivePrompt {
             parts,
@@ -2024,7 +2037,13 @@ impl Manager {
                     rt.driver = Some(driver.clone());
                     rt.kept_prompt = !driver.got_instructions();
                     if !rt.kept_prompt {
-                        rt.started_with = s.instructions.clone();
+                        rt.delivered = s.instructions.clone().map(|text| {
+                            crate::prompts::DeliveredPrompt {
+                                text,
+                                model: s.model.clone(),
+                                effort: s.effort.clone(),
+                            }
+                        });
                     }
                     Ok(())
                 }
