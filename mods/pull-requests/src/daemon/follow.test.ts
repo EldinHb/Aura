@@ -405,6 +405,8 @@ describe("review follow-ups", () => {
       throw new Error("agent is gone");
     };
     await svc.editPending("s1", () => [{ repo: "o/r", number: 1, title: "PR", url: URL1, items: [activity("conversation", row(5, "bob", "Hi"), "")] }]);
+    // As a poll left it: the PR goes to s1.
+    svc.routes = new Map([["o/r#1", { to: session("s1"), unsettled: false }]]);
     await svc.flush("s1");
     const handled: any = host.record.emitted.find((e) => e.name === "follows.handled")!.payload;
     expect(handled.status).toBe("failed");
@@ -681,6 +683,66 @@ describe("PR follow-ups beyond reviews", () => {
     expect(again.follows.get("o/r#1")!.unsent).toBeNull();
     await again.poll();
     expect(host.record.sent.length, "once").toBe(1);
+  });
+
+  it("decide nothing for a stored event while its repository's branch PRs are not settled", async () => {
+    const { world, gh, host, svc } = fake();
+    host.api.git.remotes = async () => [{ name: "origin", url: "git@github.com:o/r.git" }];
+    host.api.git.currentBranch = async () => "feature";
+    host.state.sessions = [session("plain", { cwd: "/repo" })];
+    await svc.poll();
+    world.reviews.push(review(2, "alice", "CHANGES_REQUESTED", "Rename this"));
+    await check(svc, known(svc)); // Stored with the baseline; the daemon stops.
+    const again = new FollowService(host.api, gh, svc.lib, new Links(host.api), new Tasks());
+    await again.load();
+    gh.pace = async (ms) => ms * 4; // The shared pacing is slowed: no branch lookups.
+    await again.poll();
+    expect(host.record.sent).toEqual([]);
+    expect(again.follows.get("o/r#1")!.unsent).not.toBeNull();
+    gh.pace = async (ms) => ms;
+    await again.poll();
+    expect(host.record.sent.map((m) => m.id)).toEqual(["plain"]);
+    expect(again.follows.get("o/r#1")!.unsent).toBeNull();
+  });
+
+  it("keep a found event stored until its queue is written", async () => {
+    const { world, host, links, svc } = fake();
+    host.state.sessions = [session("s1")];
+    links.prs.s1 = [URL1];
+    await svc.poll();
+    const queues = host.collections.get("pr-follow-pending")!;
+    const set = queues.set.bind(queues);
+    let full = true;
+    queues.set = (k: string, v: unknown) => {
+      if (full) throw new Error("disk full");
+      return set(k, v);
+    };
+    world.reviews.push(review(2, "alice", "CHANGES_REQUESTED", "Rename this"));
+    await svc.poll();
+    expect(host.record.sent).toEqual([]);
+    expect([svc.pending.size, known(svc)!.unsent?.items.length]).toEqual([0, 1]);
+    full = false;
+    await svc.poll();
+    await svc.poll();
+    expect(host.record.sent.length).toBe(1);
+    expect(known(svc)!.unsent).toBeNull();
+  });
+
+  it("check what waits against the routing now before it goes", async () => {
+    const { world, host, links, svc } = fake();
+    host.state.sessions = [session("s1")];
+    links.prs.s1 = [URL1];
+    await svc.poll();
+    host.state.busy.add("s1");
+    world.reviews.push(review(2, "alice", "CHANGES_REQUESTED", "Rename this"));
+    await svc.poll();
+    expect(svc.pending.size).toBe(1);
+    // Follow-ups turned off meanwhile: once free, the session gets nothing.
+    links.muted.add("s1");
+    host.state.busy.delete("s1");
+    await svc.poll();
+    expect([host.record.sent.length, svc.pending.size]).toEqual([0, 0]);
+    expect(svc.feed.get("o/r#1")!.entries.at(-1)!.reason).toMatch(/No session follows it any more/);
   });
 
   it("give a failing Actions job's log tail, without colour codes, capped", async () => {

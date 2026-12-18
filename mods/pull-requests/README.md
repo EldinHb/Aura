@@ -131,13 +131,23 @@ a poller in the daemon detects it, and only the message it delivers wakes an age
   comments, conversation, the head commit's checks rollup (first 100 contexts, with each check
   run's suite app, repository and commit), mergeability and the latest 50 timeline events of
   the types listed in `TIMELINE_TYPES`, older pages read back (up to 10) until an event seen
-  before shows. A PR is due when a notification says it changed, else every 5 minutes; a closed
+  before shows; only the events after the newest one seen before count. A PR is due when a notification says it changed, else every 5 minutes; a closed
   one every 30, a merged one never. The first look that collects a PR's activity (`baselined`;
   a PR read before only for its author, nobody working on it, is not) and the first look at a
   part a record from an older version did not keep only record where things stand.
 * **Nothing lost.** What a look finds is stored in the PR's record (`unsent`) in the same write
-  as the watermarks that pass it; the failing checks' logs are read and it is queued or noted
-  after, then cleared. A restart in between hands it over at the next poll.
+  as the watermarks that pass it. Then the failing checks' logs are read and it is queued or
+  noted (written to storage), or found to go to no session; only after that is it cleared, the
+  record written before memory changes. While a folder could not settle its branch PR in the
+  PR's repository (a lookup put off by the pacing, or one that failed) nothing is decided for
+  the PR: it waits for a later poll. A failed queue write rejects, is undone in memory and leaves
+  the event stored; a restart in between hands it over at the next poll.
+* **Routing checked again.** Before a hand-over goes out, each PR in it is checked against the
+  routing of the last poll: a PR the session no longer takes (its branch moved on, the PR was
+  unlinked, follow-ups were turned off) goes to the session that takes it now, or is dropped
+  with the reason in the feed; one whose routing is not settled waits. Nothing goes before a
+  first poll worked the routing out. A newer checks outcome, a merge or a close drops what it
+  makes stale from every session's queues, whichever session it went to.
 * **What is told.** New reviews (not a comment-only one without words), inline comments and
   conversation comments; checks passing or failing (GitHub's rollup turning SUCCESS, or
   FAILURE/ERROR: every change on a head commit, not while they run; the last outcome of the
@@ -150,10 +160,13 @@ a poller in the daemon detects it, and only the message it delivers wakes an age
   force-pushes; review requested, removed or dismissed; merged (the close the merge makes, at
   the same moment by the same account, is not told again), closed, reopened, converted to
   draft, ready for review. Reviews and comments by the user's own account are skipped (agents
-  post as the user), and so are bots' conversation comments. Pushes the session's own folder
-  made (its reflogs' `update by push` entries hold the branch head they left, whoever authored
-  the commits) and pushes and state changes by the user's own account are only ever noted
-  quietly, whatever the rules; checks follow the rules whoever triggered them.
+  post as the user), and so are bots' conversation comments. The commits the session's folder
+  pushed (each `update by push` entry since the previous read in the reflog of the PR head's
+  remote-tracking ref, `refs/remotes/<remote>/<head branch>`, is one push; the commits between
+  the ref before and after it are its own, whoever authored them, and any other commit is
+  someone else's), force-pushes GitHub says the user's account made, and pushes and state
+  changes by the user's own account are only ever noted quietly, whatever the rules; checks
+  follow the rules whoever triggered them.
 * **Wake or note.** Each item falls in a group of `WAKE_EVENTS` (`@aura/github-client`). The
   session's own rule (the github mod's links dialog, `links.wake`), else the `followRules`
   setting (`group=wake|quiet` entries, Settings › Pull requests), else Aura's default decides

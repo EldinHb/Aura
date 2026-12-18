@@ -70,7 +70,7 @@ const HEAD =
 
 function fragment(): string {
   return (
-    "fragment pull on PullRequest{id number title url state isDraft mergeable baseRefName headRefOid updatedAt author{login} " +
+    "fragment pull on PullRequest{id number title url state isDraft mergeable baseRefName headRefName headRefOid headRepository{nameWithOwner} updatedAt author{login} " +
     "reviews(last:50){pageInfo{hasPreviousPage startCursor} nodes{...review}} " +
     "comments(last:50){pageInfo{hasPreviousPage startCursor} nodes{...comment}} " +
     `${HEAD} ${EVENTS} ` +
