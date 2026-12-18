@@ -2,7 +2,7 @@ use anyhow::{bail, Result};
 use aura_core::Manager;
 use aura_git::freshness::{self, BaseStatus};
 use aura_git::worktree_cleanup::{
-    self, WorktreeCleanupRow, WorktreeRemoval, WorktreeRemovalResult,
+    self, MergedPr, WorktreeCleanupRow, WorktreeRemoval, WorktreeRemovalResult,
 };
 use serde::Serialize;
 use std::path::{Path, PathBuf};
@@ -32,10 +32,32 @@ fn known_worktrees(manager: &Manager) -> Vec<String> {
         .collect()
 }
 
+/// Worktrees of sessions with a merged pull request (as pr-status reported
+/// it), so a squash-merged one counts as merged.
+fn merged_prs(manager: &Manager) -> Vec<MergedPr> {
+    manager
+        .list_sessions()
+        .into_iter()
+        .filter_map(|s| {
+            let path = s.worktree?.path;
+            let pr = s
+                .prs
+                .into_iter()
+                .filter(|p| p.state == aura_core::PrState::Merged)
+                .max_by_key(|p| p.checked_at)?;
+            Some(MergedPr {
+                path,
+                head_sha: pr.head_sha,
+            })
+        })
+        .collect()
+}
+
 pub(crate) async fn list(manager: &Manager, cwd: String) -> Result<WorktreeCleanupListing> {
     let manager = manager.clone();
     tokio::task::spawn_blocking(move || {
-        let report = worktree_cleanup::list(&cwd, &known_worktrees(&manager))?;
+        let report =
+            worktree_cleanup::list(&cwd, &known_worktrees(&manager), &merged_prs(&manager))?;
         let entries = report
             .worktrees
             .into_iter()
@@ -69,7 +91,12 @@ pub(crate) async fn remove(
     let path = PathBuf::from(&request.path);
     manager
         .with_unused_worktree(&path, move || {
-            worktree_cleanup::remove(&cwd, &request, &known_worktrees(&owner))
+            worktree_cleanup::remove(
+                &cwd,
+                &request,
+                &known_worktrees(&owner),
+                &merged_prs(&owner),
+            )
         })
         .await
 }

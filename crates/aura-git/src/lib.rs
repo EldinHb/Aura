@@ -282,6 +282,74 @@ mod tests {
     }
 
     #[test]
+    fn a_squash_merged_worktree_can_be_cleaned_up_with_its_branch() {
+        let dir = repo();
+        let cwd = dir.path().to_str().unwrap();
+        // An origin, so main is the known base.
+        let origin = tempfile::tempdir().unwrap();
+        let origin_path = origin.path().to_str().unwrap();
+        git(origin_path, &["init", "-q", "--bare"]).unwrap();
+        git(cwd, &["remote", "add", "origin", origin_path]).unwrap();
+        git(cwd, &["push", "-q", "origin", "main"]).unwrap();
+        git(cwd, &["fetch", "-q", "origin"]).unwrap();
+        let tree = Git
+            .create(
+                cwd,
+                &WorktreeOpts {
+                    branch: "feat/squashed".into(),
+                    base: None,
+                    path: None,
+                },
+            )
+            .unwrap();
+        git(&tree.path, &["commit", "-q", "--allow-empty", "-m", "work"]).unwrap();
+        let head = git(&tree.path, &["rev-parse", "HEAD"])
+            .unwrap()
+            .trim()
+            .to_string();
+        let listed = |merged: &[worktree_cleanup::MergedPr]| {
+            worktree_cleanup::list(cwd, &[], merged)
+                .unwrap()
+                .worktrees
+                .remove(0)
+        };
+        // Its commits are not in main: not merged, as git sees it.
+        assert!(!listed(&[]).squash_merged);
+        assert_eq!(listed(&[]).merged, Some(false));
+        // Its PR was squash-merged at this head: merged, and nothing blocks removal.
+        let merged = [worktree_cleanup::MergedPr {
+            path: tree.path.clone(),
+            head_sha: Some(head),
+        }];
+        let row = listed(&merged);
+        assert_eq!(
+            (row.squash_merged, row.merged, row.blocker.as_deref()),
+            (true, Some(true), None)
+        );
+        // A PR merged at another head (the branch moved on since) is not this tree's.
+        let moved = [worktree_cleanup::MergedPr {
+            path: tree.path.clone(),
+            head_sha: Some("0".repeat(40)),
+        }];
+        assert!(!listed(&moved).squash_merged);
+        let request = worktree_cleanup::WorktreeRemoval {
+            path: row.path,
+            branch: row.branch,
+            head: row.head,
+            discard_changes: false,
+            delete_branch: row.can_delete_branch,
+            changed: row.changed,
+            untracked: row.untracked,
+            ignored: row.ignored,
+        };
+        assert!(row.can_delete_branch);
+        let done = worktree_cleanup::remove(cwd, &request, &[], &merged).unwrap();
+        assert!(!Path::new(&tree.path).exists());
+        assert!(done.branch_deleted, "{:?}", done.branch_error);
+        assert!(!branch_exists(cwd, "feat/squashed"));
+    }
+
+    #[test]
     fn cleanup_protects_nested_worktrees_even_when_discarding_changes() {
         let dir = repo();
         let cwd = dir.path().to_str().unwrap();
@@ -295,7 +363,7 @@ mod tests {
                 },
             )
             .unwrap();
-        let before = worktree_cleanup::list(cwd, &[])
+        let before = worktree_cleanup::list(cwd, &[], &[])
             .unwrap()
             .worktrees
             .remove(0);
@@ -310,7 +378,7 @@ mod tests {
         )
         .unwrap();
         std::fs::write(nested.join("draft"), "uncommitted work").unwrap();
-        let after = worktree_cleanup::list(cwd, &[]).unwrap();
+        let after = worktree_cleanup::list(cwd, &[], &[]).unwrap();
         let blocker = "Contains the worktree `nested`. Remove it first.";
         assert_eq!(after.worktrees.len(), 2);
         let (parent, inner): (Vec<_>, Vec<_>) = after
@@ -332,7 +400,7 @@ mod tests {
             ignored: parent.ignored,
         };
         assert_eq!(
-            worktree_cleanup::remove(cwd, &request, &[])
+            worktree_cleanup::remove(cwd, &request, &[], &[])
                 .unwrap_err()
                 .to_string(),
             blocker

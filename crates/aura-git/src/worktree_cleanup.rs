@@ -17,6 +17,11 @@ pub struct WorktreeCleanupRow {
     pub branch: Option<String>,
     pub head: Option<String>,
     pub merged: Option<bool>,
+    /// Merged without its commits reaching the base: its pull request was
+    /// squash-merged (Aura was told so), or its upstream branch is gone.
+    /// `merged` is then true; shown as "merged (squash)".
+    #[ts(as = "Option<bool>", optional)]
+    pub squash_merged: bool,
     pub can_delete_branch: bool,
     pub changed: Option<u32>,
     pub untracked: Option<u32>,
@@ -96,6 +101,27 @@ fn registered(cwd: &str, known: &[String]) -> Result<RegisteredWorktrees> {
     })
 }
 
+/// A worktree whose session's pull request merged, as a mod reported it:
+/// the worktree's path and the PR's head commit, if known.
+#[derive(Debug, Clone, PartialEq)]
+pub struct MergedPr {
+    pub path: String,
+    pub head_sha: Option<String>,
+}
+
+/// Whether `branch`'s upstream was deleted (`[gone]`), as after a merged PR.
+fn upstream_gone(root: &str, branch: &str) -> bool {
+    git(
+        root,
+        &[
+            "for-each-ref",
+            "--format=%(upstream:track)",
+            &format!("refs/heads/{branch}"),
+        ],
+    )
+    .is_ok_and(|t| t.trim() == "[gone]")
+}
+
 fn is_merged(root: &str, base: &str, head: &str) -> Result<bool> {
     Ok(git(
         root,
@@ -112,12 +138,28 @@ fn row(
     tree: ops::Worktree,
     locked: bool,
     registered: &[(ops::Worktree, bool)],
+    merged_prs: &[MergedPr],
 ) -> Result<WorktreeCleanupRow> {
     let head = tree.head.filter(|h| h.bytes().any(|c| c != b'0'));
-    let merged = base
+    let mut merged = base
         .zip(head.as_deref())
         .map(|(base, head)| is_merged(root, base, head))
         .transpose()?;
+    // Squash merges leave the branch's commits out of the base (bug 1).
+    let squash_merged = merged != Some(true)
+        && head.is_some()
+        && (merged_prs.iter().any(|m| {
+            m.path == tree.path
+                && m.head_sha
+                    .as_deref()
+                    .is_none_or(|h| Some(h) == head.as_deref())
+        }) || tree
+            .branch
+            .as_deref()
+            .is_some_and(|b| upstream_gone(root, b)));
+    if squash_merged {
+        merged = Some(true);
+    }
     let can_delete_branch = merged == Some(true)
         && tree
             .branch
@@ -203,6 +245,7 @@ fn row(
         branch: tree.branch,
         head,
         merged,
+        squash_merged,
         can_delete_branch,
         changed,
         untracked,
@@ -213,7 +256,7 @@ fn row(
     })
 }
 
-pub fn list(cwd: &str, known: &[String]) -> Result<WorktreeCleanupReport> {
+pub fn list(cwd: &str, known: &[String], merged_prs: &[MergedPr]) -> Result<WorktreeCleanupReport> {
     let RegisteredWorktrees { root, aura, all } = registered(cwd, known)?;
     let base = default_base_ref(&root);
     let remotes = remotes(&root)?;
@@ -222,7 +265,17 @@ pub fn list(cwd: &str, known: &[String]) -> Result<WorktreeCleanupReport> {
         .and_then(|b| default_branch_name(b, &remotes));
     let worktrees = aura
         .into_iter()
-        .map(|(tree, locked)| row(&root, base.as_deref(), default_branch, tree, locked, &all))
+        .map(|(tree, locked)| {
+            row(
+                &root,
+                base.as_deref(),
+                default_branch,
+                tree,
+                locked,
+                &all,
+                merged_prs,
+            )
+        })
         .collect::<Result<_>>()?;
     Ok(WorktreeCleanupReport {
         root,
@@ -236,6 +289,7 @@ pub fn remove(
     cwd: &str,
     request: &WorktreeRemoval,
     known: &[String],
+    merged_prs: &[MergedPr],
 ) -> Result<WorktreeRemovalResult> {
     let RegisteredWorktrees { root, aura, all } = registered(cwd, known)?;
     let (tree, locked) = aura
@@ -247,7 +301,15 @@ pub fn remove(
     let default_branch = base
         .as_deref()
         .and_then(|b| default_branch_name(b, &remotes));
-    let current = row(&root, base.as_deref(), default_branch, tree, locked, &all)?;
+    let current = row(
+        &root,
+        base.as_deref(),
+        default_branch,
+        tree,
+        locked,
+        &all,
+        merged_prs,
+    )?;
     if current.head != request.head || current.branch != request.branch {
         bail!("The worktree's branch or commit changed. Refresh the list before removing it.");
     }
@@ -291,10 +353,15 @@ pub fn remove(
     let branch_result = branch_to_delete.map(|(base, branch)| -> Result<()> {
         let reference = format!("refs/heads/{branch}");
         let tip = git(&root, &["rev-parse", "--verify", &reference])?;
-        if Some(tip.trim()) != current.head.as_deref() || !is_merged(&root, base, tip.trim())? {
+        if Some(tip.trim()) != current.head.as_deref()
+            || !(current.squash_merged || is_merged(&root, base, tip.trim())?)
+        {
             bail!("The branch changed during removal");
         }
-        git(&root, &["branch", "-d", "--", branch])?;
+        // A squash-merged branch is not merged as git sees it: deleted at
+        // the tip that was checked above.
+        let flag = if current.squash_merged { "-D" } else { "-d" };
+        git(&root, &["branch", flag, "--", branch])?;
         Ok(())
     });
     Ok(WorktreeRemovalResult {
