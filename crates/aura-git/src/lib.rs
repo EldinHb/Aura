@@ -133,6 +133,10 @@ impl WorktreeBackend for Git {
         )
     }
 
+    fn github_repo(&self, cwd: &str) -> Option<String> {
+        ops::github_repo(cwd).ok().flatten()
+    }
+
     fn commits_between(&self, cwd: &str, from: &str, to: &str) -> Option<u32> {
         git(cwd, &["rev-list", "--count", &format!("{from}..{to}")])
             .ok()?
@@ -362,13 +366,17 @@ mod tests {
 
         // Every commit patch-equivalent in the base (cherry-picked there): merged.
         let (b, head) = tree("feat/b");
+        // Main moved on first, so the copy is a different commit.
+        git(cwd, &["commit", "-q", "--allow-empty", "-m", "elsewhere"]).unwrap();
         git(cwd, &["cherry-pick", &head]).unwrap();
         git(cwd, &["push", "-q", "origin", "main"]).unwrap();
         git(cwd, &["fetch", "-q", "origin"]).unwrap();
         let r = row(&b.path, &[]);
         assert_eq!((r.squash_merged, r.merged), (true, Some(true)));
         // One more commit of its own: not any more.
-        git(&b.path, &["commit", "-q", "--allow-empty", "-m", "more"]).unwrap();
+        std::fs::write(Path::new(&b.path).join("more"), "more\n").unwrap();
+        git(&b.path, &["add", "-A"]).unwrap();
+        git(&b.path, &["commit", "-q", "-m", "more"]).unwrap();
         assert!(!row(&b.path, &[]).squash_merged);
     }
 
