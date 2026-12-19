@@ -481,11 +481,16 @@ pub const SHIMS: &[(&str, &str)] = &[
          exec AURA airlock exec -- gh \"$@\"\n",
     ),
 ];
+/// On Windows the shims are `aura.exe` itself, linked or copied under these
+/// names: it knows from its own name to act as one, so the arguments never
+/// pass through cmd (whose `%*` mangles `^`, `%` and `&`).
 #[cfg(windows)]
-pub const SHIMS: &[(&str, &str)] = &[
-    ("git.cmd", "@echo off\r\nAURA airlock exec -- git %*\r\n"),
-    ("gh.cmd", "@echo off\r\nAURA airlock exec -- gh %*\r\n"),
-];
+pub const SHIMS: &[(&str, &str)] = &[];
+#[cfg(windows)]
+pub const EXE_SHIMS: &[&str] = &["git.exe", "gh.exe"];
+/// Shims of earlier builds, removed when the folder is set up.
+#[cfg(windows)]
+pub const OLD_SHIMS: &[&str] = &["git.cmd", "gh.cmd"];
 /// The remote helper's file name (a link to, or copy of, `aura`).
 pub const REMOTE_HELPER: &str = if cfg!(windows) {
     "git-remote-aura-airlock.exe"

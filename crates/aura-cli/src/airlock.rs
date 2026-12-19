@@ -17,6 +17,7 @@ use aura_core::airlock::{
 };
 use clap::Subcommand;
 use serde_json::{json, Value};
+use std::ffi::OsString;
 use std::io::{BufRead, Write};
 use std::path::{Path, PathBuf};
 
@@ -70,8 +71,45 @@ async fn stage(
 // --------------------------------------------------------------------- shim
 
 async fn exec(data_dir: &Path, argv: Vec<String>) -> Result<i32> {
+    let (prog, args) = argv.split_first().context("nothing to run")?;
+    let os_args = args.iter().map(OsString::from).collect();
+    exec_os(data_dir, &parse::program(prog), os_args).await
+}
+
+/// Whether this process is a Windows exe shim: `aura.exe` linked or copied
+/// as `git.exe` / `gh.exe` into the shim folder. Its name says which.
+pub fn shim_name() -> Option<&'static str> {
+    let arg0 = std::env::args_os().next()?;
+    match parse::program(&arg0.to_string_lossy())
+        .to_ascii_lowercase()
+        .as_str()
+    {
+        "git" => Some("git"),
+        "gh" => Some("gh"),
+        _ => None,
+    }
+}
+
+/// The exe shim: its arguments exactly as the OS gave them (cmd never sees
+/// them, so `^ % &` arrive untouched). A git command without `push` goes
+/// straight to the real git, without asking Aura.
+pub async fn shim(name: &str) -> Result<i32> {
+    let data_dir = aura_rpc::default_data_dir();
+    let args: Vec<OsString> = std::env::args_os().skip(1).collect();
+    if name == "git" && !args.iter().any(|a| a == "push") {
+        return exec_real(&data_dir, name, &args);
+    }
+    exec_os(&data_dir, name, args).await
+}
+
+/// Stage `name args` when it is gated; else run the real binary with the
+/// arguments untouched.
+async fn exec_os(data_dir: &Path, name: &str, args: Vec<OsString>) -> Result<i32> {
+    let argv: Vec<String> = std::iter::once(name.to_string())
+        .chain(args.iter().map(|a| a.to_string_lossy().into_owned()))
+        .collect();
     let (Some(sid), Some(_)) = (session(), parse::gated(&argv)) else {
-        return exec_real(data_dir, &argv);
+        return exec_real(data_dir, name, &args);
     };
     let req = AirlockStageRequest {
         session_id: sid,
@@ -82,7 +120,7 @@ async fn exec(data_dir: &Path, argv: Vec<String>) -> Result<i32> {
     };
     match stage(data_dir, &req).await {
         Ok(Ok(r)) => match r.status {
-            AirlockStageStatus::NotGated => exec_real(data_dir, &argv),
+            AirlockStageStatus::NotGated => exec_real(data_dir, name, &args),
             AirlockStageStatus::Staged => {
                 eprintln!("{}", r.message.unwrap_or_default());
                 Ok(al::STAGED_EXIT)
@@ -112,9 +150,13 @@ fn shim_dir(data_dir: &Path) -> PathBuf {
     data_dir.join("airlock").join("bin")
 }
 
-/// The next `name` on PATH that is not a shim.
+/// The next `name` on PATH that is not a shim: past the shim folder, and
+/// never this very executable (an exe shim found through another path).
 fn real_binary(data_dir: &Path, name: &str) -> Option<PathBuf> {
     let shims = std::fs::canonicalize(shim_dir(data_dir)).ok();
+    let me = std::env::current_exe()
+        .ok()
+        .and_then(|e| std::fs::canonicalize(e).ok());
     let path = std::env::var_os("PATH")?;
     let exts: &[&str] = if cfg!(windows) {
         &[".exe", ".cmd", ".bat"]
@@ -122,12 +164,13 @@ fn real_binary(data_dir: &Path, name: &str) -> Option<PathBuf> {
         &[""]
     };
     for dir in std::env::split_paths(&path) {
-        if std::fs::canonicalize(&dir).ok() == shims && shims.is_some() {
+        let canon = std::fs::canonicalize(&dir).ok();
+        if canon.is_some() && canon == shims {
             continue;
         }
         for ext in exts {
             let p = dir.join(format!("{name}{ext}"));
-            if p.is_file() {
+            if p.is_file() && std::fs::canonicalize(&p).ok() != me {
                 return Some(p);
             }
         }
@@ -135,11 +178,10 @@ fn real_binary(data_dir: &Path, name: &str) -> Option<PathBuf> {
     None
 }
 
-fn exec_real(data_dir: &Path, argv: &[String]) -> Result<i32> {
-    let (prog, args) = argv.split_first().context("nothing to run")?;
-    let name = parse::program(prog);
-    let binary =
-        real_binary(data_dir, &name).ok_or_else(|| anyhow!("{name}: not found on PATH"))?;
+/// Run the real `name` with `args` as they came: `exec` on Unix; a child
+/// whose exit code is passed on elsewhere.
+fn exec_real(data_dir: &Path, name: &str, args: &[OsString]) -> Result<i32> {
+    let binary = real_binary(data_dir, name).ok_or_else(|| anyhow!("{name}: not found on PATH"))?;
     let mut cmd = std::process::Command::new(binary);
     cmd.args(args);
     #[cfg(unix)]

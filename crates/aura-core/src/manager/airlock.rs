@@ -911,14 +911,42 @@ fn install_bin(bin: &Path, aura: &Path) -> Result<()> {
             std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755))?;
         }
     }
-    let helper = bin.join(al::REMOTE_HELPER);
-    let current = std::fs::read_link(&helper).ok();
-    if current.as_deref() != Some(aura) {
-        let _ = std::fs::remove_file(&helper);
-        #[cfg(unix)]
-        std::os::unix::fs::symlink(aura, &helper)?;
-        #[cfg(windows)]
-        std::fs::copy(aura, &helper).map(|_| ())?;
+    #[cfg(unix)]
+    {
+        let helper = bin.join(al::REMOTE_HELPER);
+        if std::fs::read_link(&helper).ok().as_deref() != Some(aura) {
+            let _ = std::fs::remove_file(&helper);
+            std::os::unix::fs::symlink(aura, &helper)?;
+        }
+    }
+    // Windows: `aura.exe` under the helper's and the shims' names.
+    #[cfg(windows)]
+    {
+        for old in al::OLD_SHIMS {
+            let _ = std::fs::remove_file(bin.join(old));
+        }
+        for name in al::EXE_SHIMS.iter().chain([&al::REMOTE_HELPER]) {
+            link_or_copy(aura, &bin.join(name))?;
+        }
+    }
+    Ok(())
+}
+
+/// A hard link of `from` at `to` (a copy across volumes), replacing what
+/// was there unless it already is the same file's size and time.
+#[cfg(windows)]
+fn link_or_copy(from: &Path, to: &Path) -> Result<()> {
+    let same = |a: &std::fs::Metadata, b: &std::fs::Metadata| {
+        a.len() == b.len() && a.modified().ok() == b.modified().ok()
+    };
+    if let (Ok(a), Ok(b)) = (std::fs::metadata(from), std::fs::metadata(to)) {
+        if same(&a, &b) {
+            return Ok(());
+        }
+    }
+    let _ = std::fs::remove_file(to);
+    if std::fs::hard_link(from, to).is_err() {
+        std::fs::copy(from, to)?;
     }
     Ok(())
 }

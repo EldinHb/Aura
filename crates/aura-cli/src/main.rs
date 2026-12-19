@@ -201,6 +201,10 @@ async fn main() -> Result<()> {
     if airlock::is_remote_helper() {
         std::process::exit(airlock::remote_helper().await?);
     }
+    // On Windows, `git.exe` / `gh.exe` in the Airlock's shim folder are this binary too.
+    if let Some(name) = airlock::shim_name() {
+        std::process::exit(airlock::shim(name).await?);
+    }
     let cli = Cli::parse();
     // `aura daemon start` starts aurad from here, and `aura mcp` runs for as
     // long as its orchestrator; both pass the limit on (see aurad).

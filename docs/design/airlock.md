@@ -137,19 +137,26 @@ Confirm and the receipt run are covered by
 
 ## Windows (reviewed, not run)
 
-The Windows paths compile but were never run; nothing here was tested on
-Windows. From reading the code:
+The Windows paths were never run; nothing here was tested on Windows. From reading the code:
 
-- The shims are `git.cmd` / `gh.cmd` calling `aura airlock exec -- … %*`:
-  every git call starts `aura.exe` (no shell fast path for non-push
-  commands), and cmd's `%*` can alter arguments with `^`, `%` or `&`.
+- The shims are `aura.exe` itself, hard-linked (copied across volumes) as
+  `git.exe` and `gh.exe` in the shim folder; `aura` knows from its own name
+  to act as one and forwards the arguments exactly as Windows gave them, so
+  nothing passes through cmd (whose `%*` mangled `^`, `%` and `&` in the
+  `.cmd` shims of an earlier build; those are removed when the folder is set
+  up). A git command without `push` runs the real git without asking Aura.
+  The same name logic is tested on macOS through a symlink named `git`.
 - Not gated, the shim runs the real binary as a child and passes its exit
   code on (no `exec` on Windows); the real one is the next `git.exe`/`.cmd`/
-  `.bat` on PATH past the shim folder (`;`-separated, compared canonicalised).
-- The remote helper is a copy of `aura.exe` named
-  `git-remote-aura-airlock.exe` (no symlinks); it is recognised by name
-  without `.exe`. The copy is refreshed once per daemon start; when Windows
-  keeps it locked, the copy in place is used.
+  `.bat` on PATH past the shim folder (`;`-separated, compared canonicalised),
+  and never the running executable itself.
+- The remote helper is `aura.exe` linked the same way as
+  `git-remote-aura-airlock.exe`. The links are refreshed once per daemon
+  start when `aura.exe` changed; when Windows keeps one locked, the one in
+  place is used.
+- `cargo check --target x86_64-pc-windows-msvc` passes for aura-core (the
+  shim install); aura-cli cannot be checked here (ring's build needs a
+  Windows C toolchain this Mac lacks).
 - Confirmed git runs with `core.hooksPath=/dev/null`, which Git for Windows
   is expected, not verified, to treat as no hooks.
 - The login-shell environment is captured on Unix only; Codex on Windows

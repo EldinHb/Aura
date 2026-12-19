@@ -99,3 +99,38 @@ fn a_push_through_the_redirect_is_held_and_reported_for_staging() {
         ["git", "push", "origin", "+refs/heads/main:refs/heads/main"]
     );
 }
+
+/// `aura` under the name `git` (as the Windows exe shims are): a non-push goes
+/// to the real git with its arguments untouched; a push is held for staging.
+#[cfg(unix)]
+#[test]
+fn aura_named_git_forwards_untouched_and_holds_a_push() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (bin, data, work) = (
+        tmp.path().join("bin"),
+        tmp.path().join("data"),
+        tmp.path().join("work"),
+    );
+    for d in [&bin, &data, &work] {
+        std::fs::create_dir_all(d).unwrap();
+    }
+    assert!(git(&work, &["init", "-q", "-b", "main"]).status.success());
+    std::os::unix::fs::symlink(env!("CARGO_BIN_EXE_aura"), bin.join("git")).unwrap();
+    let path = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap());
+    let run = |args: &[&str]| {
+        Command::new(bin.join("git"))
+            .args(args)
+            .current_dir(&work)
+            .env("PATH", &path)
+            .env("AURA_DATA_DIR", &data)
+            .env("AURA_SESSION_ID", "s1")
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .output()
+            .unwrap()
+    };
+    let out = run(&["-c", "x.y=a^b%c&d \"e\"", "config", "x.y"]);
+    assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "a^b%c&d \"e\"");
+    let out = run(&["push", "origin", "main"]);
+    assert_eq!(out.status.code(), Some(aura_core::airlock::STAGED_EXIT));
+    assert!(String::from_utf8_lossy(&out.stderr).contains(aura_core::airlock::MARKER));
+}
