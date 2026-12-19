@@ -13,7 +13,7 @@ import type { AirlockAction, Approval, Session, UserInputRequest } from "../../g
 import { setFocus } from "../../commands/core";
 import { formatKeys } from "../../lib/keymap";
 import { isMac } from "../../lib/platform";
-import { selectWorkLeaders, selectWorkQueues, acceptWork, dismissBlocker } from "../../state/workQueue";
+import { selectWorkLeaders, selectWorkQueues, acceptWork, dismissBlocker, reviewWhatsThere } from "../../state/workQueue";
 import { forestOf } from "../../state/forest";
 import { useStore } from "../../state/store";
 import { WORK_LABEL, middleTruncate, reasonText, stateIcon, whenText } from "../../state/work";
@@ -313,6 +313,7 @@ export function Desk() {
       else if (key === "Y") press('[data-command="approval.accept_for_session"]');
       else if (key === "n") press('[data-command="approval.decline"]');
       else if (key === "e") press('[data-command="approval.edit_input"]');
+      else if (key === "r" && s.blocker?.kind === "envelope") void reviewWhatsThere(s.id);
       else if (key === "r" && s.blocker) void client?.send(s.id, { text: "Continue." });
       else if (key === "d" && s.blocker) void dismissBlocker(s.id);
       else if (key === "+" && s.blocker?.kind === "envelope") press("[data-envelope-raise]");

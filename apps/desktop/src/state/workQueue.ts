@@ -11,7 +11,7 @@ import { errorCode } from "../lib/rpc";
 import { forestOf } from "./forest";
 import { SERIOUS_GAPS, cachedResult, gapKindText, gapText } from "./results";
 import { useStore, type AppState } from "./store";
-import { QUEUES, nextUpcoming, queuePosition, whenText, workQueues, type QueueKind } from "./work";
+import { QUEUES, isFailure, nextUpcoming, queuePosition, reasonText, whenText, workQueues, type QueueKind } from "./work";
 
 /** How long the session acted on stays on screen before the next item opens. */
 export const NEXT_DELAY_MS = 600;
@@ -203,11 +203,12 @@ export async function acceptWork(id: string, opts: { force?: boolean; gapsSeen?:
     st().toast(`Answer the open ${s.status === "waiting_approval" ? "approval" : "question"} first.`, "warn");
     return;
   }
-  if (s.blocker && !opts.force) {
+  const why = forceReason(s);
+  if (why && !opts.force) {
     st().openDialog({
       kind: "confirm",
       title: "Accept anyway?",
-      message: "The last turn failed. Accept anyway?",
+      message: why,
       confirmLabel: "Accept anyway",
       focusCancel: true,
       onConfirm: () => void acceptWork(id, { ...opts, force: true }),
@@ -236,7 +237,13 @@ export async function acceptWork(id: string, opts: { force?: boolean; gapsSeen?:
     st().upsertSession(await client().workAccept(id, { force: !!opts.force, acknowledged_gaps: kinds, checked_criteria: checked }));
   } catch (e) {
     const code = errorCode(e);
-    st().toast(code === "pending_open" ? "Answer the open approval or question first." : code === "working" ? "It is still working: accept once its turn ends." : `Could not accept: ${failure(e)}`, "error");
+    if (code === "needs_force" && !opts.force) {
+      // The daemon knows of something this window did not yet: ask, as for a blocker.
+      st().openDialog({ kind: "confirm", title: "Accept anyway?", message: `${failure(e)}.`, confirmLabel: "Accept anyway", focusCancel: true, onConfirm: () => void acceptWork(id, { ...opts, force: true }) });
+      return;
+    }
+    if (code === "stale") return void refreshStale(id);
+    st().toast(code === "pending_open" ? "Answer the open approval or question first." : code === "working" ? "It is still working: accept once its turn ends." : code === "archived" ? "It is archived: unarchive it to accept." : `Could not accept: ${failure(e)}`, "error");
     return;
   }
   st().toast(`Accepted “${s.title}”`, "info", { actions: [{ label: "Undo", run: () => void unacceptWork(id) }] });
@@ -248,7 +255,57 @@ export async function unacceptWork(id: string): Promise<void> {
   try {
     st().upsertSession(await client().workUnaccept(id));
   } catch (e) {
-    st().toast(errorCode(e) === "not_accepted" ? "There is no accepted result to take back." : `Could not undo: ${failure(e)}`, "error");
+    const code = errorCode(e);
+    if (code === "stale") return void refreshStale(id);
+    st().toast(code === "not_accepted" ? "There is no accepted result to take back." : `Could not undo: ${failure(e)}`, "error");
+  }
+}
+
+/** The session changed between what the user saw and the action: show it as it is now, and say so. */
+async function refreshStale(id: string) {
+  try {
+    st().upsertSession(await client().session(id));
+  } catch {
+    // The next update brings it.
+  }
+  st().toast("It changed meanwhile: look again before accepting.", "warn");
+}
+
+/**
+ * Why Accept needs `force` (the daemon refuses without): a turn that did not
+ * finish, a pull request that needs the user, a used-up envelope. Null when
+ * it does not.
+ */
+export function forceReason(s: Session): string | null {
+  const r = s.work_reason;
+  if (s.work_state !== "needs_you" || !r) return s.blocker ? "The last turn failed. Accept anyway?" : null;
+  switch (r.kind) {
+    case "envelope_reached":
+      return "Its envelope is used up. Accept what is there anyway?";
+    case "pr_changes_requested":
+    case "pr_checks_failing":
+    case "pr_conflict":
+    case "pr_closed":
+    case "pr_ready_to_merge":
+      return `Its pull request needs you (${reasonText(s)}). Accept anyway?`;
+    default:
+      return isFailure(r) ? "The last turn failed. Accept anyway?" : null;
+  }
+}
+
+/** "Review what's there": the last finished turn's result becomes the one to review. */
+export async function reviewWhatsThere(id: string): Promise<void> {
+  try {
+    st().upsertSession(await client().workResultFromLastTurn(id));
+  } catch (e) {
+    const code = errorCode(e);
+    const words: Record<string, string> = {
+      working: "It is still working: review once the turn ends.",
+      no_turn: "It has no finished turn to review yet.",
+      pending_open: "Answer the open approval or question first.",
+      archived: "It is archived: unarchive it to review.",
+    };
+    st().toast((code && words[code]) ?? `Could not review it: ${failure(e)}`, "error");
   }
 }
 

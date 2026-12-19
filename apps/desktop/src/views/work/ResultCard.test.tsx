@@ -8,6 +8,8 @@ import { laterChoices } from "../../components/dialogs/LaterDialog";
 import { fixBrief } from "./fix";
 import { ResultCard } from "./ResultCard";
 import { resultLines } from "./resultModel";
+import { RpcError } from "../../lib/rpc";
+import { acceptWork, forceReason, reviewWhatsThere } from "../../state/workQueue";
 
 const summary: ResultSummary = { turn_id: "t1", iteration: 2, ended_at: "2026-12-18T10:00:00Z", outcome_line: "Added rate limiting", files: 3, added: 120, deleted: 8, files_truncated: false, tests_run: 0, tests_failed: 0, pr: null };
 
@@ -108,6 +110,33 @@ describe("the card", () => {
     fireEvent.click(screen.getByRole("button", { name: /^Accept/ }));
     const dialog = useStore.getState().dialog;
     expect(dialog.kind === "confirm" && dialog.message).toBe("The last turn failed. Accept anyway?");
+  });
+
+  it("asks before accepting what the daemon only accepts with force: a PR that needs the user, a used-up envelope", () => {
+    const pr = session({ work_state: "needs_you", work_reason: { kind: "pr_checks_failing", pr: { number: 318, checked_at: new Date().toISOString() } as never } });
+    expect(forceReason(pr)).toBe("Its pull request needs you (#318 checks failing). Accept anyway?");
+    expect(forceReason(session({ work_state: "needs_you", work_reason: { kind: "envelope_reached", measure: "usd", used: 5.02, cap: 5 } }))).toBe("Its envelope is used up. Accept what is there anyway?");
+    expect(forceReason(session({ work_state: "needs_you", work_reason: { kind: "approval", title: "x" } }))).toBeNull();
+    expect(forceReason(session())).toBeNull();
+  });
+
+  it("shows a session that changed meanwhile as it is now, and says so", async () => {
+    const now = session({ title: "Rate limiting (changed)" });
+    const stale = vi.fn(async () => { throw new RpcError("it changed", -32000, { code: "stale" }); });
+    useStore.setState({ client: { workAccept: stale, session: vi.fn(async () => now) } as unknown as RpcClient });
+    await act(async () => { await acceptWork("s"); });
+    expect(useStore.getState().sessions.s.title).toBe("Rate limiting (changed)");
+    expect(useStore.getState().toasts.at(-1)?.message).toBe("It changed meanwhile: look again before accepting.");
+  });
+
+  it("reviews what is there, and says why it cannot", async () => {
+    const ok = vi.fn(async () => session({ work_state: "review" }));
+    useStore.setState({ client: { workResultFromLastTurn: ok } as unknown as RpcClient });
+    await act(async () => { await reviewWhatsThere("s"); });
+    expect(ok).toHaveBeenCalledWith("s");
+    useStore.setState({ client: { workResultFromLastTurn: vi.fn(async () => { throw new RpcError("no", -32000, { code: "no_turn" }); }) } as unknown as RpcClient });
+    await act(async () => { await reviewWhatsThere("s"); });
+    expect(useStore.getState().toasts.at(-1)?.message).toBe("It has no finished turn to review yet.");
   });
 
   it("says when it could not read the changes, with Retry", () => {

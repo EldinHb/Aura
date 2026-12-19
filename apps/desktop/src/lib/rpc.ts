@@ -502,6 +502,10 @@ export class RpcClient {
   workSetCritic(id: string, enabled: boolean, provider: ProviderKind | null = null, model: string | null = null) {
     return this.call<Session>("work.set_critic", { id, enabled, provider, model });
   }
+  /** Review what is there: the last completed turn's result becomes the one to review (after an envelope stopped it, say). */
+  workResultFromLastTurn(id: string) {
+    return this.call<Session>("work.result_from_last_turn", { id });
+  }
   /** Undo the user's Accept: the result is back in Ready for review. */
   workUnaccept(id: string) {
     return this.call<Session>("work.unaccept", { id });

@@ -20,7 +20,7 @@ import { ExternalLink } from "../../components/ExternalLink";
 import { fetchResult, gapKindText, gapText, storeResult, useTurnResult } from "../../state/results";
 import { rollupOf, useStore } from "../../state/store";
 import { WORK_LABEL, WORK_WORD, stateIcon } from "../../state/work";
-import { acceptWork } from "../../state/workQueue";
+import { acceptWork, forceReason } from "../../state/workQueue";
 import { folderOf } from "../../lib/sessionFolder";
 import { ReportBody } from "../transcript/FeatureCards";
 import { fmtDuration, fmtUsd } from "../transcript/format";
@@ -174,7 +174,7 @@ export function ResultCard({ session, place, onAsk }: { session: Session; place:
   const pr = full?.prs[0] ?? summary.pr;
   const outcome = full?.outcome || summary.outcome_line || (summary.files > 0 ? "No final message." : "");
   const accepted = state === "done" || state === "waiting";
-  const canAccept = state === "review" || state === "idle" || state === "later" || (state === "needs_you" && !!session.blocker);
+  const canAccept = state === "review" || state === "idle" || state === "later" || (state === "needs_you" && forceReason(session) !== null);
   const pendingWord = session.status === "waiting_approval" ? "approval" : "question";
   const head = [
     "Result",

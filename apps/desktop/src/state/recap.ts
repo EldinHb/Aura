@@ -65,6 +65,7 @@ export function mergeRecaps(parts: { computer: string; recap: Recap }[], since: 
       running: parts.flatMap((p) => p.recap.running ?? []),
       airlock_staged: sum((r) => r.airlock_staged),
       envelopes_warned: parts.flatMap((p) => p.recap.envelopes_warned ?? []),
+      spend_by_session: parts.flatMap((p) => p.recap.spend_by_session ?? []).sort((a, b) => b.cost_usd - a.cost_usd).slice(0, 10),
     },
   };
 }

@@ -9,6 +9,7 @@ import type { Collision, Envelope, EnvelopeScope, Session } from "../../gen";
 import { errorCode } from "../../lib/rpc";
 import { useStore } from "../../state/store";
 import { collisionsOf, envelopeOf, putEnvelope, useWorkViews } from "../../state/workViews";
+import { reviewWhatsThere } from "../../state/workQueue";
 
 /** "$3.10 of $5.00 (62 %)", "41 of 60 min (68 %)", both when both are capped. */
 export function envelopeText(e: Envelope): string {
@@ -107,7 +108,7 @@ export function EnvelopeOptions({ envelopeId, sessionId }: { envelopeId: string;
           <button type="submit" className="btn small" data-hint>Raise</button>
         </form>
       )}
-      <button type="button" className="btn small" data-hint onClick={() => useStore.getState().select(sessionId)}>Review what's there <kbd>r</kbd></button>
+      <button type="button" className="btn small" data-hint data-envelope-review onClick={() => void reviewWhatsThere(sessionId)}>Review what's there <kbd>r</kbd></button>
     </div>
   );
 }

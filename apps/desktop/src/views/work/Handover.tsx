@@ -103,6 +103,13 @@ export function Handover() {
           <h3 id="ho-spend">Spend</h3>
           <p className="handover-big">{r.spend_usd === null || r.spend_usd === undefined ? "Cost unknown" : fmtUsd(r.spend_usd)}</p>
           <p className="dim">{Math.round(r.active_minutes ?? 0)} active minutes</p>
+          {(r.spend_by_session ?? []).length > 0 && (
+            <ul className="handover-spend">
+              {(r.spend_by_session ?? []).slice(0, 3).map((x) => (
+                <li key={x.session_id}>{x.title} <span className="dim">· {fmtUsd(x.cost_usd)}{x.estimated ? " (estimated)" : ""}</span></li>
+              ))}
+            </ul>
+          )}
           {warned.length > 0 && <p className="warn-text">{warned.length} {warned.length === 1 ? "envelope" : "envelopes"} at 80 % or more</p>}
         </section>
         <section aria-labelledby="ho-judgement">

@@ -138,19 +138,32 @@ export function Transcript({ sessionId }: { sessionId: string }) {
       if (turn && turn.status !== "running") out.push({ kind: "turn-usage", turn, key: `turn-usage:${turn.id}` });
       if (turnId && turnId === resultTurn) out.push({ kind: "result", key: `result:${turnId}` });
     };
-    // The first message of the user's after the result starts the next iteration.
+    // Each turn that starts a new iteration gets a divider, with how long after the last one
+    // it came. A daemon without `Turn.iteration`: only the user's first message after the latest
+    // result, with the session's iteration.
+    const numbered = t.turns.some((x) => x.iteration !== undefined);
+    let lastIteration: number | null = null;
+    let lastEnded: string | null = null;
     let afterResult = false;
     let iterated = false;
     for (const [i, it] of top.entries()) {
       if (it.turn_id !== lastTurn) {
         pushUsage(lastTurn);
         if (lastTurn && lastTurn === resultTurn) afterResult = true;
+        const before = lastTurn ? turnsById.get(lastTurn) : undefined;
+        if (before?.ended_at) lastEnded = before.ended_at;
         lastTurn = it.turn_id;
-        if (afterResult && !iterated && iteration > 0 && it.kind === "user_message" && !auraMessage(it)) {
+        const turn = it.turn_id ? turnsById.get(it.turn_id) : undefined;
+        if (numbered) {
+          const n = turn?.iteration;
+          if (n !== undefined && lastIteration !== null && n > lastIteration && n > 0) {
+            out.push({ kind: "iteration", key: `iteration:${turn!.id}`, n, after: lastEnded ? fmtDuration(durationMs(lastEnded, turn!.started_at)) : "" });
+          }
+          if (n !== undefined) lastIteration = n;
+        } else if (afterResult && !iterated && iteration > 0 && it.kind === "user_message" && !auraMessage(it)) {
           iterated = true;
           out.push({ kind: "iteration", key: `iteration:${it.id}`, n: iteration, after: resultEnded && it.started_at ? fmtDuration(durationMs(resultEnded, it.started_at)) : "" });
         }
-        const turn = it.turn_id ? turnsById.get(it.turn_id) : undefined;
         // A turn on a message from Aura shows in its group's row, unless it went wrong.
         const byAura = !!groups.get(it.id)?.aura || (i > 0 && !!auraMessage(top[i - 1]));
         if (turn && turn.status !== "running" && !(byAura && turn.status === "completed")) out.push({ kind: "turn", turn, key: `turn:${turn.id}` });
