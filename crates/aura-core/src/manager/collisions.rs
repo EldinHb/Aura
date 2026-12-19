@@ -267,10 +267,22 @@ impl Manager {
             !same
         };
         if changed {
+            // Every session in a collision before or now: its result's
+            // `collision` gap follows.
+            let mut touched: Vec<SessionId> = previous
+                .iter()
+                .chain(&found)
+                .flat_map(|c| [c.a.clone(), c.b.clone()])
+                .collect();
+            touched.sort();
+            touched.dedup();
             self.broadcast(Event::CollisionsChanged {
                 repo_root: root.to_string(),
                 collisions: found,
             });
+            for id in touched {
+                self.refresh_live_gaps(&id);
+            }
         }
     }
 }

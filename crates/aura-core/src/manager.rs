@@ -282,6 +282,10 @@ struct Inner {
     work_evidence: Mutex<()>,
     /// Serialises claims of the critic's one review per turn.
     critic_claims: Mutex<()>,
+    /// Serialises changes to a stored turn result after it was worked out
+    /// (the critic's review, gaps from live facts), so neither overwrites
+    /// the other.
+    result_records: Mutex<()>,
 }
 
 #[derive(Clone)]
@@ -331,6 +335,7 @@ impl Manager {
             collisions: Mutex::default(),
             work_evidence: Mutex::new(()),
             critic_claims: Mutex::new(()),
+            result_records: Mutex::new(()),
         });
         let m = Self { inner };
         m.spawn_event_loop(sink_rx);

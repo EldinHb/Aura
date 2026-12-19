@@ -81,23 +81,7 @@ impl Manager {
             ),
             None => (false, None, None),
         };
-        let collision = self
-            .collision_list(None, Some(&s.id))
-            .unwrap_or_default()
-            .into_iter()
-            .max_by_key(|c| c.files.len())
-            .map(|c| {
-                let other = if c.a == s.id { c.b } else { c.a };
-                (other, c.files.len() as u32)
-            });
-        let airlock_pending = self
-            .airlock_list(crate::airlock::AirlockFilter {
-                session_id: Some(s.id.clone()),
-                leader_id: None,
-                status: Some(crate::airlock::AirlockStatus::Staged),
-            })
-            .map(|a| a.len() as u32)
-            .unwrap_or(0);
+        let (collision, airlock_pending) = self.live_gap_inputs(s);
         let inputs = GapInputs {
             tests: record.tests.clone(),
             evidence: evidence.clone(),
@@ -214,6 +198,83 @@ impl Manager {
             .flatten()
             .and_then(|v| v.trim().parse().ok())
             .unwrap_or(pf::LARGE_CHANGE_LINES_DEFAULT)
+    }
+
+    /// What the gaps from live facts are made of for `s`: the session it
+    /// collides with most (and in how many files), and how many of its
+    /// actions wait in the Airlock.
+    fn live_gap_inputs(&self, s: &Session) -> (Option<(SessionId, u32)>, u32) {
+        let collision = self
+            .collision_list(None, Some(&s.id))
+            .unwrap_or_default()
+            .into_iter()
+            .max_by_key(|c| c.files.len())
+            .map(|c| {
+                let other = if c.a == s.id { c.b } else { c.a };
+                (other, c.files.len() as u32)
+            });
+        // Counted as kept, not through `airlock_list`: listing expires old
+        // actions, and saving one comes back here.
+        let airlock_pending = self.airlock_staged_count(&s.id);
+        (collision, airlock_pending)
+    }
+
+    /// A collision or a staged action came or went for `id`: its result's
+    /// `collision` and `airlock_pending` gaps are worked out again, as they
+    /// are now, so the card does not show what held when the turn ended.
+    pub(super) fn refresh_live_gaps(&self, id: &str) {
+        let Ok(s) = self.get_session(id) else { return };
+        let Some(turn_id) = s.result.as_ref().map(|r| r.turn_id.clone()) else {
+            return;
+        };
+        // Read before the lock on the result: the Airlock and collision
+        // states have locks of their own.
+        let (collision, airlock_pending) = self.live_gap_inputs(&s);
+        let kinds = {
+            let _records = self.inner.result_records.lock();
+            let Some(mut record) = self.turn_record(id, &turn_id) else {
+                return;
+            };
+            let Some(proof) = record.proof.as_mut() else {
+                return;
+            };
+            // Last in the table's order, so appending keeps it.
+            let mut gaps: Vec<Gap> = proof
+                .gaps
+                .iter()
+                .filter(|g| !matches!(g, Gap::Collision { .. } | Gap::AirlockPending { .. }))
+                .cloned()
+                .collect();
+            if let Some((with_session, files)) = collision {
+                gaps.push(Gap::Collision {
+                    with_session,
+                    files,
+                });
+            }
+            if airlock_pending > 0 {
+                gaps.push(Gap::AirlockPending {
+                    count: airlock_pending,
+                });
+            }
+            if gaps == proof.gaps {
+                return;
+            }
+            proof.gaps = gaps;
+            let kinds: Vec<String> = proof.gaps.iter().map(|g| g.kind().to_string()).collect();
+            self.keep_turn_record(id, &turn_id, &record);
+            kinds
+        };
+        let _ = self.change_session(id, false, |x| match x.result.as_mut() {
+            Some(r) if r.turn_id == turn_id && r.gaps != kinds => {
+                r.gaps = kinds;
+                true
+            }
+            _ => false,
+        });
+        self.broadcast(Event::ResultUpdated {
+            session_id: id.to_string(),
+            turn_id,
+        });
     }
 
     /// The sensitive globs: the setting (or its default), plus the
@@ -535,6 +596,7 @@ impl Manager {
         answer: std::result::Result<CriticAnswer, String>,
         cost: Option<f64>,
     ) {
+        let records = self.inner.result_records.lock();
         let Some(mut record) = self.turn_record(id, turn_id) else {
             return;
         };
@@ -585,6 +647,7 @@ impl Manager {
             }
         }
         self.keep_turn_record(id, turn_id, &record);
+        drop(records);
         if let Some(c) = cost.filter(|c| *c > 0.0) {
             self.record_turn_usage(
                 id,

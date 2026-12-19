@@ -688,3 +688,57 @@ async fn gh_runs_pinned_to_the_repository_host_whatever_gh_host_says() {
     );
     std::env::remove_var("GH_HOST");
 }
+
+/// Integration of the Airlock with the work states: a staged action shows on
+/// the result under review as an `airlock_pending` gap, and goes when it is
+/// settled, without the turn running again.
+#[tokio::test]
+async fn a_staged_action_is_a_gap_of_the_result_until_it_is_settled() {
+    let (_tmp, _remote, work) = repo();
+    let (m, seen, s) = setup(&work).await;
+    let sink = seen.lock().sink.clone().unwrap();
+    let turn = Turn {
+        id: "t1".into(),
+        session_id: s.id.clone(),
+        status: TurnStatus::Running,
+        started_at: now(),
+        ended_at: None,
+        usage: None,
+        error: None,
+        stop_reason: None,
+        iteration: None,
+    };
+    sink.send(Event::TurnStarted {
+        session_id: s.id.clone(),
+        turn: turn.clone(),
+    })
+    .unwrap();
+    sink.send(Event::TurnCompleted {
+        session_id: s.id.clone(),
+        turn: Turn {
+            status: TurnStatus::Completed,
+            ended_at: Some(now()),
+            ..turn
+        },
+    })
+    .unwrap();
+    let gaps = |m: &Manager| {
+        m.get_session(&s.id)
+            .ok()
+            .and_then(|s| s.result)
+            .map(|r| r.gaps)
+    };
+    until(|| gaps(&m)).await;
+
+    let r = m
+        .airlock_stage(push_req(&s, &work, &["git", "push", "origin", "feat"]))
+        .await
+        .unwrap();
+    assert_eq!(r.status, AirlockStageStatus::Staged);
+    until(|| gaps(&m).filter(|g| g.iter().any(|g| g == "airlock_pending"))).await;
+
+    m.airlock_decline(r.id.as_deref().unwrap(), None)
+        .await
+        .unwrap();
+    until(|| gaps(&m).filter(|g| !g.iter().any(|g| g == "airlock_pending"))).await;
+}

@@ -191,6 +191,21 @@ impl Manager {
             self.collisions_touch(&a.session_id);
         }
         self.broadcast(Event::AirlockChanged { action: a.clone() });
+        // Staged or settled: the result's `airlock_pending` gap follows.
+        self.refresh_live_gaps(&a.session_id);
+    }
+
+    /// How many of session `id`'s actions wait to be confirmed, as kept
+    /// (no expiring: that saves actions, and saving one counts them again).
+    pub(super) fn airlock_staged_count(&self, id: &str) -> u32 {
+        self.airlock_load();
+        self.inner
+            .airlock
+            .lock()
+            .actions
+            .values()
+            .filter(|a| a.session_id == id && a.status == AirlockStatus::Staged)
+            .count() as u32
     }
 
     /// Staged actions past `airlock.expire_hours` expire; the agent is not told.
