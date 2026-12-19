@@ -103,13 +103,22 @@ fn registered(cwd: &str, known: &[String]) -> Result<RegisteredWorktrees> {
 }
 
 /// A worktree whose session's pull request merged, verified as that
-/// session's own: the worktree's path, the PR's head commit when it merged
-/// and the branch it merged into.
+/// session's own: the worktree's path, the PR's repository (`owner/name`),
+/// its head commit when it merged and the branch it merged into.
 #[derive(Debug, Clone, PartialEq)]
 pub struct MergedPr {
     pub path: String,
+    pub repo: String,
     pub head_sha: String,
     pub base_ref: Option<String>,
+}
+
+/// The GitHub repository (`owner/name`) of the remote the base ref is on:
+/// a merge counts only when it was into that repository (not a fork's).
+fn base_repo(root: &str, base: Option<&str>, remotes: &[String]) -> Option<String> {
+    let remote = crate::freshness::ref_remote(base?, remotes)?;
+    let url = git(root, &["remote", "get-url", "--", remote]).ok()?;
+    ops::parse_github_remote(url.trim())
 }
 
 /// Whether `head` (the worktree at `path`) is proven merged although its
@@ -118,13 +127,16 @@ pub struct MergedPr {
 /// upstream that is gone, patch-equivalent commits (blind to merge
 /// commits), or a PR at another head or into another branch may leave work
 /// that exists nowhere else.
-fn squash_proven(
-    default_branch: Option<&str>,
-    path: &str,
-    head: &str,
-    merged_prs: &[MergedPr],
-) -> bool {
-    let Some(target) = default_branch else {
+/// What a merge must have gone into: the default branch and the GitHub
+/// repository of the remote it is on.
+#[derive(Clone, Copy)]
+struct Target<'a> {
+    branch: Option<&'a str>,
+    repo: Option<&'a str>,
+}
+
+fn squash_proven(target: Target, path: &str, head: &str, merged_prs: &[MergedPr]) -> bool {
+    let (Some(target), Some(repo)) = (target.branch, target.repo) else {
         return false;
     };
     merged_prs.iter().any(|m| {
@@ -132,6 +144,7 @@ fn squash_proven(
             && !m.head_sha.is_empty()
             && m.head_sha == head
             && m.base_ref.as_deref() == Some(target)
+            && m.repo.eq_ignore_ascii_case(repo)
     })
 }
 
@@ -147,7 +160,7 @@ fn is_merged(root: &str, base: &str, head: &str) -> Result<bool> {
 fn row(
     root: &str,
     base: Option<&str>,
-    default_branch: Option<&str>,
+    target: Target,
     tree: ops::Worktree,
     locked: bool,
     registered: &[(ops::Worktree, bool)],
@@ -162,7 +175,7 @@ fn row(
     let squash_merged = merged != Some(true)
         && head
             .as_deref()
-            .is_some_and(|h| squash_proven(default_branch, &tree.path, h, merged_prs));
+            .is_some_and(|h| squash_proven(target, &tree.path, h, merged_prs));
     if squash_merged {
         merged = Some(true);
     }
@@ -170,7 +183,7 @@ fn row(
         && tree
             .branch
             .as_deref()
-            .zip(default_branch)
+            .zip(target.branch)
             .is_some_and(|(branch, default)| branch != default);
     let unpushed = head
         .as_deref()
@@ -269,13 +282,17 @@ pub fn list(cwd: &str, known: &[String], merged_prs: &[MergedPr]) -> Result<Work
     let default_branch = base
         .as_deref()
         .and_then(|b| default_branch_name(b, &remotes));
+    let repo = base_repo(&root, base.as_deref(), &remotes);
     let worktrees = aura
         .into_iter()
         .map(|(tree, locked)| {
             row(
                 &root,
                 base.as_deref(),
-                default_branch,
+                Target {
+                    branch: default_branch,
+                    repo: repo.as_deref(),
+                },
                 tree,
                 locked,
                 &all,
@@ -307,10 +324,14 @@ pub fn remove(
     let default_branch = base
         .as_deref()
         .and_then(|b| default_branch_name(b, &remotes));
+    let repo = base_repo(&root, base.as_deref(), &remotes);
     let current = row(
         &root,
         base.as_deref(),
-        default_branch,
+        Target {
+            branch: default_branch,
+            repo: repo.as_deref(),
+        },
         tree,
         locked,
         &all,
@@ -364,7 +385,11 @@ pub fn remove(
         if current.squash_merged {
             // Proven for exactly `head`: deleted only if the branch is still
             // there, in one step git refuses when it moved meanwhile.
-            if !squash_proven(default_branch, &request.path, head, merged_prs) {
+            let target = Target {
+                branch: default_branch,
+                repo: repo.as_deref(),
+            };
+            if !squash_proven(target, &request.path, head, merged_prs) {
                 bail!("The branch changed during removal");
             }
             git(&root, &["update-ref", "-d", &reference, head])
