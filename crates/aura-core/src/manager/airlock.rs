@@ -72,7 +72,9 @@ impl Manager {
                 .await
                 .unwrap_or_else(|| "origin".into());
             let urls = al::git::opt(&root, &["remote", "get-url", "--push", "--all", &r]).await;
-            if let Some(u) = urls.filter(|u| u.lines().count() == 1) {
+            // A URL holding a credential is never kept; that session's
+            // own-branch pushes are then always staged.
+            if let Some(u) = urls.filter(|u| u.lines().count() == 1 && !al::has_credential(u)) {
                 url = Some(u.trim().to_string());
                 remote = Some(r);
                 branch = Some(wt.branch.clone());
@@ -1035,6 +1037,12 @@ fn install_bin(bin: &Path, aura: &Path) -> Result<()> {
             .ok()
             .filter(|m| m.is_file())
             .and_then(|_| std::fs::read_to_string(&path).ok());
+        // An existing shim with the right content gets its mode back too.
+        #[cfg(unix)]
+        if current.as_deref() == Some(body.as_str()) {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755))?;
+        }
         if current.as_deref() != Some(body.as_str()) {
             replace_atomically(bin, &path, |tmp| {
                 std::fs::write(tmp, &body)?;
@@ -1097,22 +1105,18 @@ fn verify_bin(bin: &Path, aura: &Path) -> Result<()> {
             bail!("{} is not Aura's shim", path.display());
         }
         #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            if meta.permissions().mode() & 0o111 == 0 {
-                bail!("{} is not executable", path.display());
-            }
+        if !executable(&path) {
+            bail!("{} is not executable by this user", path.display());
         }
     }
     #[cfg(unix)]
     {
-        use std::os::unix::fs::PermissionsExt;
         let helper = bin.join(al::REMOTE_HELPER);
         if std::fs::read_link(&helper)? != aura {
             bail!("{} is not Aura's helper", helper.display());
         }
-        if std::fs::metadata(aura)?.permissions().mode() & 0o111 == 0 {
-            bail!("{} is not executable", aura.display());
+        if !executable(aura) {
+            bail!("{} is not executable by this user", aura.display());
         }
     }
     // Windows: each is `aura.exe` itself, by its content.
@@ -1128,6 +1132,17 @@ fn verify_bin(bin: &Path, aura: &Path) -> Result<()> {
         }
     }
     Ok(())
+}
+
+/// Whether this user may run `path` (`access(X_OK)`).
+#[cfg(unix)]
+fn executable(path: &Path) -> bool {
+    use std::os::unix::ffi::OsStrExt;
+    let Ok(c) = std::ffi::CString::new(path.as_os_str().as_bytes()) else {
+        return false;
+    };
+    // SAFETY: a valid NUL-terminated path; access() only reads it.
+    unsafe { libc::access(c.as_ptr(), libc::X_OK) == 0 }
 }
 
 /// sha256 of a file, remembered by its path, size and time.

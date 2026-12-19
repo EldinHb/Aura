@@ -252,18 +252,58 @@ fn only(f: &Flags, allowed: &[&str], what: &str) -> Result<()> {
     Ok(())
 }
 
-fn check_repo(repo: &str) -> Result<()> {
-    // `owner/name`, or `host/owner/name` for another host.
-    let ok = matches!(repo.split('/').count(), 2 | 3)
-        && repo.split('/').all(|p| {
+/// A repository as gh is told it: the host always explicit, so neither
+/// `GH_HOST` nor a default host can send a command elsewhere.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GhRepo {
+    pub host: String,
+    pub owner: String,
+    pub name: String,
+}
+
+impl GhRepo {
+    /// `-R`'s value: `host/owner/name`, also for github.com.
+    pub fn arg(&self) -> String {
+        format!("{}/{}/{}", self.host, self.owner, self.name)
+    }
+
+    /// For the card: `owner/name` on github.com, `host/owner/name` elsewhere.
+    pub fn display(&self) -> String {
+        if self.host == "github.com" {
+            format!("{}/{}", self.owner, self.name)
+        } else {
+            self.arg()
+        }
+    }
+
+    /// `owner/name`, `host/owner/name` or a repository URL.
+    pub fn parse(text: &str) -> Result<GhRepo> {
+        let t = text.trim().trim_end_matches('/').trim_end_matches(".git");
+        let t = t.split_once("://").map(|(_, r)| r).unwrap_or(t);
+        let parts: Vec<&str> = t.split('/').collect();
+        let (host, owner, name) = match parts.as_slice() {
+            [o, n] => ("github.com", *o, *n),
+            [h, o, n] => (*h, *o, *n),
+            _ => bail!("{text} is not a repository (owner/name or host/owner/name)"),
+        };
+        let part_ok = |p: &str| {
             !p.is_empty()
                 && p.chars()
                     .all(|c| c.is_ascii_alphanumeric() || "._-".contains(c))
-        });
-    if !ok {
-        bail!("{repo} is not a repository (owner/name or host/owner/name)");
+        };
+        let host_ok = !host.is_empty()
+            && host
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || ".-:".contains(c));
+        if !(host_ok && part_ok(owner) && part_ok(name)) {
+            bail!("{text} is not a repository (owner/name or host/owner/name)");
+        }
+        Ok(GhRepo {
+            host: host.to_ascii_lowercase(),
+            owner: owner.into(),
+            name: name.into(),
+        })
     }
-    Ok(())
 }
 
 // --------------------------------------------------------------------- push
@@ -840,22 +880,25 @@ fn lines(s: &str) -> Vec<String> {
         .collect()
 }
 
-/// `owner/name` of the session's `origin`, when it is on a known host.
-async fn origin_repo(dir: &Path) -> Option<String> {
+/// The repository of the session's `origin`.
+async fn origin_repo(dir: &Path) -> Option<GhRepo> {
     let url = git::opt(dir, &["remote", "get-url", "origin"]).await?;
-    repo_of_url(&url)
+    GhRepo::parse(&repo_of_url(&url)?).ok()
 }
 
 /// The repository a gh command acts on: `--repo`, else the session's origin.
-async fn repo_for(f: &Flags, dir: &Path) -> Result<String> {
-    let repo = match f.one("repo") {
-        Some(r) => r.trim_start_matches("https://github.com/").to_string(),
+async fn repo_for(f: &Flags, dir: &Path) -> Result<GhRepo> {
+    match f.one("repo") {
+        Some(r) => GhRepo::parse(r),
         None => origin_repo(dir)
             .await
-            .context("name the repository with --repo owner/name")?,
-    };
-    check_repo(&repo)?;
-    Ok(repo)
+            .context("name the repository with --repo owner/name"),
+    }
+}
+
+/// Whether an API endpoint has gh's repository placeholders.
+fn endpoint_needs_repo(endpoint: &str) -> bool {
+    endpoint.contains("{owner}") || endpoint.contains("{repo}") || endpoint.contains("{branch}")
 }
 
 /// The repository of a remote URL as gh names it: `owner/name` on
@@ -1013,7 +1056,7 @@ async fn pr_create(argv: &[String], dir: &Path, ctx: &ResolveContext) -> Result<
     let mut args: Vec<String> = vec![
         "pr".into(),
         "create".into(),
-        kv("repo", &repo),
+        kv("repo", &repo.arg()),
         kv("title", &title),
         kv("body", &body),
         kv("base", &base),
@@ -1028,7 +1071,7 @@ async fn pr_create(argv: &[String], dir: &Path, ctx: &ResolveContext) -> Result<
         kind: AirlockKind::PrCreate,
         summary: format!("Create PR “{title}” ({head} → {base})"),
         payload: AirlockPayload::PrCreate {
-            repo,
+            repo: repo.display(),
             base,
             head,
             title,
@@ -1078,21 +1121,43 @@ async fn api(argv: &[String], dir: &Path, ctx: &ResolveContext) -> Result<Resolv
     if f.positional.len() > 1 {
         bail!("gh api takes one endpoint");
     }
-    // Placeholders gh would fill from the folder are filled now, pinned.
+    // The host is pinned on every request; placeholders gh would fill from
+    // the folder are filled now with the owner and repository only.
+    let repo = if endpoint_needs_repo(&raw_endpoint) || f.one("hostname").is_none() {
+        repo_for(&f, dir).await.ok()
+    } else {
+        None
+    };
+    let host = match (f.one("hostname"), &repo) {
+        (Some(h), Some(r))
+            if !h.eq_ignore_ascii_case(&r.host) && endpoint_needs_repo(&raw_endpoint) =>
+        {
+            bail!("--hostname {h} is not the repository's host {}", r.host)
+        }
+        (Some(h), _) => h.to_ascii_lowercase(),
+        (None, Some(r)) => r.host.clone(),
+        (None, None) => "github.com".into(),
+    };
+    if !host
+        .chars()
+        .all(|c| c.is_ascii_alphanumeric() || ".-:".contains(c))
+    {
+        bail!("{host} is not a host name");
+    }
     let mut endpoint = raw_endpoint.clone();
-    if endpoint.contains('{') {
-        let repo = repo_for(&f, dir).await?;
-        let (owner, name) = repo.split_once('/').unwrap_or_default();
+    if endpoint_needs_repo(&endpoint) {
+        let repo =
+            repo.context("name the repository with --repo for the {owner}/{repo} placeholders")?;
         let branch = git::opt(dir, &["symbolic-ref", "-q", "--short", "HEAD"])
             .await
             .unwrap_or_default();
         endpoint = endpoint
-            .replace("{owner}", owner)
-            .replace("{repo}", name)
+            .replace("{owner}", &repo.owner)
+            .replace("{repo}", &repo.name)
             .replace("{branch}", &branch);
-        if endpoint.contains('{') {
-            bail!("{raw_endpoint} has a placeholder Aura cannot pin");
-        }
+    }
+    if endpoint.contains('{') {
+        bail!("{raw_endpoint} has a placeholder Aura cannot pin");
     }
     let method = f
         .one("method")
@@ -1135,10 +1200,9 @@ async fn api(argv: &[String], dir: &Path, ctx: &ResolveContext) -> Result<Resolv
         }
         args.push(kv("header", h));
     }
-    for name in ["hostname", "preview"] {
-        if let Some(v) = f.one(name) {
-            args.push(kv(name, v));
-        }
+    args.push(kv("hostname", &host));
+    if let Some(v) = f.one("preview") {
+        args.push(kv("preview", v));
     }
     let input = match f.one("input") {
         Some(file) => {
@@ -1243,7 +1307,7 @@ async fn gh_other(
             let pr = ctx
                 .prs
                 .iter()
-                .find(|p| p.number == n && p.repo.eq_ignore_ascii_case(&repo))
+                .find(|p| p.number == n && p.repo.eq_ignore_ascii_case(&repo.display()))
                 .cloned();
             if pr
                 .as_ref()
@@ -1256,7 +1320,7 @@ async fn gh_other(
                 "pr".to_string(),
                 "view".into(),
                 n.to_string(),
-                kv("repo", &repo),
+                kv("repo", &repo.arg()),
                 "--json=headRefOid".into(),
                 "--jq=.headRefOid".into(),
             ];
@@ -1286,7 +1350,7 @@ async fn gh_other(
                 "pr".into(),
                 "merge".into(),
                 n.to_string(),
-                kv("repo", &repo),
+                kv("repo", &repo.arg()),
                 kv("match-head-commit", &head),
             ];
             if !method.is_empty() {
@@ -1315,7 +1379,7 @@ async fn gh_other(
             );
             (
                 AirlockPayload::PrMerge {
-                    repo,
+                    repo: repo.display(),
                     number: n,
                     method: method.into(),
                     delete_branch,
@@ -1358,7 +1422,7 @@ async fn gh_other(
                 target.to_string(),
                 action.to_string(),
                 n.to_string(),
-                kv("repo", &repo),
+                kv("repo", &repo.arg()),
             ];
             if let Some(e) = &review_event {
                 args.push(format!("--{}", e.replace('_', "-")));
@@ -1372,7 +1436,7 @@ async fn gh_other(
             };
             (
                 AirlockPayload::Comment {
-                    repo,
+                    repo: repo.display(),
                     target: target.into(),
                     number: n,
                     body,
@@ -1412,7 +1476,7 @@ async fn gh_other(
                 "pr".to_string(),
                 action.to_string(),
                 n.to_string(),
-                kv("repo", &repo),
+                kv("repo", &repo.arg()),
             ];
             let mut values = serde_json::Map::new();
             for (k, vs) in &f.values {
@@ -1444,7 +1508,7 @@ async fn gh_other(
                 .unwrap_or_default();
             (
                 AirlockPayload::PrEdit {
-                    repo,
+                    repo: repo.display(),
                     number: n,
                     changes,
                 },
@@ -1487,7 +1551,7 @@ async fn gh_other(
             };
             let mut args = vec!["issue".to_string(), action.to_string()];
             args.extend(n.map(|n| n.to_string()));
-            args.push(kv("repo", &repo));
+            args.push(kv("repo", &repo.arg()));
             let mut values = serde_json::Map::new();
             for (k, vs) in &f.values {
                 if k == "repo" || k == "body-file" {
@@ -1515,7 +1579,7 @@ async fn gh_other(
             (
                 AirlockPayload::IssueWrite {
                     argv_summary: what.clone(),
-                    fields: json!({"action": action, "number": n, "repo": repo, "values": values}),
+                    fields: json!({"action": action, "number": n, "repo": repo.display(), "values": values}),
                 },
                 format!("{}{title}", what.trim_start_matches("gh ")),
                 args,

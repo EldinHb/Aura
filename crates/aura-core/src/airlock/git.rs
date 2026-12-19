@@ -219,6 +219,10 @@ fn command(tool: Tool) -> Result<tokio::process::Command> {
         .env("GIT_NO_REPLACE_OBJECTS", "1")
         // A partial clone never fetches what it lacks behind Aura's back.
         .env("GIT_NO_LAZY_FETCH", "1")
+        // The host and repository are always named on the command line;
+        // nothing in the environment may point gh elsewhere.
+        .env_remove("GH_HOST")
+        .env_remove("GH_REPO")
         .env("GH_PROMPT_DISABLED", "1")
         .env("GH_NO_UPDATE_NOTIFIER", "1")
         .stdin(Stdio::null())

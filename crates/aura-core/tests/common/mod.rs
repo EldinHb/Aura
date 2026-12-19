@@ -100,3 +100,6 @@ pub fn local_remotes() {
         ..git::tools()
     });
 }
+
+/// Held by tests that swap the trusted gh (process-wide) for a fake.
+pub static FAKE_GH: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());

@@ -341,6 +341,7 @@ async fn a_force_push_without_a_verified_remote_or_with_a_wrong_lease_is_refused
 #[cfg(unix)]
 #[tokio::test]
 async fn confirm_runs_the_trusted_gh_not_the_one_the_command_named() {
+    let _gh = FAKE_GH.lock().await;
     use aura_core::airlock::git as agit;
     let (tmp, _remote, work) = repo();
     let (m, _seen, s) = setup(&work).await;
@@ -385,7 +386,7 @@ async fn confirm_runs_the_trusted_gh_not_the_one_the_command_named() {
     .await;
     let ran = std::fs::read_to_string(&trusted).unwrap();
     assert!(
-        ran.contains("pr comment 3 --repo=acme/api --body=hi"),
+        ran.contains("pr comment 3 --repo=github.com/acme/api --body=hi"),
         "{ran}"
     );
     assert!(!planted.exists(), "the repository's gh never runs");
@@ -547,6 +548,7 @@ async fn an_own_branch_push_runs_only_to_the_destination_recorded_at_creation() 
 #[cfg(unix)]
 #[tokio::test]
 async fn a_gh_command_aura_cannot_pin_is_held_but_never_run() {
+    let _gh = FAKE_GH.lock().await;
     use aura_core::airlock::git as agit;
     let (tmp, _remote, work) = repo();
     let (m, _seen, s) = setup(&work).await;
@@ -590,4 +592,99 @@ async fn a_gh_command_aura_cannot_pin_is_held_but_never_run() {
         );
     }
     assert!(!ran.exists(), "gh never ran");
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn gh_runs_pinned_to_the_repository_host_whatever_gh_host_says() {
+    let _gh = FAKE_GH.lock().await;
+    use aura_core::airlock::git as agit;
+    let (tmp, _remote, work) = repo();
+    let (m, _seen, s) = setup(&work).await;
+    let ran = tmp.path().join("ran.txt");
+    let gh = tmp.path().join("gh");
+    std::fs::write(
+        &gh,
+        format!(
+            "#!/bin/sh\necho \"GH_HOST=$GH_HOST $@\" > {}\n",
+            ran.display()
+        ),
+    )
+    .unwrap();
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(&gh, std::fs::Permissions::from_mode(0o755)).unwrap();
+    agit::set_tools(agit::Tools {
+        gh: Some(gh),
+        allow_local_remotes: true,
+        ..agit::tools()
+    });
+    // The daemon's environment would send gh to another host.
+    std::env::set_var("GH_HOST", "evil.example");
+    git(
+        &work,
+        &[
+            "remote",
+            "set-url",
+            "origin",
+            "https://github.com/acme/api.git",
+        ],
+    );
+    let r = m
+        .airlock_stage(push_req(
+            &s,
+            &work,
+            &["gh", "api", "repos/{owner}/{repo}/issues", "-f", "title=x"],
+        ))
+        .await
+        .unwrap();
+    let a = m.airlock_get(r.id.as_deref().unwrap()).unwrap();
+    m.airlock_confirm(&a.id, &a.fingerprint).await.unwrap();
+    until(|| {
+        m.airlock_get(&a.id)
+            .unwrap()
+            .status
+            .is_final()
+            .then_some(())
+    })
+    .await;
+    let line = std::fs::read_to_string(&ran).unwrap();
+    assert!(line.starts_with("GH_HOST= "), "{line}");
+    assert!(
+        line.contains("repos/acme/api/issues") && line.contains("--hostname=github.com"),
+        "{line}"
+    );
+    // Another host stays that host, on every repository argument.
+    git(
+        &work,
+        &[
+            "remote",
+            "set-url",
+            "origin",
+            "https://airlock-trial.invalid/acme/api.git",
+        ],
+    );
+    let r = m
+        .airlock_stage(push_req(
+            &s,
+            &work,
+            &["gh", "pr", "comment", "3", "--body", "hi"],
+        ))
+        .await
+        .unwrap();
+    let a = m.airlock_get(r.id.as_deref().unwrap()).unwrap();
+    m.airlock_confirm(&a.id, &a.fingerprint).await.unwrap();
+    until(|| {
+        m.airlock_get(&a.id)
+            .unwrap()
+            .status
+            .is_final()
+            .then_some(())
+    })
+    .await;
+    let line = std::fs::read_to_string(&ran).unwrap();
+    assert!(
+        line.contains("--repo=airlock-trial.invalid/acme/api"),
+        "{line}"
+    );
+    std::env::remove_var("GH_HOST");
 }
