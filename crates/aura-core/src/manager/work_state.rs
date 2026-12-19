@@ -650,7 +650,7 @@ impl Manager {
     ) {
         let me = self.clone();
         let id = s.id.clone();
-        let iteration = s.iteration;
+        let iteration = turn.iteration.unwrap_or(s.iteration);
         tokio::spawn(async move {
             let me2 = me.clone();
             let id2 = id.clone();
@@ -916,8 +916,14 @@ impl Manager {
         let summary = match (&s.result, &turn) {
             (Some(r), _) if r.turn_id == turn_id => r.clone(),
             (_, Some(t)) => {
-                self.compute_result(&s.id, t, None, s.iteration, start_seq)?
-                    .0
+                self.compute_result(
+                    &s.id,
+                    t,
+                    None,
+                    t.iteration.unwrap_or(s.iteration),
+                    start_seq,
+                )?
+                .0
             }
             _ => return Err(no_result()),
         };
@@ -1258,7 +1264,27 @@ impl Manager {
         if s.archived {
             return Err(archived());
         }
+        // The same session kinds as a turn's own end (§2.2).
+        if s.mode == SessionMode::Terminal {
+            return Err(
+                WorkError::new("not_reviewable", "a terminal has no result to review").into(),
+            );
+        }
+        if s.feature_owner {
+            return Err(WorkError::new(
+                "not_reviewable",
+                "a feature owner's result is its delivery report",
+            )
+            .into());
+        }
         let _gate = self.gate(id).await;
+        if s.orchestrator && !self.tree_settled(&s) {
+            return Err(WorkError::new(
+                "working",
+                "its workers are still working; review it once they stop",
+            )
+            .into());
+        }
         let (busy, last, head) = {
             let rts = self.inner.runtimes.lock();
             match rts.get(id) {
@@ -1282,9 +1308,18 @@ impl Manager {
             })?,
         };
         let head_before = head.filter(|(t, _)| *t == turn.id).and_then(|(_, h)| h);
-        let mut open = false;
+        let pending =
+            self.inner.runtimes.lock().get(id).is_some_and(|rt| {
+                !rt.pending_approvals.is_empty() || !rt.pending_inputs.is_empty()
+            });
+        let mut open = pending;
+        let mut gone = false;
         let s = self.change_session_stored(id, false, |x| {
-            if x.pending_count > 0 {
+            if x.archived {
+                gone = true;
+                return false;
+            }
+            if open || x.pending_count > 0 {
                 open = true;
                 return false;
             }
@@ -1302,6 +1337,9 @@ impl Manager {
             }
             true
         })?;
+        if gone {
+            return Err(archived());
+        }
         if open {
             return Err(WorkError::new(
                 "pending_open",
