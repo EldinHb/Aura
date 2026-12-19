@@ -357,6 +357,27 @@ pub fn graphql_is_query(doc: &str) -> bool {
             .any(|w| w == "mutation" || w == "subscription")
 }
 
+/// Whether a shell command line holds a gated command.
+pub fn gated_text(command: &str) -> bool {
+    split_shell(command)
+        .iter()
+        .any(|argv| gated(argv).is_some())
+}
+
+/// A tool's name as an MCP (server, tool): `mcp__server__tool`, or
+/// `server/tool`, `server.tool`, `server:tool`.
+pub fn mcp_tool_of(name: &str) -> Option<(String, String)> {
+    claude_mcp_tool(name).or_else(|| {
+        name.split_once(['/', '.', ':'])
+            .map(|(a, b)| (a.to_string(), b.to_string()))
+    })
+}
+
+/// Whether a tool, by name, is a GitHub MCP write.
+pub fn gated_tool_name(name: &str) -> bool {
+    mcp_tool_of(name).is_some_and(|(server, tool)| gated_mcp(&server, &tool))
+}
+
 /// An MCP tool that writes to GitHub: a server whose name contains `github`
 /// and a tool named for a write.
 pub fn gated_mcp(server: &str, tool: &str) -> bool {

@@ -834,7 +834,7 @@ impl Manager {
         let mut s = s.clone();
         s.instructions = Some(self.instructions_for(&s)?);
         s.mcp_servers = self.mcp_servers_for(&s);
-        s.airlock = self.agent_airlock(&s);
+        s.airlock = self.agent_airlock(&s)?;
         Ok(s)
     }
 
@@ -1936,6 +1936,16 @@ impl Manager {
         let argv = s.command.clone().unwrap_or_else(aura_pty::default_shell);
         let mut spec = PtySpec::new(argv, s.cwd.clone());
         spec.env.push(("AURA_SESSION_ID".into(), id.to_string()));
+        // An agent CLI in terminal mode gets the Airlock's env and shims too
+        // (its own hook and approvals do not apply there); a plain shell is
+        // the user's.
+        if s.provider != ProviderKind::Terminal {
+            if let Some(a) = self.agent_airlock(&s)? {
+                spec.env.extend(a.env);
+                spec.env
+                    .extend(a.remove.into_iter().map(|v| (v, String::new())));
+            }
+        }
         let handle = PtyHandle::spawn(spec)?;
         if let Some(saved) = self.inner.store.load_scrollback(id)? {
             handle.seed_scrollback(&saved);

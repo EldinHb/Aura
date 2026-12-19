@@ -146,6 +146,9 @@ impl ClaudeDriver {
         cmd.env("AURA_SESSION", "1");
         if let Some(airlock) = &session.airlock {
             cmd.envs(airlock.env.iter().map(|(k, v)| (k, v)));
+            for v in &airlock.remove {
+                cmd.env_remove(v);
+            }
         }
         cmd.stdin(Stdio::piped())
             .stdout(Stdio::piped())

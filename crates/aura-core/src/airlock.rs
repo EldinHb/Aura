@@ -476,6 +476,9 @@ pub struct AgentAirlock {
     /// provider whose shell runs without a login profile (Codex under the
     /// Airlock). `env` is applied after it and wins, PATH included.
     pub shell_env: Vec<(String, String)>,
+    /// Variables taken out of the agent's environment: GitHub tokens, which
+    /// would let it write past the Airlock ([`TOKEN_VARS`]).
+    pub remove: Vec<String>,
     /// `<aura> airlock hook`, quoted for a shell.
     pub hook: String,
 }
@@ -578,6 +581,16 @@ pub const EXPIRE_HOURS_DEFAULT: u64 = 72;
 /// A confirmed action is stopped after this many seconds. Default 120.
 pub const RUN_TIMEOUT_S_KEY: &str = "airlock.run_timeout_s";
 pub const RUN_TIMEOUT_S_DEFAULT: u64 = 120;
+/// Start agents without the Airlock when it cannot be set up for them.
+/// Default false: they do not start.
+pub const ALLOW_UNPROTECTED_KEY: &str = "airlock.allow_unprotected";
+/// GitHub tokens never in an agent's environment while the Airlock is on.
+pub const TOKEN_VARS: &[&str] = &[
+    "GH_TOKEN",
+    "GITHUB_TOKEN",
+    "GH_ENTERPRISE_TOKEN",
+    "GITHUB_ENTERPRISE_TOKEN",
+];
 /// OS notification on staging. Default true.
 pub const NOTIFY_KEY: &str = "notify.airlock";
 
@@ -613,7 +626,9 @@ pub fn validate_setting(key: &str, value: &str) -> anyhow::Result<()> {
         CONFIRM_STYLE_KEY if !matches!(value, "hold" | "dialog") => {
             bail!("expected \"hold\" or \"dialog\" for {key}")
         }
-        ALLOW_OWN_BRANCH_PUSH_KEY | NOTIFY_KEY if !matches!(value, "true" | "false") => {
+        ALLOW_OWN_BRANCH_PUSH_KEY | NOTIFY_KEY | ALLOW_UNPROTECTED_KEY
+            if !matches!(value, "true" | "false") =>
+        {
             bail!("expected true or false for {key}")
         }
         HOLD_MS_KEY => number(200, 5000),

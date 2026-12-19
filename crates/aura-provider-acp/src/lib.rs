@@ -308,6 +308,9 @@ impl AcpDriver {
             .stdin(std::process::Stdio::piped())
             .stdout(std::process::Stdio::piped())
             .stderr(std::process::Stdio::piped());
+        for v in session.airlock.iter().flat_map(|a| &a.remove) {
+            cmd.env_remove(v);
+        }
         let (mut child, group) = aura_core::process::spawn_job(&mut cmd)
             .with_context(|| format!("start {}", spec.command.join(" ")))?;
         let stdin = child.stdin.take().context("agent stdin")?;
@@ -361,6 +364,7 @@ impl AcpDriver {
             store,
         } = link;
         let mapper = Arc::new(Mutex::new(SessionMapper::new(&session.id)));
+        mapper.lock().airlock = session.airlock.is_some();
         let life = Arc::new(AtomicU8::new(RUNNING));
         tokio::spawn(process_incoming(
             conn.clone(),

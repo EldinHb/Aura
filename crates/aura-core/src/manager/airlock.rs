@@ -29,8 +29,8 @@ pub(super) struct State {
     actions: BTreeMap<String, AirlockAction>,
     /// Approved MCP calls the agent may now make once: (session, fingerprint, until).
     allowances: Vec<(SessionId, String, DateTime<Utc>)>,
-    /// The shims and the remote helper are in place.
-    bin_ready: bool,
+    /// Agents must not start without the Airlock (see `require_airlock`).
+    required: bool,
     /// Approvals let through after all (the Airlock was off for them).
     passed: std::collections::HashSet<String>,
 }
@@ -835,10 +835,7 @@ impl Manager {
             });
         }
         let name = p.get("tool_name").and_then(Value::as_str)?;
-        let (server, tool) = al::parse::claude_mcp_tool(name).or_else(|| {
-            name.split_once(['/', '.', ':'])
-                .map(|(a, b)| (a.into(), b.into()))
-        })?;
+        let (server, tool) = al::parse::mcp_tool_of(name)?;
         al::parse::gated_mcp(&server, &tool).then(|| AirlockStageRequest {
             session_id: session_id.into(),
             cwd,
@@ -854,28 +851,40 @@ impl Manager {
 
     /// The Airlock's env and hook for an agent about to start, when the
     /// Airlock is on and `aura` is known.
-    pub(super) fn agent_airlock(&self, s: &Session) -> Option<AgentAirlock> {
+    pub(super) fn agent_airlock(&self, s: &Session) -> Result<Option<AgentAirlock>> {
         if self.get_setting(al::MODE_KEY).ok().flatten().as_deref() == Some("off") {
-            return None;
+            return Ok(None);
         }
-        let (aura, data_dir) = self.aura_cli()?;
-        let bin = data_dir.join("airlock").join("bin");
-        if !self.inner.airlock.lock().bin_ready {
-            match install_bin(&bin, &aura) {
-                Ok(()) => self.inner.airlock.lock().bin_ready = true,
-                // Windows locks a helper a running git uses: the copy in
-                // place still stages, so keep it rather than go without.
-                Err(e) if bin.join(al::REMOTE_HELPER).exists() => {
-                    tracing::warn!("airlock shims in {} not refreshed: {e:#}", bin.display());
-                }
-                Err(e) => {
-                    tracing::warn!(
-                        "could not set up the airlock shims in {}: {e:#}",
-                        bin.display()
-                    );
-                    return None;
-                }
+        let required = self.inner.airlock.lock().required;
+        let unprotected = || {
+            self.get_setting(al::ALLOW_UNPROTECTED_KEY)
+                .ok()
+                .flatten()
+                .as_deref()
+                == Some("true")
+        };
+        // Fails closed: an agent the Airlock should cover and cannot does not
+        // start, unless the user said it may (Settings → Airlock).
+        let refuse = |why: String| -> Result<Option<AgentAirlock>> {
+            if !required || unprotected() {
+                tracing::warn!("starting {} without the Airlock: {why}", s.id);
+                return Ok(None);
             }
+            Err(WorkError::new(
+                "airlock_unavailable",
+                format!(
+                    "Aura's airlock could not be set up for this agent ({why}), so it was not started. \
+                     Fix it, turn the Airlock off, or allow agents without it in Settings → Airlock."
+                ),
+            )
+            .into())
+        };
+        let Some((aura, data_dir)) = self.aura_cli() else {
+            return refuse("the `aura` program was not found next to aurad".into());
+        };
+        let bin = data_dir.join("airlock").join("bin");
+        if let Err(e) = install_bin(&bin, &aura).and_then(|()| verify_bin(&bin, &aura)) {
+            return refuse(format!("the shims in {}: {e:#}", bin.display()));
         }
         let sep = if cfg!(windows) { ";" } else { ":" };
         let path = std::env::var("PATH").unwrap_or_default();
@@ -889,14 +898,25 @@ impl Manager {
         env.extend(al::git_config_env(&self.airlock_hosts(), &daemon_env));
         let shell_env = crate::which::login_env()
             .iter()
-            .filter(|(k, _)| !env.iter().any(|(e, _)| e == k) && !k.starts_with("GIT_CONFIG_"))
+            .filter(|(k, _)| {
+                !env.iter().any(|(e, _)| e == k)
+                    && !k.starts_with("GIT_CONFIG_")
+                    && !al::TOKEN_VARS.contains(&k.as_str())
+            })
             .cloned()
             .collect();
-        Some(AgentAirlock {
+        Ok(Some(AgentAirlock {
             env,
             shell_env,
+            remove: al::TOKEN_VARS.iter().map(|v| v.to_string()).collect(),
             hook: format!("{} airlock hook", shell_quote(&aura.display().to_string())),
-        })
+        }))
+    }
+
+    /// The daemon runs agents only with the Airlock (when it is on): set by
+    /// aurad. A manager without it (embedded, tests) starts them without.
+    pub fn require_airlock(&self) {
+        self.inner.airlock.lock().required = true;
     }
 
     fn has_conflict_collision(&self, session_id: &str) -> bool {
@@ -931,26 +951,39 @@ fn not_found(id: &str) -> anyhow::Error {
 
 /// Write the shims and link the remote helper into `bin`.
 fn install_bin(bin: &Path, aura: &Path) -> Result<()> {
+    // The folder itself, never a link to somewhere else.
+    if std::fs::symlink_metadata(bin).is_ok_and(|m| !m.is_dir()) {
+        std::fs::remove_file(bin)?;
+    }
     std::fs::create_dir_all(bin)?;
     let quoted = shell_quote(&aura.display().to_string());
     for (name, body) in al::SHIMS {
         let path = bin.join(name);
         let body = body.replace("AURA", &quoted);
-        if std::fs::read_to_string(&path).ok().as_deref() != Some(body.as_str()) {
-            std::fs::write(&path, body)?;
-        }
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755))?;
+        let current = std::fs::symlink_metadata(&path)
+            .ok()
+            .filter(|m| m.is_file())
+            .and_then(|_| std::fs::read_to_string(&path).ok());
+        if current.as_deref() != Some(body.as_str()) {
+            replace_atomically(bin, &path, |tmp| {
+                std::fs::write(tmp, &body)?;
+                #[cfg(unix)]
+                {
+                    use std::os::unix::fs::PermissionsExt;
+                    std::fs::set_permissions(tmp, std::fs::Permissions::from_mode(0o755))?;
+                }
+                Ok(())
+            })?;
         }
     }
     #[cfg(unix)]
     {
         let helper = bin.join(al::REMOTE_HELPER);
         if std::fs::read_link(&helper).ok().as_deref() != Some(aura) {
-            let _ = std::fs::remove_file(&helper);
-            std::os::unix::fs::symlink(aura, &helper)?;
+            replace_atomically(bin, &helper, |tmp| {
+                std::os::unix::fs::symlink(aura, tmp)?;
+                Ok(())
+            })?;
         }
     }
     // Windows: `aura.exe` under the helper's and the shims' names.
@@ -960,7 +993,54 @@ fn install_bin(bin: &Path, aura: &Path) -> Result<()> {
             let _ = std::fs::remove_file(bin.join(old));
         }
         for name in al::EXE_SHIMS.iter().chain([&al::REMOTE_HELPER]) {
-            link_or_copy(aura, &bin.join(name))?;
+            // A copy Windows keeps locked (a git using it) is checked below.
+            let _ = link_or_copy(aura, &bin.join(name));
+        }
+    }
+    Ok(())
+}
+
+/// Make `target` by writing a new entry next to it and renaming it over
+/// the old one: the old entry is replaced, a link there is not followed.
+fn replace_atomically(
+    bin: &Path,
+    target: &Path,
+    make: impl FnOnce(&Path) -> Result<()>,
+) -> Result<()> {
+    let tmp = bin.join(format!(".tmp-{}", crate::new_id()));
+    let made = make(&tmp).and_then(|()| Ok(std::fs::rename(&tmp, target)?));
+    if made.is_err() {
+        let _ = std::fs::remove_file(&tmp);
+    }
+    made
+}
+
+/// The shims and helper in `bin` are Aura's: the shim scripts as written,
+/// the helper (and on Windows the exe shims) `aura` itself.
+fn verify_bin(bin: &Path, aura: &Path) -> Result<()> {
+    let quoted = shell_quote(&aura.display().to_string());
+    for (name, body) in al::SHIMS {
+        let path = bin.join(name);
+        let meta = std::fs::symlink_metadata(&path)?;
+        if !meta.is_file() || std::fs::read_to_string(&path)? != body.replace("AURA", &quoted) {
+            bail!("{} is not Aura's shim", path.display());
+        }
+    }
+    #[cfg(unix)]
+    {
+        let helper = bin.join(al::REMOTE_HELPER);
+        if std::fs::read_link(&helper)? != aura {
+            bail!("{} is not Aura's helper", helper.display());
+        }
+    }
+    #[cfg(windows)]
+    {
+        let size = std::fs::metadata(aura)?.len();
+        for name in al::EXE_SHIMS.iter().chain([&al::REMOTE_HELPER]) {
+            let meta = std::fs::symlink_metadata(bin.join(name))?;
+            if !meta.is_file() || meta.len() != size {
+                bail!("{name} is not Aura's");
+            }
         }
     }
     Ok(())

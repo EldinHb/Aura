@@ -283,6 +283,12 @@ impl Provider for CodexProvider {
         // (docs/design/airlock.md).
         if let Some(airlock) = &session.airlock {
             config.insert("allow_login_shell".into(), json!(false));
+            // GitHub tokens of the app-server's own environment stay out of
+            // the agent's commands.
+            config.insert(
+                "shell_environment_policy.exclude".into(),
+                json!(airlock.remove),
+            );
             for (k, v) in airlock.shell_env.iter().chain(&airlock.env) {
                 config.insert(format!("shell_environment_policy.set.{k}"), json!(v));
             }

@@ -162,6 +162,8 @@ async fn main() -> Result<()> {
         ),
         _ => tracing::warn!("`aura` not found next to aurad; orchestrators will have no tools"),
     }
+    // Agents start only with the Airlock (when it is on), or not at all.
+    manager.require_airlock();
     let restored = manager.restore()?;
     // Restored sessions start no agent; agents started from now on that are
     // no longer needed (finished scheduled runs, sessions idle for hours) are stopped.
