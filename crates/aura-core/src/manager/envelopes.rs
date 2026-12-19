@@ -173,8 +173,14 @@ impl Manager {
     fn in_flight_usd(&self, s: &Session) -> Option<f64> {
         let start = self.inner.envelopes.lock().turn_start.get(&s.id).cloned()?;
         let spent = s.usage.since(&start);
-        if let Some(c) = spent.total_cost_usd {
+        if let Some(c) = spent.total_cost_usd.filter(|c| *c > 0.0) {
             return Some(c);
+        }
+        // Only cumulative token counts are spend; a report of the context
+        // size (Claude's, mid-turn) is not. Claude reports what a turn cost
+        // when it ends, so its dollar cap holds at turn end, its time cap live.
+        if !s.usage.running_totals || !start.running_totals {
+            return None;
         }
         let counting = if s.provider == ProviderKind::Codex {
             crate::pricing::CachedTokens::Included
@@ -289,11 +295,14 @@ impl Manager {
     }
 
     /// Set or change a scope's caps (`envelope.set`); None when it has none left.
+    /// Raising or removing a cap is the user's, from Aura's window or a
+    /// paired device (`trusted`); adding or lowering one is anyone's.
     pub async fn envelope_set(
         &self,
         scope: EnvelopeScope,
         cap_usd: CapChange,
         cap_minutes: CapChange,
+        trusted: bool,
     ) -> Result<Option<Envelope>> {
         let head = self.get_session(Self::scope_head(&scope)).map_err(|_| {
             WorkError::new(
@@ -313,6 +322,20 @@ impl Manager {
                 return Err(
                     WorkError::new("invalid_cap", "a cap must be a positive number").into(),
                 );
+            }
+        }
+        if !trusted {
+            if let Some(cur) = self.stored_for(&scope) {
+                let looser = |cur: Option<f64>, change: CapChange| match (cur, change) {
+                    (Some(_), Some(None)) => true,
+                    (Some(c), Some(Some(n))) => n > c,
+                    _ => false,
+                };
+                if looser(cur.envelope.cap_usd, cap_usd)
+                    || looser(cur.envelope.cap_minutes, cap_minutes)
+                {
+                    return Err(not_window());
+                }
             }
         }
         let mut stored = match self.stored_for(&scope) {
@@ -418,7 +441,10 @@ impl Manager {
 
     /// Raise a reached envelope's caps, clear its blocker, and resume what
     /// it interrupted when asked (`envelope.raise`).
-    pub async fn envelope_raise(&self, raise: EnvelopeRaise) -> Result<Envelope> {
+    pub async fn envelope_raise(&self, raise: EnvelopeRaise, trusted: bool) -> Result<Envelope> {
+        if !trusted {
+            return Err(not_window());
+        }
         self.envelopes_load();
         let mut stored = self
             .inner
@@ -513,10 +539,74 @@ impl Manager {
             session_id: s.id.clone(),
         };
         if let Err(e) = self
-            .envelope_set(scope, usd.map(Some), minutes.map(Some))
+            .envelope_set(scope, usd.map(Some), minutes.map(Some), true)
             .await
         {
             tracing::warn!("could not give {} its default envelope: {e:#}", s.id);
+        }
+    }
+
+    /// Refuses a turn for a session under a reached envelope: until it is
+    /// raised, nothing starts one (the user, an orchestrator, a report, a note).
+    pub(super) fn envelope_allows_turn(&self, session_id: &str) -> Result<()> {
+        self.envelopes_load();
+        let Ok(s) = self.get_session(session_id) else {
+            return Ok(());
+        };
+        let reached = self
+            .inner
+            .envelopes
+            .lock()
+            .envelopes
+            .values()
+            .find(|st| {
+                st.envelope.state == EnvelopeState::Reached && self.in_scope(&st.envelope.scope, &s)
+            })
+            .map(|st| st.envelope.clone());
+        match reached {
+            Some(e) => Err(WorkError::new(
+                "envelope_reached",
+                match en::used_pct(&e) {
+                    Some((_, EnvelopeMeasure::Usd, used, cap)) => {
+                        format!("Envelope reached: ${used:.2} of ${cap:.2}. Raise it to continue.")
+                    }
+                    Some((_, _, used, cap)) => {
+                        format!(
+                            "Envelope reached: {used:.0} of {cap:.0} min. Raise it to continue."
+                        )
+                    }
+                    None => "Envelope reached. Raise it to continue.".into(),
+                },
+            )
+            .into()),
+            None => Ok(()),
+        }
+    }
+
+    /// Stop a session's turn for its envelope: interrupt, again if it is
+    /// still running, and stop the agent when it does not listen.
+    async fn envelope_stop(&self, id: &str) {
+        let running = |m: &Manager| {
+            m.inner
+                .runtimes
+                .lock()
+                .get(id)
+                .is_some_and(|r| r.current_turn.is_some())
+        };
+        for attempt in 0..3 {
+            if let Err(e) = self.interrupt(id).await {
+                tracing::warn!(
+                    "could not stop {id} at its envelope (try {}): {e:#}",
+                    attempt + 1
+                );
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(500 * (attempt + 1))).await;
+            if !running(self) {
+                return;
+            }
+        }
+        if let Err(e) = self.stop(id).await {
+            tracing::warn!("could not stop the agent of {id} at its envelope: {e:#}");
         }
     }
 
@@ -616,6 +706,23 @@ impl Manager {
         for id in ids {
             self.envelope_check(&id).await;
         }
+        // A turn that started anyway under a reached envelope is stopped.
+        let reached: Vec<EnvelopeScope> = self
+            .inner
+            .envelopes
+            .lock()
+            .envelopes
+            .values()
+            .filter(|st| st.envelope.state == EnvelopeState::Reached)
+            .map(|st| st.envelope.scope.clone())
+            .collect();
+        for scope in reached {
+            for s in self.scope_sessions(&scope) {
+                if running.contains(&s.id) {
+                    self.envelope_stop(&s.id).await;
+                }
+            }
+        }
     }
 
     /// Measure one envelope, keep it, and act on what it crossed.
@@ -689,9 +796,7 @@ impl Manager {
                         .get(&s.id)
                         .is_some_and(|r| r.current_turn.is_some());
                     if running {
-                        if let Err(e) = self.interrupt(&s.id).await {
-                            tracing::warn!("could not stop {} at its envelope: {e:#}", s.id);
-                        }
+                        self.envelope_stop(&s.id).await;
                         interrupted.push(s.id);
                     }
                 }
@@ -711,6 +816,14 @@ impl Manager {
             }
         }
     }
+}
+
+fn not_window() -> anyhow::Error {
+    WorkError::new(
+        "not_window",
+        "raising or removing an envelope is done in Aura's window or on a paired device",
+    )
+    .into()
 }
 
 fn turn_minutes(turn: &Turn) -> f64 {

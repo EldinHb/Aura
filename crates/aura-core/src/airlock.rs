@@ -610,6 +610,11 @@ fn inherit() -> String {
     "inherit".into()
 }
 
+/// Settings only Aura's window may change: the Airlock's own.
+pub fn window_only_setting(key: &str) -> bool {
+    key.starts_with("airlock.")
+}
+
 /// Check an Airlock setting before it is stored. Other keys pass.
 pub fn validate_setting(key: &str, value: &str) -> anyhow::Result<()> {
     use anyhow::bail;

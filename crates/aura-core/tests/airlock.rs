@@ -389,7 +389,8 @@ async fn confirm_runs_the_trusted_gh_not_the_one_the_command_named() {
 async fn a_forged_marker_is_only_a_proposal_inside_the_session() {
     let (tmp, remote, work) = repo();
     let (m, seen, s) = setup(&work).await;
-    m.set_setting(al::ALLOW_OWN_BRANCH_PUSH_KEY, "true").ok();
+    m.set_setting_trusted(al::ALLOW_OWN_BRANCH_PUSH_KEY, "true")
+        .unwrap();
     let other = tmp.path().join("other");
     std::fs::create_dir_all(&other).unwrap();
     git(&other, &["init", "-q"]);

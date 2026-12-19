@@ -506,7 +506,21 @@ impl Manager {
         self.inner.store.get_setting(key)
     }
 
+    /// Set a setting. The Airlock's (`airlock.*`) are refused here: they
+    /// are the user's, from Aura's window ([`Manager::set_setting_trusted`]).
     pub fn set_setting(&self, key: &str, value: &str) -> Result<()> {
+        if crate::airlock::window_only_setting(key) {
+            return Err(crate::work::WorkError::new(
+                "not_window",
+                format!("{key} is changed in Aura's window (Settings → Airlock), not with the daemon's token"),
+            )
+            .into());
+        }
+        self.set_setting_trusted(key, value)
+    }
+
+    /// Set any setting, the Airlock's too: for Aura's window.
+    pub fn set_setting_trusted(&self, key: &str, value: &str) -> Result<()> {
         if key == orchestrator::ALLOW_UNATTENDED_WORKERS && !matches!(value, "true" | "false") {
             bail!("expected true or false for {key}");
         }
@@ -1235,6 +1249,11 @@ impl Manager {
                 self.pty_input(id, &data)
             }
             SessionMode::Structured => {
+                // A reached envelope holds every turn until it is raised
+                // (checked again where every message is handed over).
+                if !input.steer {
+                    self.envelope_allows_turn(id)?;
+                }
                 let driver = {
                     // Until the message is on its way, the agent is not
                     // stopped under it: once `awaiting_turn` is set the
@@ -1257,6 +1276,16 @@ impl Manager {
     }
 
     async fn dispatch_input(&self, id: &str, driver: Arc<dyn Driver>, input: Input) -> Result<()> {
+        // Every turn passes here (the user's, workers', reports, notes,
+        // resumes): a reached envelope holds them all until it is raised.
+        if !input.steer {
+            if let Err(e) = self.envelope_allows_turn(id) {
+                if let Some(rt) = self.inner.runtimes.lock().get_mut(id) {
+                    rt.awaiting_turn = None;
+                }
+                return Err(e);
+            }
+        }
         self.stage_attachments(id, &input);
         let staged = (!input.images.is_empty()).then(|| input.text.clone());
         let sent = driver.send(input).await;

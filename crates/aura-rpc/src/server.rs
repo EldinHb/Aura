@@ -746,6 +746,12 @@ async fn remote_dispatch(
         }
         // A paired device is the user's own: it may confirm, as the window may.
         "airlock.confirm" => airlock_confirm(&state.manager, &req.params).await,
+        // And raise or remove an envelope.
+        "envelope.raise" => ok(state
+            .manager
+            .envelope_raise(params(&req.params)?, true)
+            .await?),
+        "envelope.set" => envelope_set(&state.manager, &req.params, true).await,
         m if crate::remote::REMOTE_MOD_METHODS.contains(&m)
             || m.starts_with(crate::remote::REMOTE_MOD_PREFIX) =>
         {
@@ -1390,6 +1396,15 @@ impl From<anyhow::Error> for DispatchError {
     }
 }
 
+/// Refused: only Aura's window may do this, not the daemon's token alone.
+fn not_window(message: &str) -> DispatchError {
+    DispatchError {
+        code: ERR_FORBIDDEN,
+        message: format!("{message}; if Aura did not start this daemon, restart it from the app"),
+        data: Some(json!({"code": "not_window"})),
+    }
+}
+
 /// `airlock.confirm {id, fingerprint}`, once the caller may confirm.
 async fn airlock_confirm(m: &aura_core::Manager, p: &Value) -> Result<Value, DispatchError> {
     #[derive(Deserialize)]
@@ -1399,6 +1414,28 @@ async fn airlock_confirm(m: &aura_core::Manager, p: &Value) -> Result<Value, Dis
     }
     let P { id, fingerprint } = params(p)?;
     ok(m.airlock_confirm(&id, &fingerprint).await?)
+}
+
+/// `envelope.set {scope, cap_usd?, cap_minutes?}`; `trusted` may loosen a cap.
+async fn envelope_set(
+    m: &aura_core::Manager,
+    p: &Value,
+    trusted: bool,
+) -> Result<Value, DispatchError> {
+    #[derive(Deserialize)]
+    struct P {
+        scope: EnvelopeScope,
+        #[serde(default, deserialize_with = "present")]
+        cap_usd: CapChange,
+        #[serde(default, deserialize_with = "present")]
+        cap_minutes: CapChange,
+    }
+    let P {
+        scope,
+        cap_usd,
+        cap_minutes,
+    } = params(p)?;
+    ok(m.envelope_set(scope, cap_usd, cap_minutes, trusted).await?)
 }
 
 /// A field that may be left out (`None`), null (`Some(None)`) or set.
@@ -1501,16 +1538,20 @@ async fn dispatch(
             let change: crate::remote::RemoteConfigure = params(p)?;
             // An agent must not open this machine to the network: a
             // session's tools may only turn remote access off.
-            if session.is_some()
-                && (change.enabled == Some(true)
-                    || change.bind_address.is_some()
-                    || change.port.is_some())
-            {
+            let opens = change.enabled == Some(true)
+                || change.bind_address.is_some()
+                || change.port.is_some();
+            if session.is_some() && opens {
                 return Err(DispatchError {
                     code: ERR_FORBIDDEN,
                     message: "a session's tools may turn remote access off, not on or move it; the user does that in Aura".into(),
                     data: None,
                 });
+            }
+            // A paired device may confirm airlock actions: opening this
+            // computer to one is the window's, not the daemon token's.
+            if opens && !window.load(std::sync::atomic::Ordering::SeqCst) {
+                return Err(not_window("remote access is turned on in Aura's window"));
             }
             ok(state.remote.configure(state, change).await?)
         }
@@ -1523,6 +1564,9 @@ async fn dispatch(
                     message: "a session's tools may not pair devices".into(),
                     data: None,
                 });
+            }
+            if !window.load(std::sync::atomic::Ordering::SeqCst) {
+                return Err(not_window("devices are paired in Aura's window"));
             }
             ok(state.remote.start_pairing()?)
         }
@@ -2558,22 +2602,13 @@ async fn dispatch(
             ok(m.envelope_get(&scope)?)
         }
         "envelope.set" => {
-            #[derive(Deserialize)]
-            struct P {
-                scope: EnvelopeScope,
-                #[serde(default, deserialize_with = "present")]
-                cap_usd: CapChange,
-                #[serde(default, deserialize_with = "present")]
-                cap_minutes: CapChange,
-            }
-            let P {
-                scope,
-                cap_usd,
-                cap_minutes,
-            } = params(p)?;
-            ok(m.envelope_set(scope, cap_usd, cap_minutes).await?)
+            let trusted = window.load(std::sync::atomic::Ordering::SeqCst);
+            envelope_set(m, p, trusted).await
         }
-        "envelope.raise" => ok(m.envelope_raise(params(p)?).await?),
+        "envelope.raise" => {
+            let trusted = window.load(std::sync::atomic::Ordering::SeqCst);
+            ok(m.envelope_raise(params(p)?, trusted).await?)
+        }
         "collision.list" => {
             #[derive(Deserialize)]
             struct P {
@@ -2771,7 +2806,12 @@ async fn dispatch(
                 value: String,
             }
             let P { key, value } = params(p)?;
-            m.set_setting(&key, &value)?;
+            // The Airlock's settings are the window's alone (see Manager::set_setting).
+            if window.load(std::sync::atomic::Ordering::SeqCst) {
+                m.set_setting_trusted(&key, &value)?;
+            } else {
+                m.set_setting(&key, &value)?;
+            }
             ok(true)
         }
         "fs.home" => ok(dirs::home_dir().map(|p| p.to_string_lossy().to_string())),
