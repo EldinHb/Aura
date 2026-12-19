@@ -448,7 +448,7 @@ pub fn github_repo(cwd: &str) -> Result<Option<String>> {
 }
 
 /// `owner/repo` from a github.com remote URL in HTTPS, SSH or scp-like form.
-fn parse_github_remote(url: &str) -> Option<String> {
+pub(crate) fn parse_github_remote(url: &str) -> Option<String> {
     let path = [
         "https://github.com/",
         "http://github.com/",

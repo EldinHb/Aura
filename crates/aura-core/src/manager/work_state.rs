@@ -1546,33 +1546,42 @@ impl Manager {
                 .iter()
                 .any(|p| p.url.eq_ignore_ascii_case(&pr.url) && p.state == PrState::Merged);
         let owned = newly_merged && self.owns_pr(&s, &pr).await;
-        if owned {
-            self.note_evidence(
-                WORK_MERGES,
-                id,
-                KEEP_MERGES,
-                vec![wk::VerifiedMerge {
-                    repo: pr.repo.to_ascii_lowercase(),
-                    number: pr.number,
-                    head_sha: pr.head_sha.clone(),
-                    base_ref: pr.base_ref.clone(),
-                }],
-            );
-        }
         let merge_commit = pr.merge_commit.clone();
+        let mut verified = None;
+        // Checked again as the fact is stored, after the ownership lookup
+        // (which awaited): only a fresh report (not older than the one kept)
+        // of a merge still new for this very PR accepts and counts.
         self.change_session(id, false, |s| {
             if let Some(old) = s.prs.iter().find(|p| p.url == pr.url) {
                 if old.checked_at > pr.checked_at || *old == pr {
                     return false;
                 }
             }
+            let still_new = pr.state == PrState::Merged
+                && !s
+                    .prs
+                    .iter()
+                    .any(|p| p.url.eq_ignore_ascii_case(&pr.url) && p.state == PrState::Merged);
             s.prs.retain(|p| p.url != pr.url);
             s.prs.push(pr.clone());
-            if owned {
+            if owned
+                && still_new
+                && wk::pr_identity(&pr.url)
+                    .is_some_and(|(r, n)| r == pr.repo.to_ascii_lowercase() && n == pr.number)
+            {
                 merge_accept(s, merge_commit.clone());
+                verified = Some(wk::VerifiedMerge {
+                    repo: pr.repo.to_ascii_lowercase(),
+                    number: pr.number,
+                    head_sha: pr.head_sha.clone(),
+                    base_ref: pr.base_ref.clone(),
+                });
             }
             true
         })?;
+        if let Some(v) = verified {
+            self.note_evidence(WORK_MERGES, id, KEEP_MERGES, vec![v]);
+        }
         self.refresh_work(id, Cause::Event);
         self.get_session(id)
     }
@@ -1676,6 +1685,11 @@ impl Manager {
             .and_then(|r| r.into_iter().find(|(k, _)| k == EVIDENCE))
             .and_then(|(_, json)| serde_json::from_str(&json).ok())
             .unwrap_or_default()
+    }
+
+    /// The merges verified as this session's own.
+    pub fn session_verified_merges(&self, id: &str) -> Vec<wk::VerifiedMerge> {
+        self.evidence(WORK_MERGES, id)
     }
 
     /// Merges verified as a session's own, for every session with a worktree:
