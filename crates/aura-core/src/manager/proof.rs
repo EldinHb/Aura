@@ -105,7 +105,7 @@ impl Manager {
             files: files.to_vec(),
             added: record.added,
             deleted: record.deleted,
-            sensitive_patterns: self.sensitive_patterns(s),
+            sensitive_patterns: self.sensitive_patterns((!s.folderless).then_some(s.cwd.as_str())),
             large_change_lines: self.large_change_lines(),
             dirty,
             published: open_pr || !s.prs.is_empty() || pushed,
@@ -217,8 +217,10 @@ impl Manager {
     }
 
     /// The sensitive globs: the setting (or its default), plus the
-    /// repository's own `.aura/sensitive`, one glob per line.
-    fn sensitive_patterns(&self, s: &Session) -> Vec<String> {
+    /// `.aura/sensitive` in `dir` (a session's folder, or a repository's
+    /// root for the Airlock), one glob per line. Proof and the Airlock read
+    /// the same list.
+    pub(super) fn sensitive_patterns(&self, dir: Option<&str>) -> Vec<String> {
         let mut out: Vec<String> = self
             .inner
             .store
@@ -232,8 +234,8 @@ impl Manager {
                     .map(|p| p.to_string())
                     .collect()
             });
-        if !s.folderless {
-            let file = std::path::Path::new(&s.cwd).join(pf::SENSITIVE_FILE);
+        if let Some(dir) = dir {
+            let file = std::path::Path::new(dir).join(pf::SENSITIVE_FILE);
             if let Ok(text) = crate::themes::read_capped(&file, 64 * 1024) {
                 out.extend(
                     text.lines()
@@ -601,7 +603,15 @@ impl Manager {
                     iteration: None,
                 },
             );
-            self.envelopes_on_usage(id);
+            // The critic's spend counts in the envelopes; it is no turn of
+            // the agent's, so it adds no minutes: only the check runs.
+            self.envelopes_on_usage(
+                id,
+                &Event::ResultUpdated {
+                    session_id: id.to_string(),
+                    turn_id: turn_id.to_string(),
+                },
+            );
         }
         self.broadcast(Event::ResultUpdated {
             session_id: id.to_string(),

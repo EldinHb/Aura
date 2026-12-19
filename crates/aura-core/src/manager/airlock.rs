@@ -256,22 +256,6 @@ impl Manager {
             .unwrap_or_else(|| al::HOSTS_DEFAULT.iter().map(|h| h.to_string()).collect())
     }
 
-    /// The top of a session's tree.
-    fn leader_of(&self, s: &Session) -> SessionId {
-        let mut id = s.id.clone();
-        let mut next = s.orchestrator_id.clone();
-        let mut hops = 0;
-        while let Some(o) = next {
-            hops += 1;
-            if hops > 16 {
-                break;
-            }
-            id = o.clone();
-            next = self.get_session(&o).ok().and_then(|o| o.orchestrator_id);
-        }
-        id
-    }
-
     pub(super) async fn repo_root_of(&self, cwd: &str) -> Option<String> {
         let backend = self.inner.worktrees.clone()?;
         let cwd = cwd.to_string();
@@ -279,34 +263,6 @@ impl Manager {
             .await
             .ok()
             .flatten()
-    }
-
-    /// `proof.sensitive_patterns` (or the defaults) plus the repository's
-    /// `.aura/sensitive`.
-    fn sensitive_patterns(&self, repo_root: Option<&str>) -> Vec<String> {
-        use crate::work::proof;
-        let mut patterns: Vec<String> = self
-            .get_setting(proof::SENSITIVE_PATTERNS_KEY)
-            .ok()
-            .flatten()
-            .and_then(|v| serde_json::from_str(&v).ok())
-            .unwrap_or_else(|| {
-                proof::SENSITIVE_PATTERNS_DEFAULT
-                    .iter()
-                    .map(|p| p.to_string())
-                    .collect()
-            });
-        if let Some(root) = repo_root {
-            if let Ok(text) = std::fs::read_to_string(Path::new(root).join(proof::SENSITIVE_FILE)) {
-                patterns.extend(
-                    text.lines()
-                        .map(str::trim)
-                        .filter(|l| !l.is_empty() && !l.starts_with('#'))
-                        .map(String::from),
-                );
-            }
-        }
-        patterns
     }
 
     // ----------------------------------------------------------------- stage
@@ -411,7 +367,7 @@ impl Manager {
         let action = AirlockAction {
             id: crate::new_id(),
             session_id: s.id.clone(),
-            leader_id: self.leader_of(&s),
+            leader_id: self.leader_of(&s.id),
             repo_root,
             cwd,
             kind: resolved.kind,

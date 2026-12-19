@@ -19,6 +19,7 @@ fn turn(sid: &str, id: &str, status: TurnStatus, cost: Option<f64>) -> Turn {
         }),
         error: None,
         stop_reason: None,
+        iteration: None,
     }
 }
 
