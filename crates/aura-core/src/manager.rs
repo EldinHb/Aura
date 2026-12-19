@@ -174,7 +174,7 @@ struct Runtime {
     /// What the working tree had changed when the latest turn started (by
     /// path: lines added and deleted, and the file's time), so a result
     /// counts only what changed during the turn: (turn id, baseline).
-    turn_baseline: Option<(String, work::Baseline)>,
+    turn_baseline: Option<(String, work::TurnBaseline)>,
     /// A turn whose result is being worked out: (turn id, it becomes the
     /// review once ready). Until then `work.result` says `proof_pending`,
     /// and a coming review keeps the session working, so that it turns

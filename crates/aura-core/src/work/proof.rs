@@ -403,10 +403,11 @@ const WEAKENING: &[&str] = &[
     "t.Skip(",
 ];
 
-/// Files whose tests a unified diff weakens: a line it adds that skips or
-/// focuses tests, or a test file it deletes.
-pub fn weakened_tests(diff: &str) -> Vec<String> {
-    let mut out: Vec<String> = vec![];
+/// What in a unified diff weakens tests, as marks `path\0+line` (an added
+/// line that skips or focuses tests) and `path\0deleted` (a test file it
+/// deletes), in the order they appear.
+pub fn weakening_marks(diff: &str) -> Vec<(String, String)> {
+    let mut out: Vec<(String, String)> = vec![];
     let mut file = String::new();
     let mut deleting = false;
     for line in diff.lines() {
@@ -415,17 +416,38 @@ pub fn weakened_tests(diff: &str) -> Vec<String> {
             deleting = false;
         } else if line.starts_with("deleted file mode") {
             deleting = true;
-            if is_test_file(&file) && !out.contains(&file) {
-                out.push(file.clone());
+            if is_test_file(&file) {
+                out.push((file.clone(), format!("{file}\0deleted")));
             }
         } else if !deleting
             && line.starts_with('+')
             && !line.starts_with("+++")
             && WEAKENING.iter().any(|w| line.contains(w))
-            && !out.contains(&file)
         {
-            out.push(file.clone());
+            out.push((file.clone(), format!("{file}\0{}", line.trim())));
         }
+    }
+    out
+}
+
+/// Files whose tests a unified diff weakens: a line it adds that skips or
+/// focuses tests, or a test file it deletes.
+pub fn weakened_tests(diff: &str) -> Vec<String> {
+    weakened_tests_since(diff, None)
+}
+
+/// [`weakened_tests`], leaving out what was there already at the turn's
+/// start (`before`: its marks, see [`weakening_marks`]).
+pub fn weakened_tests_since(
+    diff: &str,
+    before: Option<&std::collections::HashSet<String>>,
+) -> Vec<String> {
+    let mut out: Vec<String> = vec![];
+    for (file, mark) in weakening_marks(diff) {
+        if before.is_some_and(|b| b.contains(&mark)) || out.contains(&file) {
+            continue;
+        }
+        out.push(file);
     }
     out
 }
@@ -456,6 +478,8 @@ pub struct GapInputs {
     /// The session this one overlaps with most, and in how many files.
     pub collision: Option<(SessionId, u32)>,
     pub airlock_pending: u32,
+    /// The test-weakening marks the diff had at the turn's start.
+    pub weakening_before: Option<std::collections::HashSet<String>>,
 }
 
 /// The gaps of a result (target-flow-addendum §2.3), in the table's order.
@@ -472,7 +496,7 @@ pub fn gaps(i: &GapInputs) -> Vec<Gap> {
     if failing > 0 {
         out.push(Gap::TestsFailing { count: failing });
     }
-    let weakened = weakened_tests(&i.diff);
+    let weakened = weakened_tests_since(&i.diff, i.weakening_before.as_ref());
     if !weakened.is_empty() {
         out.push(Gap::TestsWeakened { files: weakened });
     }
@@ -677,6 +701,7 @@ mod tests {
             criteria_unchecked: Some(1),
             collision: Some(("other".into(), 2)),
             airlock_pending: 1,
+            weakening_before: None,
         };
         let kinds: Vec<&str> = gaps(&all).iter().map(|g| g.kind()).collect();
         assert_eq!(
@@ -697,6 +722,20 @@ mod tests {
         );
         assert!(gaps(&all).contains(&Gap::TestsWeakened {
             files: vec!["src/a.test.ts".into(), "tests/old_test.py".into()]
+        }));
+        // A skip that was in the working tree when the turn started is not
+        // this turn's: only the test file it deleted counts.
+        let before: std::collections::HashSet<String> = weakening_marks(diff)
+            .into_iter()
+            .filter(|(f, _)| f == "src/a.test.ts")
+            .map(|(_, m)| m)
+            .collect();
+        let later = GapInputs {
+            weakening_before: Some(before),
+            ..all.clone()
+        };
+        assert!(gaps(&later).contains(&Gap::TestsWeakened {
+            files: vec!["tests/old_test.py".into()]
         }));
         assert!(gaps(&all).contains(&Gap::SensitivePath {
             paths: vec!["src/auth/login.rs".into()]

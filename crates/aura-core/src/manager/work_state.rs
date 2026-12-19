@@ -483,7 +483,7 @@ impl Manager {
                 let head = backend.head(&cwd);
                 // What was changed already (untracked files included), so
                 // the result counts only what the turn changed.
-                let baseline: wk::Baseline = head
+                let files: wk::Baseline = head
                     .as_deref()
                     .and_then(|h| backend.changes_since(&cwd, h))
                     .map(|(files, _)| {
@@ -496,7 +496,19 @@ impl Manager {
                             .collect()
                     })
                     .unwrap_or_default();
-                (head, baseline)
+                // And what in it already skipped or removed tests.
+                let weakening = head
+                    .as_deref()
+                    .filter(|_| !files.is_empty())
+                    .and_then(|h| backend.diff_since(&cwd, h))
+                    .map(|d| {
+                        crate::work::proof::weakening_marks(&d)
+                            .into_iter()
+                            .map(|(_, m)| m)
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                (head, wk::TurnBaseline { files, weakening })
             })
             .await
             .unwrap_or_default();
@@ -964,7 +976,7 @@ impl Manager {
         head_before: Option<String>,
         iteration: u32,
         start_seq: Option<u64>,
-        baseline: Option<wk::Baseline>,
+        baseline: Option<wk::TurnBaseline>,
     ) -> Result<(ResultSummary, TurnRecord)> {
         let s = self.get_session(id)?;
         let (items, _) = self.turn_items(id, &turn.id, start_seq)?;
@@ -1004,7 +1016,7 @@ impl Manager {
         }
         let mut stats = match (stats, &baseline) {
             (Some(stats), Some(base)) => {
-                wk::changed_since_baseline(stats, base, |p| file_time(&s.cwd, p))
+                wk::changed_since_baseline(stats, &base.files, |p| file_time(&s.cwd, p))
             }
             (Some(stats), None) => stats,
             (None, _) => file_changes(&items),
@@ -1024,7 +1036,7 @@ impl Manager {
             &items,
             &record,
             &all_files,
-            head_before.as_deref(),
+            baseline.as_ref().map(|b| &b.weakening),
         );
         let gaps: Vec<String> = proof.gaps.iter().map(|g| g.kind().to_string()).collect();
         // The row's test counts are the Proof's: per test command, its last run.

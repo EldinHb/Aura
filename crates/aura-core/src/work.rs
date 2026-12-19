@@ -798,6 +798,15 @@ pub struct VerifiedMerge {
 /// by path: lines added and deleted, and the file's modification time.
 pub type Baseline = std::collections::HashMap<String, (u32, u32, Option<std::time::SystemTime>)>;
 
+/// What the working tree had at a turn's start: its changed files, and the
+/// test-weakening marks of its diff (see `proof::weakening_marks`), so a
+/// result counts only what the turn itself changed.
+#[derive(Debug, Clone, Default)]
+pub struct TurnBaseline {
+    pub files: Baseline,
+    pub weakening: std::collections::HashSet<String>,
+}
+
 /// Leave out of `stats` what was changed already at the `baseline`: a file
 /// changed (or untracked) then and untouched since (same counts and time).
 pub fn changed_since_baseline(

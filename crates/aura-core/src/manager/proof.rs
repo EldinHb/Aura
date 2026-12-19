@@ -30,7 +30,7 @@ impl Manager {
         items: &[Item],
         record: &TurnRecord,
         files: &[FileStat],
-        head_before: Option<&str>,
+        weakening_before: Option<&std::collections::HashSet<String>>,
     ) -> Proof {
         let critic_on = self.critic_enabled(s);
         let criteria: Vec<Criterion> = self
@@ -60,7 +60,7 @@ impl Manager {
             .worktrees
             .clone()
             .filter(|_| !s.folderless && s.mode == SessionMode::Structured);
-        let diff = match (&backend, head_before) {
+        let diff = match (&backend, record.head_before.as_deref()) {
             (Some(b), Some(base)) => b.diff_since(&s.cwd, base).unwrap_or_default(),
             _ => file_change_diffs(items),
         };
@@ -99,6 +99,7 @@ impl Manager {
                 .then_some(criteria.len() as u32),
             collision,
             airlock_pending,
+            weakening_before: weakening_before.cloned(),
         };
         Proof {
             gaps: pf::gaps(&inputs),
