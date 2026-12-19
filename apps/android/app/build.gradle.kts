@@ -29,8 +29,8 @@ android {
         applicationId = "dev.aura.android"
         minSdk = 26
         targetSdk = 37
-        versionCode = 614
-        versionName = "0.6.14"
+        versionCode = 700
+        versionName = "0.7.0"
     }
 
     signingConfigs {
