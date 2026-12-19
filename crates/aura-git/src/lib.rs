@@ -290,7 +290,7 @@ mod tests {
     }
 
     #[test]
-    fn only_a_proven_squash_merge_lets_cleanup_delete_unmerged_commits() {
+    fn only_a_verified_squash_merge_lets_cleanup_delete_unmerged_commits() {
         let dir = repo();
         let cwd = dir.path().to_str().unwrap();
         // An origin, so main is the known base.
@@ -328,26 +328,28 @@ mod tests {
                 .find(|r| r.path == path)
                 .unwrap()
         };
+        let merged = |path: &str, head: &str, base: &str| worktree_cleanup::MergedPr {
+            path: path.into(),
+            head_sha: head.into(),
+            base_ref: Some(base.into()),
+        };
         let (a, head) = tree("feat/a");
-        // Its upstream gone is no proof; nor a PR merged at another head.
-        git(&a.path, &["push", "-q", "-u", "origin", "feat/a"]).unwrap();
-        git(origin_path, &["branch", "-D", "feat/a"]).unwrap();
-        git(cwd, &["fetch", "-q", "--prune", "origin"]).unwrap();
-        let other = [worktree_cleanup::MergedPr {
-            path: a.path.clone(),
-            head_sha: "0".repeat(40),
-        }];
-        let r = row(&a.path, &other);
+        // Its commit copied into main (patch-equivalent) proves nothing: no
+        // fallback on `git cherry`, which is blind to merge commits.
+        git(cwd, &["commit", "-q", "--allow-empty", "-m", "elsewhere"]).unwrap();
+        git(cwd, &["cherry-pick", &head]).unwrap();
+        git(cwd, &["push", "-q", "origin", "main"]).unwrap();
+        git(cwd, &["fetch", "-q", "origin"]).unwrap();
+        let r = row(&a.path, &[]);
         assert_eq!(
             (r.squash_merged, r.merged, r.can_delete_branch),
             (false, Some(false), false)
         );
-        assert!(r.blocker.is_some());
-        // A PR merged at exactly this head: merged, branch deleted with it.
-        let proof = [worktree_cleanup::MergedPr {
-            path: a.path.clone(),
-            head_sha: head,
-        }];
+        // Nor a verified merge into another branch, or at another head.
+        assert!(!row(&a.path, &[merged(&a.path, &head, "develop")]).squash_merged);
+        assert!(!row(&a.path, &[merged(&a.path, &"0".repeat(40), "main")]).squash_merged);
+        // Merged at exactly this head into main: removed, the branch deleted.
+        let proof = [merged(&a.path, &head, "main")];
         let r = row(&a.path, &proof);
         assert_eq!(
             (r.squash_merged, r.merged, r.blocker.as_deref()),
@@ -364,24 +366,18 @@ mod tests {
                 untracked: r.untracked,
                 ignored: r.ignored,
             };
-        let done = worktree_cleanup::remove(cwd, &request(&r), &[], &proof).unwrap();
+        // The branch moved on after the list was read: refused, nothing deleted.
+        let listed = request(&r);
+        std::fs::write(Path::new(&a.path).join("more"), "more\n").unwrap();
+        git(&a.path, &["add", "-A"]).unwrap();
+        git(&a.path, &["commit", "-q", "-m", "more"]).unwrap();
+        assert!(worktree_cleanup::remove(cwd, &listed, &[], &proof).is_err());
+        assert!(branch_exists(cwd, "feat/a"));
+        git(&a.path, &["reset", "-q", "--hard", &head]).unwrap();
+        let done =
+            worktree_cleanup::remove(cwd, &request(&row(&a.path, &proof)), &[], &proof).unwrap();
         assert!(done.branch_deleted, "{:?}", done.branch_error);
         assert!(!branch_exists(cwd, "feat/a"));
-
-        // Every commit patch-equivalent in the base (cherry-picked there): merged.
-        let (b, head) = tree("feat/b");
-        // Main moved on first, so the copy is a different commit.
-        git(cwd, &["commit", "-q", "--allow-empty", "-m", "elsewhere"]).unwrap();
-        git(cwd, &["cherry-pick", &head]).unwrap();
-        git(cwd, &["push", "-q", "origin", "main"]).unwrap();
-        git(cwd, &["fetch", "-q", "origin"]).unwrap();
-        let r = row(&b.path, &[]);
-        assert_eq!((r.squash_merged, r.merged), (true, Some(true)));
-        // One more commit of its own: not any more.
-        std::fs::write(Path::new(&b.path).join("more"), "more\n").unwrap();
-        git(&b.path, &["add", "-A"]).unwrap();
-        git(&b.path, &["commit", "-q", "-m", "more"]).unwrap();
-        assert!(!row(&b.path, &[]).squash_merged);
     }
 
     #[test]
