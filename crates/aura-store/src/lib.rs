@@ -771,6 +771,26 @@ mod tests {
             .unwrap()
             .unwrap();
         assert!(matches!(&scanned.event, Event::TurnCompleted { turn, .. } if turn.id == "t3"));
+        // A history of exactly one page (5000 events), the turn the last of it.
+        let full = aura_core::MemoryStore::default();
+        for _ in 0..4999 {
+            full.append_event(
+                "s",
+                &Event::NoticesCleared {
+                    session_id: "s".into(),
+                },
+            )
+            .unwrap();
+        }
+        let last_turn = Event::TurnCompleted {
+            session_id: "s".into(),
+            turn: turn("last", TurnStatus::Completed),
+        };
+        full.append_event("s", &last_turn).unwrap();
+        let found = aura_core::Store::last_event(&full, "s", "turn_completed", None)
+            .unwrap()
+            .unwrap();
+        assert!(matches!(&found.event, Event::TurnCompleted { turn, .. } if turn.id == "last"));
     }
 
     fn session(cwd: &str) -> Session {
