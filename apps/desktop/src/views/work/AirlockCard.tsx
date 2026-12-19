@@ -75,7 +75,7 @@ function Body({ a, raw }: { a: AirlockAction; raw: boolean }) {
               {r.commits.length > 0 && (
                 <div><span className="k">Commits</span> {r.commits.length} · {r.commits.slice(0, 3).map((c) => `${short(c.sha)} ${c.subject}`).join(" · ")}{r.commits.length > 3 ? " …" : ""}</div>
               )}
-              {a.warnings.includes("old_sha_unknown") ? (
+              {!r.diff || a.warnings.includes("old_sha_unknown") ? (
                 <div><span className="k">Diff</span> Diff unknown: can't read the remote</div>
               ) : (
                 <div><span className="k">Diff</span> {r.diff.files} {r.diff.files === 1 ? "file" : "files"} +{r.diff.added} −{r.diff.deleted}</div>

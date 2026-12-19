@@ -127,7 +127,7 @@ async fn a_codex_approval_for_a_push_is_staged_and_declined_without_showing() {
     assert_eq!(refs[0].remote_ref, "refs/heads/feat");
     assert_eq!(refs[0].new_sha, head);
     assert_eq!(refs[0].commits.len(), 1);
-    assert_eq!(refs[0].diff.added, 1);
+    assert_eq!(refs[0].diff.as_ref().unwrap().added, 1);
     // The approval never reached the user; the agent hears what happened.
     let note = until(|| seen.lock().sent.first().cloned()).await;
     assert!(
@@ -764,9 +764,5 @@ async fn a_push_to_an_unreadable_remote_lists_only_new_commits_and_no_diff() {
         ["Add two"],
         "commits another remote has are not listed"
     );
-    assert_eq!(
-        (refs[0].diff.files, refs[0].diff.added),
-        (0, 0),
-        "no diff is guessed"
-    );
+    assert_eq!(refs[0].diff, None, "no diff is guessed, not even 0/0/0");
 }

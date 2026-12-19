@@ -664,7 +664,13 @@ declare namespace Aura {
   /**
    * `old..new`, newest first, at most 50.
    */
-  commits: Array<CommitLine>, diff: DiffTotals, };
+  commits: Array<CommitLine>, 
+  /**
+   * What the push changes; None when it is not known (the remote's
+   * state could not be read, so there is no base to diff against, or
+   * the diff could not be read), never a guess.
+   */
+  diff: DiffTotals | null, };
 
   export type Question = { id: string, header: string | null, question: string, options: Array<QuestionOption>, multi_select: boolean, allow_free_text: boolean, 
   /**

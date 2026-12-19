@@ -530,7 +530,7 @@ async fn push(argv: &[String], cwd: &Path, ctx: &ResolveContext) -> Result<Resol
             // fast-forward unless forced themselves.
             force: plus || force_all || bare_lease || leased,
             commits: vec![],
-            diff: DiffTotals::default(),
+            diff: None,
         });
     }
     // The remote's side, from the pinned URL with Aura's own config.
@@ -692,6 +692,10 @@ async fn push(argv: &[String], cwd: &Path, ctx: &ResolveContext) -> Result<Resol
                 None => None,
             },
         };
+        // A known remote with nothing new to diff: no change.
+        if base.is_none() && remote_known {
+            r.diff = Some(DiffTotals::default());
+        }
         if let Some(base) = base {
             if let Ok(numstat) = shadow
                 .text(&[
@@ -705,12 +709,13 @@ async fn push(argv: &[String], cwd: &Path, ctx: &ResolveContext) -> Result<Resol
                 ])
                 .await
             {
+                let diff = r.diff.get_or_insert_with(DiffTotals::default);
                 for line in numstat.lines() {
                     let mut parts = line.splitn(3, '\t');
                     let (a, d, p) = (parts.next(), parts.next(), parts.next());
-                    r.diff.files += 1;
-                    r.diff.added += a.and_then(|a| a.parse::<u64>().ok()).unwrap_or(0);
-                    r.diff.deleted += d.and_then(|d| d.parse::<u64>().ok()).unwrap_or(0);
+                    diff.files += 1;
+                    diff.added += a.and_then(|a| a.parse::<u64>().ok()).unwrap_or(0);
+                    diff.deleted += d.and_then(|d| d.parse::<u64>().ok()).unwrap_or(0);
                     if let Some(p) = p {
                         paths.push(p.to_string());
                     }

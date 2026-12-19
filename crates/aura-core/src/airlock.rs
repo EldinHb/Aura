@@ -130,7 +130,10 @@ pub struct PushRef {
     pub force: bool,
     /// `old..new`, newest first, at most 50.
     pub commits: Vec<CommitLine>,
-    pub diff: crate::types::DiffTotals,
+    /// What the push changes; None when it is not known (the remote's
+    /// state could not be read, so there is no base to diff against, or
+    /// the diff could not be read), never a guess.
+    pub diff: Option<crate::types::DiffTotals>,
 }
 
 /// The exact thing Aura runs when the user confirms, resolved at staging.
