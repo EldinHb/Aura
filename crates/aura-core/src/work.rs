@@ -794,6 +794,26 @@ pub struct VerifiedMerge {
     pub base_ref: Option<String>,
 }
 
+/// What a folder's working tree had changed against HEAD at some moment,
+/// by path: lines added and deleted, and the file's modification time.
+pub type Baseline = std::collections::HashMap<String, (u32, u32, Option<std::time::SystemTime>)>;
+
+/// Leave out of `stats` what was changed already at the `baseline`: a file
+/// changed (or untracked) then and untouched since (same counts and time).
+pub fn changed_since_baseline(
+    stats: Vec<FileStat>,
+    baseline: &Baseline,
+    mtime: impl Fn(&str) -> Option<std::time::SystemTime>,
+) -> Vec<FileStat> {
+    stats
+        .into_iter()
+        .filter(|f| match baseline.get(&f.path) {
+            Some((a, d, t)) => !(*a == f.added && *d == f.deleted && *t == mtime(&f.path)),
+            None => true,
+        })
+        .collect()
+}
+
 /// The stop reasons with which an agent stopped without finishing.
 pub const STOPPED_REASONS: &[&str] = &["max_tokens", "refusal", "max_turn_requests"];
 

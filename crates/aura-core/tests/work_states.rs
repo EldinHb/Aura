@@ -256,6 +256,82 @@ fn pr(state: PrState, checks: ChecksState) -> PrFact {
 }
 
 #[tokio::test]
+async fn a_turn_that_never_started_ends_the_wait_and_ready_comes_with_its_result() {
+    let w = world();
+    let s = w.session(Default::default()).await;
+    let mut rx = w.m.subscribe();
+    // The user's turn runs; Aura sends a note meanwhile (an envelope's
+    // wrap-up). Claude queues it into the running turn: no turn starts.
+    let t1 = w.turn(&s.id, false, vec![], TurnStatus::Running).await;
+    w.until_with(&s.id, |s| s.status == SessionStatus::Running)
+        .await;
+    w.m.send_from_aura(
+        &s.id,
+        Input {
+            text: "[Aura] wrap up".into(),
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+    w.emit(
+        &s.id,
+        Event::ItemCompleted {
+            session_id: s.id.clone(),
+            item: Item {
+                turn_id: Some(t1.id.clone()),
+                ..reply("Done with the work.")
+            },
+        },
+    );
+    w.emit(
+        &s.id,
+        Event::TurnCompleted {
+            session_id: s.id.clone(),
+            turn: Turn {
+                status: TurnStatus::Completed,
+                ended_at: Some(now()),
+                ..t1.clone()
+            },
+        },
+    );
+    // Its answer ends as a turn that never said it started: nothing is
+    // awaited after it, so the session does not stay working.
+    w.emit(
+        &s.id,
+        Event::TurnCompleted {
+            session_id: s.id.clone(),
+            turn: Turn {
+                id: new_id(),
+                session_id: s.id.clone(),
+                status: TurnStatus::Completed,
+                started_at: now(),
+                ended_at: Some(now()),
+                usage: None,
+                error: None,
+                stop_reason: None,
+                iteration: None,
+            },
+        },
+    );
+    let ready = w.until(&s.id, WorkState::Review).await;
+    assert_eq!(ready.review.as_ref().unwrap().turn_id, t1.id);
+    // Ready came with that turn's own result (what its notification says).
+    let mut announced = None;
+    while let Ok(Ok(ev)) = tokio::time::timeout(Duration::from_millis(200), rx.recv()).await {
+        if let Event::WorkChanged {
+            to: WorkState::Review,
+            ..
+        } = ev
+        {
+            announced = w.m.get_session(&s.id).unwrap().result.map(|r| r.turn_id);
+            break;
+        }
+    }
+    assert_eq!(announced, Some(t1.id));
+}
+
+#[tokio::test]
 async fn turns_end_in_review_idle_or_needs_you_by_how_they_finished() {
     let w = world();
     let s = w.session(Default::default()).await;

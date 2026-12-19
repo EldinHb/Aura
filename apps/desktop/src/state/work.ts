@@ -125,10 +125,11 @@ export function sinceText(iso: string, now = Date.now()): string {
   return h < 24 ? `${h}h` : `${Math.floor(h / 24)}d`;
 }
 
-/** "tests — none ran", "tests ✓", "tests ✗ 2". */
-export function testsText(r: Pick<ResultSummary, "tests_run" | "tests_failed">): string {
+/** "tests — none ran", "tests ✓", "tests ✗ 2", "tests ? 1" (outcome unknown: not a pass). */
+export function testsText(r: Pick<ResultSummary, "tests_run" | "tests_failed" | "tests_unknown">): string {
   if (r.tests_run === 0) return "tests — none ran";
-  return r.tests_failed === 0 ? "tests ✓" : `tests ✗ ${r.tests_failed}`;
+  if (r.tests_failed > 0) return `tests ✗ ${r.tests_failed}`;
+  return r.tests_unknown ? `tests ? ${r.tests_unknown}` : "tests ✓";
 }
 
 /** "3 files +120 −8", "40+ files +900 −12" when the count was cut short. */

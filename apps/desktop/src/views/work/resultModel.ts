@@ -99,7 +99,13 @@ export function resultLines(summary: ResultSummary, full: TurnResult | null, opt
   } else if (full?.tests.length) {
     out.push({ key: "tests", label: "Tests", text: full.tests.map(testRunText).join(" · "), gap: full.tests.some((t) => t.exit_code !== 0) });
   } else if (summary.tests_run > 0) {
-    out.push({ key: "tests", label: "Tests", text: summary.tests_failed ? `${plural(summary.tests_run, "run")} · ${summary.tests_failed} failed` : `${plural(summary.tests_run, "run")} ✓`, gap: summary.tests_failed > 0 });
+    const unknown = summary.tests_unknown ?? 0;
+    const text = summary.tests_failed
+      ? `${plural(summary.tests_run, "run")} · ${summary.tests_failed} failed`
+      : unknown
+        ? `${plural(summary.tests_run, "run")} · ${unknown} unknown`
+        : `${plural(summary.tests_run, "run")} ✓`;
+    out.push({ key: "tests", label: "Tests", text, gap: summary.tests_failed > 0 || unknown > 0 });
   } else {
     out.push({ key: "tests", label: "Tests", text: "— none ran", gap: true });
   }

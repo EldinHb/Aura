@@ -313,7 +313,12 @@ impl Manager {
                         .flatten()
                         .min_by_key(|(at, _)| *at)
                         .map(|(_, r)| r);
-                    let live = rt.current_turn.is_some() || rt.awaiting();
+                    let live = rt.current_turn.is_some()
+                        || rt.awaiting()
+                        || rt
+                            .result_pending
+                            .as_ref()
+                            .is_some_and(|(_, review)| *review);
                     (pending, live)
                 }
                 None => (None, false),
@@ -474,10 +479,27 @@ impl Manager {
         let me = self.clone();
         let (id, turn_id, cwd) = (id.to_string(), turn_id.to_string(), s.cwd);
         tokio::spawn(async move {
-            let head = tokio::task::spawn_blocking(move || backend.head(&cwd))
-                .await
-                .ok()
-                .flatten();
+            let (head, baseline) = tokio::task::spawn_blocking(move || {
+                let head = backend.head(&cwd);
+                // What was changed already (untracked files included), so
+                // the result counts only what the turn changed.
+                let baseline: wk::Baseline = head
+                    .as_deref()
+                    .and_then(|h| backend.changes_since(&cwd, h))
+                    .map(|(files, _)| {
+                        files
+                            .into_iter()
+                            .map(|f| {
+                                let t = file_time(&cwd, &f.path);
+                                (f.path, (f.added, f.deleted, t))
+                            })
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                (head, baseline)
+            })
+            .await
+            .unwrap_or_default();
             if let Some(h) = &head {
                 me.note_tip(&id, h);
             }
@@ -485,6 +507,7 @@ impl Manager {
                 let current = rt.current_turn.as_ref().map(|t| t.id.as_str());
                 // Kept for the turn's end even when that came first.
                 if current == Some(turn_id.as_str()) || current.is_none() {
+                    rt.turn_baseline = Some((turn_id.clone(), baseline));
                     rt.turn_head = Some((turn_id, head));
                 }
             }
@@ -584,29 +607,16 @@ impl Manager {
             return;
         }
         let head_before = self.head_before(id, &turn.id);
-        let start_seq = self
-            .inner
-            .runtimes
-            .lock()
-            .get(id)
-            .and_then(|rt| rt.turn_start_seq);
-        let Ok(s) = self.change_session(id, false, |s| {
-            s.review = Some(ReviewPending {
-                turn_id: turn.id.clone(),
-                since: crate::now(),
-            });
-            if s.acceptance
-                .as_ref()
-                .is_some_and(|a| a.by == AcceptedBy::Auto)
-            {
-                s.acceptance = None;
-            }
-            true
-        }) else {
-            return;
+        let start_seq = {
+            let mut rts = self.inner.runtimes.lock();
+            let Some(rt) = rts.get_mut(id) else { return };
+            // Ready (and its notification) only with this turn's result.
+            rt.result_pending = Some((turn.id.clone(), true));
+            rt.turn_start_seq
         };
+        let Ok(s) = self.get_session(id) else { return };
         self.refresh_work(id, Cause::Event);
-        self.record_result(&s, turn.clone(), head_before, start_seq);
+        self.record_result_with(&s, turn.clone(), head_before, start_seq, None, Some(seq));
     }
 
     /// A scheduled run that changed nothing is done on its own.
@@ -672,6 +682,7 @@ impl Manager {
                 files_truncated: false,
                 tests_run: 0,
                 tests_failed: 0,
+                tests_unknown: 0,
                 pr: None,
                 gaps: vec![],
             });
@@ -692,12 +703,16 @@ impl Manager {
             stop_reason: None,
             iteration: Some(s.iteration),
         });
+        if let Some(rt) = self.inner.runtimes.lock().get_mut(owner) {
+            rt.result_pending = Some((turn.id.clone(), false));
+        }
         self.record_result_with(
             &s,
             turn,
             head_before,
             start_seq,
             Some(wk::clip(&wk::first_line(&report.what), 140)),
+            None,
         );
     }
 
@@ -712,11 +727,16 @@ impl Manager {
         head_before: Option<String>,
         start_seq: Option<u64>,
     ) {
-        self.record_result_with(s, turn, head_before, start_seq, None);
+        if let Some(rt) = self.inner.runtimes.lock().get_mut(&s.id) {
+            rt.result_pending = Some((turn.id.clone(), false));
+        }
+        self.record_result_with(s, turn, head_before, start_seq, None, None);
     }
 
     /// [`Manager::record_result`]; `outcome`, when given, is the row's
     /// outcome line (a feature owner's delivery).
+    /// `review`: the turn's `turn_seq`, when the result is to become the
+    /// review once ready (and only if no newer turn began meanwhile).
     fn record_result_with(
         &self,
         s: &Session,
@@ -724,19 +744,30 @@ impl Manager {
         head_before: Option<String>,
         start_seq: Option<u64>,
         outcome: Option<String>,
+        review: Option<u64>,
     ) {
         let me = self.clone();
         let id = s.id.clone();
         let iteration = turn.iteration.unwrap_or(s.iteration);
+        let baseline = self
+            .inner
+            .runtimes
+            .lock()
+            .get(&s.id)
+            .and_then(|rt| rt.turn_baseline.clone())
+            .filter(|(t, _)| *t == turn.id)
+            .map(|(_, b)| b);
         tokio::spawn(async move {
             let me2 = me.clone();
             let id2 = id.clone();
             let turn2 = turn.clone();
-            let Ok(Ok((mut summary, mut record))) = tokio::task::spawn_blocking(move || {
-                me2.compute_result(&id2, &turn2, head_before, iteration, start_seq)
+            let computed = tokio::task::spawn_blocking(move || {
+                me2.compute_result(&id2, &turn2, head_before, iteration, start_seq, baseline)
             })
-            .await
-            else {
+            .await;
+            let Ok(Ok((mut summary, mut record))) = computed else {
+                // Whatever went wrong, a review due is not lost.
+                me.finish_result(&id, &turn, None, review);
                 return;
             };
             if let Some(line) = outcome {
@@ -767,18 +798,57 @@ impl Manager {
             if critic {
                 me.run_critic(&id, &turn.id);
             }
-            let _ = me.change_session(&id, false, |s| {
+            me.finish_result(&id, &turn, Some(summary), review);
+        });
+    }
+
+    /// Keep a turn's result on the session, with its review when one is due
+    /// (one change: Ready comes with its own result), and end the wait.
+    fn finish_result(
+        &self,
+        id: &str,
+        turn: &Turn,
+        summary: Option<ResultSummary>,
+        review: Option<u64>,
+    ) {
+        let review = review.is_some_and(|seq| self.turn_is_latest(id, seq));
+        let _ = self.change_session(id, false, |s| {
+            let mut changed = false;
+            if let Some(summary) = &summary {
                 let newer = s
                     .result
                     .as_ref()
                     .is_some_and(|r| r.turn_id != summary.turn_id && r.ended_at > summary.ended_at);
-                if newer {
-                    return false;
+                if !newer {
+                    s.result = Some(summary.clone());
+                    changed = true;
                 }
-                s.result = Some(summary.clone());
-                true
-            });
+            }
+            if review {
+                s.review = Some(ReviewPending {
+                    turn_id: turn.id.clone(),
+                    since: crate::now(),
+                });
+                if s.acceptance
+                    .as_ref()
+                    .is_some_and(|a| a.by == AcceptedBy::Auto)
+                {
+                    s.acceptance = None;
+                }
+                changed = true;
+            }
+            changed
         });
+        if let Some(rt) = self.inner.runtimes.lock().get_mut(id) {
+            if rt
+                .result_pending
+                .as_ref()
+                .is_some_and(|(t, _)| *t == turn.id)
+            {
+                rt.result_pending = None;
+            }
+        }
+        self.refresh_work(id, Cause::Event);
     }
 
     /// Keep what a turn did, and only the latest [`KEEP_TURNS`] of the session's.
@@ -894,6 +964,7 @@ impl Manager {
         head_before: Option<String>,
         iteration: u32,
         start_seq: Option<u64>,
+        baseline: Option<wk::Baseline>,
     ) -> Result<(ResultSummary, TurnRecord)> {
         let s = self.get_session(id)?;
         let (items, _) = self.turn_items(id, &turn.id, start_seq)?;
@@ -931,7 +1002,13 @@ impl Manager {
                 }
             }
         }
-        let mut stats = stats.unwrap_or_else(|| file_changes(&items));
+        let mut stats = match (stats, &baseline) {
+            (Some(stats), Some(base)) => {
+                wk::changed_since_baseline(stats, base, |p| file_time(&s.cwd, p))
+            }
+            (Some(stats), None) => stats,
+            (None, _) => file_changes(&items),
+        };
         stats.sort_by_key(|f| std::cmp::Reverse(f.added + f.deleted));
         record.files = stats.len() as u32;
         record.added = stats.iter().map(|f| u64::from(f.added)).sum();
@@ -950,6 +1027,13 @@ impl Manager {
             head_before.as_deref(),
         );
         let gaps: Vec<String> = proof.gaps.iter().map(|g| g.kind().to_string()).collect();
+        // The row's test counts are the Proof's: per test command, its last run.
+        let count = |k: EvidenceKind| proof.evidence.iter().filter(|e| e.kind == k).count() as u32;
+        let (tests_run, tests_failed, tests_unknown) = (
+            proof.evidence.len() as u32,
+            count(EvidenceKind::Fails),
+            count(EvidenceKind::Unknown),
+        );
         record.proof = Some(proof);
         let summary = ResultSummary {
             turn_id: turn.id.clone(),
@@ -962,11 +1046,9 @@ impl Manager {
             added: record.added,
             deleted: record.deleted,
             files_truncated: record.files_truncated,
-            tests_run: tests.len() as u32,
-            tests_failed: tests
-                .iter()
-                .filter(|t| t.exit_code.is_some_and(|c| c != 0))
-                .count() as u32,
+            tests_run,
+            tests_failed,
+            tests_unknown,
             pr: self.main_pr(id),
             gaps,
         };
@@ -1000,6 +1082,21 @@ impl Manager {
     /// The full Result card of a turn: the latest result's when `turn_id` is None.
     pub async fn work_result(&self, id: &str, turn_id: Option<&str>) -> Result<TurnResult> {
         let s = self.known(id)?;
+        // A turn that just ended: its result is being worked out.
+        let pending = self
+            .inner
+            .runtimes
+            .lock()
+            .get(id)
+            .and_then(|rt| rt.result_pending.as_ref().map(|(t, _)| t.clone()));
+        if let Some(t) = pending.filter(|t| turn_id.is_none_or(|want| want == t)) {
+            let _ = t;
+            return Err(WorkError::new(
+                "proof_pending",
+                "the result is still being worked out; try again in a moment",
+            )
+            .into());
+        }
         let turn_id = match turn_id.or(s.result.as_ref().map(|r| r.turn_id.as_str())) {
             Some(t) => t.to_string(),
             None => return Err(no_result()),
@@ -1028,6 +1125,7 @@ impl Manager {
                     None,
                     t.iteration.unwrap_or(s.iteration),
                     start_seq,
+                    None,
                 )?
                 .0
             }
@@ -2128,4 +2226,11 @@ fn no_result() -> anyhow::Error {
 
 fn archived() -> anyhow::Error {
     WorkError::new("archived", "the session is archived").into()
+}
+
+/// When a file of `cwd` was last modified, if it exists.
+fn file_time(cwd: &str, path: &str) -> Option<std::time::SystemTime> {
+    std::fs::metadata(std::path::Path::new(cwd).join(path))
+        .and_then(|m| m.modified())
+        .ok()
 }
