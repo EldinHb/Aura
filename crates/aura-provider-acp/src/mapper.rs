@@ -63,6 +63,10 @@ pub struct SessionMapper {
     /// True while `session/load` replays history Aura already has: content
     /// updates are dropped, session state (modes, options, commands) is kept.
     pub replaying: bool,
+    /// Aura's Airlock is on for this session: a gated command or GitHub MCP
+    /// write is never approved here, by auto-approve or by policy; it goes
+    /// to Aura as an approval, which stages it.
+    pub airlock: bool,
 }
 
 impl SessionMapper {
@@ -78,6 +82,7 @@ impl SessionMapper {
             turn_start_usage: Usage::default(),
             state: AgentState::default(),
             replaying: false,
+            airlock: false,
         }
     }
 
@@ -405,7 +410,7 @@ impl SessionMapper {
             .and_then(Value::as_str);
         let kind = call["kind"].as_str().or(prior).unwrap_or_default();
         let allowed = policy.allows(kind) && prior.is_none_or(|k| policy.allows(k));
-        if self.state.auto_approve || allowed {
+        if (self.state.auto_approve || allowed) && !(self.airlock && self.airlock_gated(call)) {
             let once = params["options"]
                 .as_array()
                 .into_iter()
@@ -426,6 +431,28 @@ impl SessionMapper {
             }
         }
         (self.permission_request(rpc_id, params), None)
+    }
+
+    /// Whether a tool call (or the earlier call it names) runs a gated
+    /// command or is a GitHub MCP write.
+    fn airlock_gated(&self, call: &Value) -> bool {
+        let prior = call["toolCallId"]
+            .as_str()
+            .and_then(|id| self.tools.get(id))
+            .map(|t| &t.raw);
+        let raws = call.as_object().into_iter().chain(prior);
+        raws.into_iter().any(|raw| {
+            let command = command_of(raw);
+            let names = [raw.get("title"), raw.get("name")]
+                .into_iter()
+                .flatten()
+                .filter_map(Value::as_str);
+            command.is_some_and(|c| aura_core::airlock::parse::gated_text(&c))
+                || names.into_iter().any(|n| {
+                    aura_core::airlock::parse::gated_tool_name(n)
+                        || aura_core::airlock::parse::gated_text(n)
+                })
+        })
     }
 
     pub fn permission_request(&mut self, rpc_id: Value, params: &Value) -> Vec<Event> {
@@ -1079,6 +1106,24 @@ mod tests {
                 .len(),
             2
         );
+    }
+
+    #[test]
+    fn under_the_airlock_a_gated_call_is_never_auto_approved() {
+        let mut m = SessionMapper::new("s");
+        m.airlock = true;
+        m.state.auto_approve = true;
+        m.begin_turn("go", 0);
+        let options = json!([{"optionId":"yes","name":"Allow","kind":"allow_once"},{"optionId":"no","name":"Reject","kind":"reject_once"}]);
+        let ask = |cmd: &str| json!({"sessionId":"x","toolCall":{"toolCallId":cmd,"title":cmd,"kind":"execute","status":"pending","rawInput":{"command":cmd}},"options":options});
+        let policy = acp_policy::ApprovalPolicy::default();
+        // Gated: goes to Aura as an approval (which stages it), not approved here.
+        let (ev, reply) = m.handle_permission(json!(1), &ask("git push origin main"), &policy);
+        assert!(reply.is_none());
+        assert!(matches!(ev.last(), Some(Event::ApprovalRequested { .. })));
+        // Anything else is still auto-approved.
+        let (_, reply) = m.handle_permission(json!(2), &ask("cargo test"), &policy);
+        assert!(reply.is_some());
     }
 
     #[test]

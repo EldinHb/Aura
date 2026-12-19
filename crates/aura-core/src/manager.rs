@@ -98,6 +98,13 @@ pub trait WorktreeBackend: Send + Sync {
     fn behind_base(&self, _cwd: &str, _worktree: Option<&WorktreeInfo>) -> Option<(u32, String)> {
         None
     }
+    /// The files with uncommitted changes in the worktree at `dir`,
+    /// untracked ones included, read without running anything the
+    /// repository configures (no filters, fsmonitor or hooks). None when
+    /// they cannot be read that way.
+    fn dirty_files(&self, _dir: &str) -> Option<Vec<String>> {
+        None
+    }
 }
 
 /// Feature-record namespace of the group registry, keyed by group name.
@@ -266,12 +273,9 @@ struct Inner {
     work: Mutex<()>,
     /// When the work log was last pruned.
     work_log_pruned: Mutex<Option<chrono::DateTime<chrono::Utc>>>,
-    // The B2 track's state; filled in by its steps (target-flow-addendum §9).
-    #[allow(dead_code)]
+    // The B2 track's state (target-flow-addendum §3-5).
     airlock: Mutex<airlock::State>,
-    #[allow(dead_code)]
     envelopes: Mutex<envelopes::State>,
-    #[allow(dead_code)]
     collisions: Mutex<collisions::State>,
     /// Serialises changes to the evidence kept per session (branch tips,
     /// PRs created, merges verified).
@@ -330,6 +334,7 @@ impl Manager {
         });
         let m = Self { inner };
         m.spawn_event_loop(sink_rx);
+        m.spawn_b2_tick();
         m.load_model_prices();
         m
     }
@@ -591,7 +596,21 @@ impl Manager {
         self.inner.store.get_setting(key)
     }
 
+    /// Set a setting. The Airlock's (`airlock.*`) are refused here: they
+    /// are the user's, from Aura's window ([`Manager::set_setting_trusted`]).
     pub fn set_setting(&self, key: &str, value: &str) -> Result<()> {
+        if crate::airlock::window_only_setting(key) {
+            return Err(crate::work::WorkError::new(
+                "not_window",
+                format!("{key} is changed in Aura's window (Settings → Airlock), not with the daemon's token"),
+            )
+            .into());
+        }
+        self.set_setting_trusted(key, value)
+    }
+
+    /// Set any setting, the Airlock's too: for Aura's window.
+    pub fn set_setting_trusted(&self, key: &str, value: &str) -> Result<()> {
         if key == orchestrator::ALLOW_UNATTENDED_WORKERS && !matches!(value, "true" | "false") {
             bail!("expected true or false for {key}");
         }
@@ -919,6 +938,7 @@ impl Manager {
         let mut s = s.clone();
         s.instructions = Some(self.instructions_for(&s)?);
         s.mcp_servers = self.mcp_servers_for(&s);
+        s.airlock = self.agent_airlock(&s)?;
         Ok(s)
     }
 
@@ -1176,6 +1196,12 @@ impl Manager {
             session: session.clone(),
         });
         self.remember_group(&session);
+        // Its default envelope (`envelope.default_usd` / `_minutes`), workers too.
+        self.apply_envelope_defaults(&session).await;
+        // Its folder and push destination, for the Airlock, before its agent runs.
+        self.airlock_record_origin(&session).await;
+        // Its folder and push destination, for the Airlock, before its agent runs.
+        self.airlock_record_origin(&session).await;
 
         match session.mode {
             SessionMode::Terminal => {
@@ -1342,6 +1368,17 @@ impl Manager {
                 self.pty_input(id, &data)
             }
             SessionMode::Structured => {
+                // A reached envelope holds every message until it is raised
+                // (checked again where every message is handed over). A
+                // steer joins a running turn and never starts one.
+                self.envelope_allows_turn(id)?;
+                if input.steer && !self.has_running_turn(id) {
+                    return Err(crate::work::WorkError::new(
+                        "no_turn",
+                        "nothing to steer: no turn is running; send it as a message",
+                    )
+                    .into());
+                }
                 // Steered into the running turn (Codex): no new turn starts,
                 // so nothing is reserved for one.
                 let steers = input.steer
@@ -1394,7 +1431,23 @@ impl Manager {
         Ok(driver)
     }
 
+    fn has_running_turn(&self, id: &str) -> bool {
+        self.inner
+            .runtimes
+            .lock()
+            .get(id)
+            .is_some_and(|r| r.current_turn.is_some())
+    }
+
     async fn dispatch_input(&self, id: &str, driver: Arc<dyn Driver>, input: Input) -> Result<()> {
+        // Every turn passes here (the user's, workers', reports, notes,
+        // resumes): a reached envelope holds them all until it is raised.
+        if let Err(e) = self.envelope_allows_turn(id) {
+            if let Some(rt) = self.inner.runtimes.lock().get_mut(id) {
+                rt.awaiting_turn = None;
+            }
+            return Err(e);
+        }
         self.stage_attachments(id, &input);
         let staged = (!input.images.is_empty()).then(|| input.text.clone());
         let sent = driver.send(input).await;
@@ -2144,6 +2197,16 @@ impl Manager {
         let argv = s.command.clone().unwrap_or_else(aura_pty::default_shell);
         let mut spec = PtySpec::new(argv, s.cwd.clone());
         spec.env.push(("AURA_SESSION_ID".into(), id.to_string()));
+        // An agent CLI in terminal mode gets the Airlock's env and shims too
+        // (its own hook and approvals do not apply there); a plain shell is
+        // the user's.
+        if s.provider != ProviderKind::Terminal {
+            if let Some(a) = self.agent_airlock(&s)? {
+                spec.env.extend(a.env);
+                spec.env
+                    .extend(a.remove.into_iter().map(|v| (v, String::new())));
+            }
+        }
         let handle = PtyHandle::spawn(spec)?;
         if let Some(saved) = self.inner.store.load_scrollback(id)? {
             handle.seed_scrollback(&saved);
@@ -2495,6 +2558,10 @@ impl Manager {
             tracing::debug!("dropped an event of a replaced driver of session {sid}");
             return;
         }
+        // A gated command in a provider's approval is staged instead.
+        if self.airlock_intercepts(&sid, &ev) {
+            return;
+        }
         if matches!(ev, Event::UsageLimitReached { .. }) {
             if let Err(e) = self.record_limit(&mut ev) {
                 tracing::warn!("could not store usage limit: {e}");
@@ -2761,11 +2828,23 @@ impl Manager {
         self.on_orchestration_event(&ev, answer_turn);
         if !replaying {
             self.work_after_event(&ev, report_turn, answered);
-            // The Airlock reads finished commands, envelopes read usage; neither
-            // changes the session here (target-flow-addendum §9).
+            // The Airlock reads finished commands, envelopes read usage, file
+            // changes and turn ends compare worktrees again; none changes the
+            // session here (target-flow-addendum §9).
             match &ev {
-                Event::ItemCompleted { item, .. } => self.airlock_on_item_completed(&sid, item),
-                Event::Usage { .. } | Event::TurnCompleted { .. } => self.envelopes_on_usage(&sid),
+                Event::ItemCompleted { item, .. } => {
+                    self.airlock_on_item_completed(&sid, item);
+                    if item.kind == ItemKind::FileChange {
+                        self.collisions_touch(&sid);
+                    }
+                }
+                Event::Usage { .. } | Event::TurnStarted { .. } => {
+                    self.envelopes_on_usage(&sid, &ev)
+                }
+                Event::TurnCompleted { .. } => {
+                    self.envelopes_on_usage(&sid, &ev);
+                    self.collisions_touch(&sid);
+                }
                 _ => {}
             }
         }

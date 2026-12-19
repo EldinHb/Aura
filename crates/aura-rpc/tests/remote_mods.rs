@@ -335,12 +335,17 @@ async fn daemon(dir: &std::path::Path) -> Daemon {
         dir,
         Some(ext(host.clone())),
         Some(notes.clone()),
-        None,
+        Some("test-window".into()),
         Some(gate.clone()),
     )
     .await
     .unwrap();
     let local = RpcClient::connect(server.info.port, &server.info.token)
+        .await
+        .unwrap();
+    // The app's window, which may turn remote access on and pair devices.
+    local
+        .call("daemon.window_hello", json!({"secret": "test-window"}))
         .await
         .unwrap();
     Daemon {

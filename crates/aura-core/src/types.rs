@@ -237,6 +237,11 @@ pub struct Session {
     #[serde(skip)]
     #[ts(skip)]
     pub requested_settings: Vec<Setting>,
+    /// The Airlock's env and hook for the agent (see [`crate::airlock`]).
+    /// Set by the manager next to `instructions`; never stored or sent.
+    #[serde(skip)]
+    #[ts(skip)]
+    pub airlock: Option<crate::airlock::AgentAirlock>,
 
     // ---- work state (see `crate::work`): derived from the facts below ----
     // Optional in TypeScript: a daemon from before work states sends none.
@@ -520,7 +525,9 @@ pub enum Blocker {
     },
     StoppedOnRestart,
     /// An envelope reached its cap; Aura interrupted the sessions in its
-    /// scope. `envelope.raise` clears it and resumes them.
+    /// scope. The user's options: `envelope.raise` clears it and resumes
+    /// them (`+`); `work.result_from_last_turn` reviews what is there (`r`);
+    /// `work.dismiss` stops here (`d`). Accept needs `force`.
     Envelope {
         envelope_id: String,
         measure: EnvelopeMeasure,
@@ -1572,6 +1579,7 @@ impl Session {
             instructions: None,
             mcp_servers: vec![],
             requested_settings: vec![],
+            airlock: None,
             work_state: WorkState::Idle,
             work_reason: WorkReason::None,
             work_since: Some(now),

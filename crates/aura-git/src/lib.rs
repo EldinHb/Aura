@@ -185,6 +185,11 @@ impl WorktreeBackend for Git {
             .ok()
     }
 
+    fn dirty_files(&self, dir: &str) -> Option<Vec<String>> {
+        let status = safe::status(Path::new(dir), &safe::Limits::default()).ok()?;
+        (!status.truncated).then(|| status.files.into_iter().map(|f| f.path).collect())
+    }
+
     async fn refresh(&self, cwd: &str, worktree: Option<&WorktreeOpts>) -> Result<()> {
         freshness::refresh(cwd, worktree).await
     }

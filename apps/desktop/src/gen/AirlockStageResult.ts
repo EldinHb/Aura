@@ -9,4 +9,8 @@ id: string | null,
 /**
  * What to tell the agent (§3.4).
  */
-message: string | null, };
+message: string | null, 
+/**
+ * For `ran`: whether it succeeded.
+ */
+ok?: boolean, };

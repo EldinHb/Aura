@@ -84,8 +84,15 @@ struct Daemon {
 
 async fn daemon(dir: &Path) -> Daemon {
     let manager = Manager::new(Arc::new(MemoryStore::default()), vec![Arc::new(Fake)], None);
-    let server = RpcServer::start(manager, dir, None).await.unwrap();
+    let server = RpcServer::start_full(manager, dir, None, None, Some("test-window".into()), None)
+        .await
+        .unwrap();
     let local = RpcClient::connect(server.info.port, &server.info.token)
+        .await
+        .unwrap();
+    // The app's window, which may turn remote access on and pair devices.
+    local
+        .call("daemon.window_hello", json!({"secret": "test-window"}))
         .await
         .unwrap();
     Daemon { server, local }

@@ -276,6 +276,23 @@ impl Provider for CodexProvider {
         if let Some(e) = &session.effort {
             config.insert("model_reasoning_effort".into(), json!(e));
         }
+        // Aura's Airlock, per thread (one app-server serves every session):
+        // no login shell, which would put the shim dir behind Homebrew on
+        // PATH; instead the login shell's environment as captured at daemon
+        // start, then the Airlock's env with the shims first on PATH
+        // (docs/design/airlock.md).
+        if let Some(airlock) = &session.airlock {
+            config.insert("allow_login_shell".into(), json!(false));
+            // GitHub tokens of the app-server's own environment stay out of
+            // the agent's commands.
+            config.insert(
+                "shell_environment_policy.exclude".into(),
+                json!(airlock.remove),
+            );
+            for (k, v) in airlock.shell_env.iter().chain(&airlock.env) {
+                config.insert(format!("shell_environment_policy.set.{k}"), json!(v));
+            }
+        }
         if !config.is_empty() {
             params.insert("config".into(), Value::Object(config));
         }
@@ -650,18 +667,20 @@ impl Driver for CodexDriver {
             .active_turn()
             .map(|s| s.to_string());
         if input.steer {
-            if let Some(turn_id) = active {
-                let mut inputs = vec![json!({ "type": "text", "text": input.text })];
-                for img in &input.images {
-                    if let Some(p) = &img.path {
-                        inputs.push(json!({ "type": "localImage", "path": p }));
-                    }
+            // A steer joins the running turn; it never starts one.
+            let Some(turn_id) = active else {
+                bail!("nothing to steer: no turn is running");
+            };
+            let mut inputs = vec![json!({ "type": "text", "text": input.text })];
+            for img in &input.images {
+                if let Some(p) = &img.path {
+                    inputs.push(json!({ "type": "localImage", "path": p }));
                 }
-                self.client
-                    .request("turn/steer", json!({ "threadId": self.thread_id, "expectedTurnId": turn_id, "input": inputs }))
-                    .await?;
-                return Ok(());
             }
+            self.client
+                .request("turn/steer", json!({ "threadId": self.thread_id, "expectedTurnId": turn_id, "input": inputs }))
+                .await?;
+            return Ok(());
         }
         let params = self.turn_params(&input);
         if let Err(e) = self.client.request("turn/start", params).await {

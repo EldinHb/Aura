@@ -318,6 +318,34 @@ mod tests {
 const PATH_SENTINEL_START: &str = "__AURA_PATH_START__";
 const PATH_SENTINEL_END: &str = "__AURA_PATH_END__";
 const PATH_PROBE_TIMEOUT: Duration = Duration::from_secs(5);
+/// Marker around the whole environment (`env -0`), asked for in the same run.
+const ENV_SENTINEL_START: &str = "__AURA_ENV_START__";
+const ENV_SENTINEL_END: &str = "__AURA_ENV_END__";
+
+/// The user's login-shell environment, as captured at daemon start by
+/// [`adopt_login_path`]; empty when it could not be. For agents whose shell
+/// is not a login shell (Codex under the Airlock), so what `.zprofile`
+/// exports is still there.
+static LOGIN_ENV: std::sync::OnceLock<Vec<(String, String)>> = std::sync::OnceLock::new();
+
+/// Variables of the login shell that describe that shell, not the user.
+const SHELL_OWN: &[&str] = &[
+    "PWD",
+    "OLDPWD",
+    "SHLVL",
+    "_",
+    "PATH",
+    "TERM",
+    "TERM_PROGRAM",
+    "TERM_SESSION_ID",
+    "COLUMNS",
+    "LINES",
+];
+
+/// See [`LOGIN_ENV`].
+pub fn login_env() -> &'static [(String, String)] {
+    LOGIN_ENV.get().map(Vec::as_slice).unwrap_or_default()
+}
 
 /// PATH as the user's shell reports it, or `None` when it cannot be determined.
 ///
@@ -338,11 +366,20 @@ pub fn login_path() -> Option<String> {
     let shell = std::env::var("SHELL")
         .ok()
         .filter(|s| !s.trim().is_empty())?;
-    probe_login_path(&shell)
+    probe_login(&shell).map(|(path, _)| path)
 }
 
+#[cfg(test)]
 fn probe_login_path(shell: &str) -> Option<String> {
-    let script = format!("printf '{PATH_SENTINEL_START}%s{PATH_SENTINEL_END}' \"$PATH\"");
+    probe_login(shell).map(|(path, _)| path)
+}
+
+/// The login shell's PATH and, when `env -0` works there, its environment.
+fn probe_login(shell: &str) -> Option<(String, Vec<(String, String)>)> {
+    let script = format!(
+        "printf '{PATH_SENTINEL_START}%s{PATH_SENTINEL_END}' \"$PATH\"; \
+         printf '{ENV_SENTINEL_START}'; env -0 2>/dev/null; printf '{ENV_SENTINEL_END}'"
+    );
     let mut cmd = std::process::Command::new(shell);
     cmd.args(["-lic", &script])
         .stdin(std::process::Stdio::null())
@@ -369,7 +406,29 @@ fn probe_login_path(shell: &str) -> Option<String> {
     let start = text.find(PATH_SENTINEL_START)? + PATH_SENTINEL_START.len();
     let end = text[start..].find(PATH_SENTINEL_END)? + start;
     let path = text[start..end].trim();
-    (!path.is_empty()).then(|| path.to_string())
+    if path.is_empty() {
+        return None;
+    }
+    Some((path.to_string(), parse_env(&text)))
+}
+
+/// The `env -0` output between the env sentinels, without the shell's own variables.
+fn parse_env(text: &str) -> Vec<(String, String)> {
+    let Some(start) = text
+        .find(ENV_SENTINEL_START)
+        .map(|i| i + ENV_SENTINEL_START.len())
+    else {
+        return vec![];
+    };
+    let Some(end) = text[start..].find(ENV_SENTINEL_END).map(|i| i + start) else {
+        return vec![];
+    };
+    text[start..end]
+        .split('\0')
+        .filter_map(|kv| kv.split_once('='))
+        .filter(|(k, _)| !k.is_empty() && !SHELL_OWN.contains(k) && !k.starts_with("AURA_"))
+        .map(|(k, v)| (k.to_string(), v.to_string()))
+        .collect()
 }
 
 /// Union of `current` and `extra`, keeping first-seen order and dropping repeats.
@@ -391,7 +450,19 @@ fn merge_paths(current: &str, extra: &str) -> String {
 /// deliberately put on PATH before launch is lost.
 pub fn adopt_login_path() -> String {
     let current = std::env::var("PATH").unwrap_or_default();
-    match login_path() {
+    let probed = if cfg!(unix) {
+        std::env::var("SHELL")
+            .ok()
+            .filter(|s| !s.trim().is_empty())
+            .and_then(|shell| probe_login(&shell))
+    } else {
+        None
+    };
+    let from_shell = probed.map(|(path, env)| {
+        let _ = LOGIN_ENV.set(env);
+        path
+    });
+    match from_shell {
         Some(from_shell) => {
             let merged = merge_paths(&current, &from_shell);
             if merged != current {
@@ -404,6 +475,25 @@ pub fn adopt_login_path() -> String {
             merged
         }
         None => current,
+    }
+}
+
+#[cfg(test)]
+mod env_tests {
+    #[test]
+    fn the_login_environment_is_read_without_the_shells_own_variables() {
+        let out = format!(
+            "banner\n{}HOME=/u\0PWD=/x\0JAVA_HOME=/jdk=17\0AURA_SESSION=1\0SHLVL=2\0{}",
+            super::ENV_SENTINEL_START,
+            super::ENV_SENTINEL_END
+        );
+        assert_eq!(
+            super::parse_env(&out),
+            [
+                ("HOME".to_string(), "/u".to_string()),
+                ("JAVA_HOME".into(), "/jdk=17".into())
+            ]
+        );
     }
 }
 

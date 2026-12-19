@@ -297,10 +297,24 @@ impl AcpDriver {
             .env("AURA_SESSION", "1")
             .env("AURA_SESSION_ID", &session.id)
             .envs(&spec.env)
+            // Aura's Airlock: the push redirect and the shims (see aura_core::airlock).
+            .envs(
+                session
+                    .airlock
+                    .iter()
+                    .flat_map(|a| a.env.iter().map(|(k, v)| (k, v))),
+            )
             .current_dir(&session.cwd)
             .stdin(std::process::Stdio::piped())
             .stdout(std::process::Stdio::piped())
             .stderr(std::process::Stdio::piped());
+        // Credentials stay out of the agent's environment, except what its
+        // own spec sets (it may need it to run).
+        for v in session.airlock.iter().flat_map(|a| &a.remove) {
+            if !spec.env.iter().any(|(k, _)| k == v) {
+                cmd.env_remove(v);
+            }
+        }
         let (mut child, group) = aura_core::process::spawn_job(&mut cmd)
             .with_context(|| format!("start {}", spec.command.join(" ")))?;
         let stdin = child.stdin.take().context("agent stdin")?;
@@ -354,6 +368,7 @@ impl AcpDriver {
             store,
         } = link;
         let mapper = Arc::new(Mutex::new(SessionMapper::new(&session.id)));
+        mapper.lock().airlock = session.airlock.is_some();
         let life = Arc::new(AtomicU8::new(RUNNING));
         tokio::spawn(process_incoming(
             conn.clone(),

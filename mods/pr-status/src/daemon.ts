@@ -34,7 +34,7 @@ import { GhCli } from "./daemon/ghcli";
 import { Merger, mergeError, mergeRequest, readMergeDefaults } from "./daemon/merge";
 import { readFiles, readPage } from "./daemon/page";
 import { PrPoller } from "./daemon/poller";
-import { prsCreatedBy, Sources } from "./daemon/sources";
+import { prCreatedByAirlock, prsCreatedBy, Sources } from "./daemon/sources";
 
 function number(params: any): number {
   const n = params?.number;
@@ -131,6 +131,12 @@ export function activate(aura: DaemonApi, opts: { gh?: Github; now?: () => numbe
     // A PR the session opened itself: the URL its `gh pr create` printed. URLs that are only
     // mentioned (in a message, in `gh pr view`'s output) are not the session's.
     aura.events.on("item_completed", (e) => void sources.opened(e.session_id, prsCreatedBy(e.item)).then(changed, () => {})),
+    // A PR Aura's Airlock opened for a session when the user confirmed its `gh pr create`: the
+    // session's, as if its agent had called add_pull_request for it.
+    aura.events.on("airlock_changed", (e) => {
+      const url = prCreatedByAirlock(e.action);
+      if (url) void sources.add(e.action.session_id, url).then(() => poller.invalidate(), () => {});
+    }),
     // A new worker, or a finished turn (it may have pushed or opened a PR), can change a tree's PRs.
     aura.events.on("session_created", () => poller.invalidate()),
     aura.events.on("turn_completed", () => poller.invalidate()),
