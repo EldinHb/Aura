@@ -10,9 +10,18 @@ export type ResultSummary = { turn_id: string, iteration: number, ended_at: stri
  */
 outcome_line: string, files: number, added: number, deleted: number, files_truncated: boolean, 
 /**
- * 0: no test ran.
+ * Test commands that ran (each counted once, by its last run); 0: none.
  */
-tests_run: number, tests_failed: number, pr: PrFact | null, 
+tests_run: number, 
+/**
+ * Of those, the ones whose last run failed.
+ */
+tests_failed: number, 
+/**
+ * Of those, the ones whose outcome is unknown (no exit code, or a test
+ * inside a compound line its runner did not report on): not passing.
+ */
+tests_unknown?: number, pr: PrFact | null, 
 /**
  * The kinds of the result's Proof gaps (`no_tests_ran`, …), for the row.
  */

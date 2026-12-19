@@ -641,9 +641,15 @@ pub struct ResultSummary {
     pub added: u64,
     pub deleted: u64,
     pub files_truncated: bool,
-    /// 0: no test ran.
+    /// Test commands that ran (each counted once, by its last run); 0: none.
     pub tests_run: u32,
+    /// Of those, the ones whose last run failed.
     pub tests_failed: u32,
+    /// Of those, the ones whose outcome is unknown (no exit code, or a test
+    /// inside a compound line its runner did not report on): not passing.
+    #[serde(default)]
+    #[ts(as = "Option<u32>", optional)]
+    pub tests_unknown: u32,
     pub pr: Option<PrFact>,
     /// The kinds of the result's Proof gaps (`no_tests_ran`, …), for the row.
     #[serde(default)]

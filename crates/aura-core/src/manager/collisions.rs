@@ -52,7 +52,7 @@ impl Manager {
         Ok(st
             .repos
             .iter()
-            .filter(|(root, _)| repo_root.is_none_or(|r| r == root.as_str()))
+            .filter(|(root, _)| repo_root.is_none_or(|r| canonical_root(r) == **root))
             .flat_map(|(_, c)| c.iter())
             .filter(|c| session_id.is_none_or(|s| c.a == s || c.b == s))
             .cloned()
@@ -66,6 +66,14 @@ impl Manager {
         }
         self.collisions_compute(repo_root).await;
         self.collision_list(Some(repo_root), None)
+    }
+
+    /// The checkout a folder is in: the nearest folder up from it with a
+    /// `.git` (the main checkout, or a linked worktree's).
+    fn checkout_of(dir: &Path) -> Option<PathBuf> {
+        dir.ancestors()
+            .find(|d| d.join(".git").exists())
+            .map(Path::to_path_buf)
     }
 
     /// Something changed in a session's folder (a file change, a turn's
@@ -86,6 +94,7 @@ impl Manager {
                     None => return,
                 },
             };
+            let root = canonical_root(&root);
             if !me.inner.collisions.lock().scheduled.insert(root.clone()) {
                 return;
             }
@@ -104,7 +113,7 @@ impl Manager {
         let roots: HashSet<String> = self
             .list_sessions()
             .into_iter()
-            .filter_map(|s| s.worktree.map(|w| w.repo_root))
+            .filter_map(|s| s.worktree.map(|w| canonical_root(&w.repo_root)))
             .collect();
         for root in roots {
             let due = {
@@ -129,6 +138,8 @@ impl Manager {
     /// The active worktrees of `root`: sessions not archived, not done or
     /// idle, each in its own checkout; the 20 most recently active.
     fn active_trees(&self, root: &str) -> Vec<Tree> {
+        // Paths compared as they are on disk: `/tmp/x` is `/private/tmp/x`.
+        let root = PathBuf::from(canonical_root(root));
         let mut trees: Vec<Tree> = vec![];
         for s in self.list_sessions() {
             if s.archived || !Self::collides_in(s.work_state) {
@@ -136,22 +147,34 @@ impl Manager {
             }
             let (repo, dir) = match &s.worktree {
                 Some(w) => (Some(w.repo_root.clone()), PathBuf::from(&w.path)),
-                // Only a folder inside the repository can be in it.
-                None if Path::new(&s.cwd).starts_with(root) => (
-                    self.inner
-                        .worktrees
-                        .as_ref()
-                        .and_then(|b| b.repo_root(&s.cwd)),
-                    PathBuf::from(&s.cwd),
-                ),
-                None => continue,
+                // A session in a checkout of its own (the main one, say):
+                // only a folder inside the repository can be in it, and
+                // its checkout is what counts, not the folder it works in.
+                None => {
+                    let Ok(cwd) = std::fs::canonicalize(&s.cwd) else {
+                        continue;
+                    };
+                    if !cwd.starts_with(&root) {
+                        continue;
+                    }
+                    let Some(top) = Self::checkout_of(&cwd) else {
+                        continue;
+                    };
+                    (
+                        self.inner
+                            .worktrees
+                            .as_ref()
+                            .and_then(|b| b.repo_root(&s.cwd)),
+                        top,
+                    )
+                }
             };
             // The worktree as it is on disk, a folder, not a link elsewhere.
             let Ok(dir) = std::fs::canonicalize(&dir) else {
                 continue;
             };
-            if repo.as_deref() != Some(root) || !dir.is_dir() || trees.iter().any(|t| t.dir == dir)
-            {
+            let same_repo = repo.is_some_and(|r| Path::new(&canonical_root(&r)) == root);
+            if !same_repo || !dir.is_dir() || trees.iter().any(|t| t.dir == dir) {
                 continue;
             }
             trees.push(Tree {
@@ -168,6 +191,8 @@ impl Manager {
     /// Compare every pair of active worktrees of `root`; announce the set
     /// when it differs.
     async fn collisions_compute(&self, root: &str) {
+        // One key per repository, however its root was spelt.
+        let root = &canonical_root(root);
         let trees = self.active_trees(root);
         let previous = self
             .inner
@@ -311,4 +336,12 @@ fn same_set(a: &[Collision], b: &[Collision]) -> bool {
         ..c.clone()
     };
     a.len() == b.len() && a.iter().zip(b).all(|(x, y)| strip(x) == strip(y))
+}
+
+/// A repository root as it is on disk (symlinks resolved); as given when it
+/// cannot be resolved.
+fn canonical_root(root: &str) -> String {
+    std::fs::canonicalize(root)
+        .map(|p| p.to_string_lossy().into_owned())
+        .unwrap_or_else(|_| root.to_string())
 }

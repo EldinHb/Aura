@@ -171,6 +171,15 @@ struct Runtime {
     /// An orchestrator turn whose result waits for its tree to settle: the
     /// turn and its `turn_seq`; reviewed once nothing runs under it.
     deferred_review: Option<(Turn, u64)>,
+    /// What the working tree had changed when the latest turn started (by
+    /// path: lines added and deleted, and the file's time), so a result
+    /// counts only what changed during the turn: (turn id, baseline).
+    turn_baseline: Option<(String, work::Baseline)>,
+    /// A turn whose result is being worked out: (turn id, it becomes the
+    /// review once ready). Until then `work.result` says `proof_pending`,
+    /// and a coming review keeps the session working, so that it turns
+    /// Ready (and notifies) with its own result.
+    result_pending: Option<(String, bool)>,
 }
 
 impl Runtime {
@@ -2665,6 +2674,18 @@ impl Manager {
                     rt.deferred_review = None;
                 }
                 Event::TurnCompleted { turn, .. } => {
+                    // A turn that never said it started (Claude answering a
+                    // message queued during the turn before): it answered
+                    // the message on its way, so nothing is awaited any more,
+                    // and it is that message's turn.
+                    let known = rt.current_turn.as_ref().is_some_and(|t| t.id == turn.id);
+                    // It does not count as a newer turn: the result of the
+                    // turn before it still comes (a review of its own, if it
+                    // has one, follows that one).
+                    if !known && !replaying {
+                        rt.awaiting_turn = None;
+                        rt.turn_origin = rt.next_origin.take().or(rt.turn_origin);
+                    }
                     rt.current_turn = None;
                     rt.live_items.clear();
                     if !replaying {
