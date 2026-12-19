@@ -102,39 +102,36 @@ fn registered(cwd: &str, known: &[String]) -> Result<RegisteredWorktrees> {
     })
 }
 
-/// A worktree whose session's pull request merged, as a mod reported it:
-/// the worktree's path and the PR's head commit when it merged.
+/// A worktree whose session's pull request merged, verified as that
+/// session's own: the worktree's path, the PR's head commit when it merged
+/// and the branch it merged into.
 #[derive(Debug, Clone, PartialEq)]
 pub struct MergedPr {
     pub path: String,
     pub head_sha: String,
+    pub base_ref: Option<String>,
 }
 
 /// Whether `head` (the worktree at `path`) is proven merged although its
-/// commits are not in `base`: a PR merged at exactly this head, or every
-/// commit of it patch-equivalent to one in the base. Anything less is not
-/// proof: an upstream that is gone, or a PR whose head is unknown or another
-/// commit, may leave work that exists nowhere else.
+/// commits are not in the base: a verified merge of a PR whose head was
+/// exactly this commit, into the target branch. Nothing else is proof: an
+/// upstream that is gone, patch-equivalent commits (blind to merge
+/// commits), or a PR at another head or into another branch may leave work
+/// that exists nowhere else.
 fn squash_proven(
-    root: &str,
-    base: Option<&str>,
+    default_branch: Option<&str>,
     path: &str,
     head: &str,
     merged_prs: &[MergedPr],
 ) -> bool {
-    if merged_prs
-        .iter()
-        .any(|m| m.path == path && !m.head_sha.is_empty() && m.head_sha == head)
-    {
-        return true;
-    }
-    let Some(base) = base else {
+    let Some(target) = default_branch else {
         return false;
     };
-    // `+` marks a commit with no equivalent in the base.
-    git(root, &["cherry", base, head]).is_ok_and(|out| {
-        let lines: Vec<&str> = out.lines().filter(|l| !l.trim().is_empty()).collect();
-        !lines.is_empty() && lines.iter().all(|l| l.starts_with('-'))
+    merged_prs.iter().any(|m| {
+        m.path == path
+            && !m.head_sha.is_empty()
+            && m.head_sha == head
+            && m.base_ref.as_deref() == Some(target)
     })
 }
 
@@ -165,7 +162,7 @@ fn row(
     let squash_merged = merged != Some(true)
         && head
             .as_deref()
-            .is_some_and(|h| squash_proven(root, base, &tree.path, h, merged_prs));
+            .is_some_and(|h| squash_proven(default_branch, &tree.path, h, merged_prs));
     if squash_merged {
         merged = Some(true);
     }
@@ -361,20 +358,25 @@ pub fn remove(
 
     let branch_result = branch_to_delete.map(|(base, branch)| -> Result<()> {
         let reference = format!("refs/heads/{branch}");
+        let Some(head) = current.head.as_deref() else {
+            bail!("The branch has no commit to check");
+        };
+        if current.squash_merged {
+            // Proven for exactly `head`: deleted only if the branch is still
+            // there, in one step git refuses when it moved meanwhile.
+            if !squash_proven(default_branch, &request.path, head, merged_prs) {
+                bail!("The branch changed during removal");
+            }
+            git(&root, &["update-ref", "-d", &reference, head])
+                .map_err(|_| anyhow::anyhow!("The branch changed during removal"))?;
+            return Ok(());
+        }
         let tip = git(&root, &["rev-parse", "--verify", &reference])?;
         let tip = tip.trim();
-        let proven = if current.squash_merged {
-            squash_proven(&root, Some(base), &request.path, tip, merged_prs)
-        } else {
-            is_merged(&root, base, tip)?
-        };
-        if Some(tip) != current.head.as_deref() || !proven {
+        if tip != head || !is_merged(&root, base, tip)? {
             bail!("The branch changed during removal");
         }
-        // A squash-merged branch is not merged as git sees it: deleted at
-        // the tip that was checked above.
-        let flag = if current.squash_merged { "-D" } else { "-d" };
-        git(&root, &["branch", flag, "--", branch])?;
+        git(&root, &["branch", "-d", "--", branch])?;
         Ok(())
     });
     Ok(WorktreeRemovalResult {

@@ -182,6 +182,35 @@ pub trait Store: Send + Sync {
     fn list_sessions(&self) -> Result<Vec<Session>>;
     fn append_event(&self, session_id: &str, event: &Event) -> Result<u64>;
     fn events(&self, session_id: &str, after_seq: u64, limit: usize) -> Result<Vec<StoredEvent>>;
+    /// The session's latest stored event of `kind` (its `type`, e.g.
+    /// `turn_completed`), before `before_seq` when given. The default reads
+    /// the whole history; a real store looks it up from the end.
+    fn last_event(
+        &self,
+        session_id: &str,
+        kind: &str,
+        before_seq: Option<u64>,
+    ) -> Result<Option<StoredEvent>> {
+        let mut found = None;
+        let mut after = 0;
+        loop {
+            let page = self.events(session_id, after, 5000)?;
+            let Some(last) = page.last().map(|e| e.seq) else {
+                return Ok(found);
+            };
+            for e in page {
+                let fits = before_seq.is_none_or(|b| e.seq < b)
+                    && serde_json::to_value(&e.event)
+                        .ok()
+                        .and_then(|v| v.get("type").and_then(|t| t.as_str()).map(|t| t == kind))
+                        .unwrap_or(false);
+                if fits {
+                    found = Some(e);
+                }
+            }
+            after = last;
+        }
+    }
     fn search(&self, query: &str, limit: usize) -> Result<Vec<SearchHit>>;
     fn get_setting(&self, key: &str) -> Result<Option<String>>;
     fn set_setting(&self, key: &str, value: &str) -> Result<()>;

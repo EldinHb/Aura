@@ -254,6 +254,9 @@ struct Inner {
     envelopes: Mutex<envelopes::State>,
     #[allow(dead_code)]
     collisions: Mutex<collisions::State>,
+    /// Serialises changes to the evidence kept per session (branch tips,
+    /// PRs created, merges verified).
+    work_evidence: Mutex<()>,
 }
 
 #[derive(Clone)]
@@ -301,6 +304,7 @@ impl Manager {
             airlock: Mutex::default(),
             envelopes: Mutex::default(),
             collisions: Mutex::default(),
+            work_evidence: Mutex::new(()),
         });
         let m = Self { inner };
         m.spawn_event_loop(sink_rx);

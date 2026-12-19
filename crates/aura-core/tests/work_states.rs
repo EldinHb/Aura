@@ -238,6 +238,7 @@ fn pr(state: PrState, checks: ChecksState) -> PrFact {
         merge_queued: false,
         head_sha: None,
         head_ref: None,
+        base_ref: Some("main".into()),
         merge_commit: (state == PrState::Merged).then(|| "abc".into()),
         source: String::new(),
         checked_at: now(),
@@ -594,6 +595,27 @@ async fn accept_and_merge_close_the_loop_and_viewing_changes_nothing() {
     .await
     .unwrap();
     assert_eq!(w.m.get_session(&other.id).unwrap().acceptance, None);
+    // Nor one whose own `gh pr create` printed another PR (#77, not #7):
+    // the identity is matched exactly, never as a substring.
+    let near = w.session(Default::default()).await;
+    let opened_77 = Item::new("x", None, ItemKind::CommandExec)
+        .with_data(serde_json::json!({
+            "command": "gh pr create --fill",
+            "output": "https://github.com/o/r/pull/77\n",
+            "exit_code": 0
+        }))
+        .completed();
+    w.turn(&near.id, false, vec![opened_77], TurnStatus::Completed)
+        .await;
+    w.until(&near.id, WorkState::Review).await;
+    w.m.report_pr(
+        &near.id,
+        pr(PrState::Merged, ChecksState::Passing),
+        "pr-status",
+    )
+    .await
+    .unwrap();
+    assert_eq!(w.m.get_session(&near.id).unwrap().acceptance, None);
 
     // A merge of a never-accepted result counts as Accept, and is news.
     let mut rx = w.m.subscribe();
@@ -632,11 +654,11 @@ async fn accept_and_merge_close_the_loop_and_viewing_changes_nothing() {
     stale.checked_at = now() - chrono::Duration::hours(1);
     w.m.report_pr(&s.id, stale, "pr-status").await.unwrap();
     assert_eq!(w.m.get_session(&s.id).unwrap().work_state, WorkState::Done);
-    // The recap has it, once, and the other one still ready.
+    // The recap has it, once, and the other two still ready.
     let recap =
         w.m.work_recap(now() - chrono::Duration::minutes(5))
             .unwrap();
-    assert_eq!((recap.done, recap.merged, recap.review), (1, 1, 1));
+    assert_eq!((recap.done, recap.merged, recap.review), (1, 1, 2));
 }
 
 #[tokio::test]
@@ -705,6 +727,29 @@ async fn accept_refuses_what_is_open_and_its_undo_survives_a_restart() {
         accepted.acceptance.unwrap().previous_review.unwrap().since,
         since
     );
+
+    // Undo never puts an older result over a newer one: here a turn from
+    // Aura changed something after the Accept.
+    let other = w.session(Default::default()).await;
+    w.turn(
+        &other.id,
+        false,
+        vec![reply("Ready.")],
+        TurnStatus::Completed,
+    )
+    .await;
+    w.until(&other.id, WorkState::Review).await;
+    w.m.work_accept(&other.id, false, vec![], vec![])
+        .await
+        .unwrap();
+    w.turn(&other.id, true, vec![file_change()], TurnStatus::Completed)
+        .await;
+    let newer = w.until_with(&other.id, |s| s.review.is_some()).await.review;
+    assert_eq!(
+        code(w.m.work_unaccept(&other.id).await.unwrap_err()),
+        "stale"
+    );
+    assert_eq!(w.m.get_session(&other.id).unwrap().review, newer);
 
     // Undo works the same after a restart: the review comes back as it was.
     let again = world_with(w.store.clone());

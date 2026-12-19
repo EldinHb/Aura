@@ -135,6 +135,8 @@ export interface PrStatus {
   mergeCommit?: string;
   /** In the repository's merge queue (only set when it is). */
   mergeQueued?: boolean;
+  /** The branch it merges into. */
+  baseRef?: string;
 }
 
 export interface PrEntry {

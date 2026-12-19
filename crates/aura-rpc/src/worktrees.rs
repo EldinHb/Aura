@@ -32,23 +32,18 @@ fn known_worktrees(manager: &Manager) -> Vec<String> {
         .collect()
 }
 
-/// Worktrees of sessions with a merged pull request (as pr-status reported
-/// it), so a squash-merged one counts as merged.
+/// Worktrees whose session has a merge verified as its own (see
+/// `Manager::verified_merges`): the only evidence cleanup counts as a squash
+/// merge, with the PR's head commit and the branch it merged into.
 fn merged_prs(manager: &Manager) -> Vec<MergedPr> {
     manager
-        .list_sessions()
+        .verified_merges()
         .into_iter()
-        .filter_map(|s| {
-            let path = s.worktree?.path;
-            let pr = s
-                .prs
-                .into_iter()
-                .filter(|p| p.state == aura_core::PrState::Merged)
-                .max_by_key(|p| p.checked_at)?;
-            // Without its head commit a merge proves nothing about this tree.
+        .filter_map(|(tree, m)| {
             Some(MergedPr {
-                path,
-                head_sha: pr.head_sha.filter(|h| !h.is_empty())?,
+                path: tree.path,
+                head_sha: m.head_sha.filter(|h| !h.is_empty())?,
+                base_ref: m.base_ref,
             })
         })
         .collect()

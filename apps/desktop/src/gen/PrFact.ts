@@ -19,7 +19,11 @@ mergeable: boolean | null, merge_queued: boolean, head_sha: string | null,
  * The pull request's head branch: with the repository, whether it is
  * a session's own.
  */
-head_ref?: string | null, merge_commit: string | null, 
+head_ref?: string | null, 
+/**
+ * The branch it merges into.
+ */
+base_ref?: string | null, merge_commit: string | null, 
 /**
  * The id of the mod that reported it, e.g. `pr-status`. Set by the host.
  */
