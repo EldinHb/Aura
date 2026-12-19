@@ -50,6 +50,16 @@ export function warningText(w: AirlockWarning, a: AirlockAction): string {
 
 const short = (sha: string | null) => (sha ? sha.slice(0, 7) : "?");
 
+/** Whether Aura runs this on confirm: not a gh command it cannot pin (an alias, an extension, `secret set`). */
+export function isRunnable(a: AirlockAction): boolean {
+  return !(a.payload.kind === "issue_write" && (a.payload.fields as { runnable?: boolean } | null)?.runnable === false);
+}
+
+/** The command as one line to paste in a shell: arguments quoted where needed. */
+export function commandLine(argv: string[]): string {
+  return argv.map((w) => (/^[\w@%+=:,./-]+$/.test(w) ? w : `'${w.replace(/'/g, `'\\''`)}'`)).join(" ");
+}
+
 /** What the action does, per kind. */
 function Body({ a, raw }: { a: AirlockAction; raw: boolean }) {
   const p = a.payload;
@@ -65,7 +75,11 @@ function Body({ a, raw }: { a: AirlockAction; raw: boolean }) {
               {r.commits.length > 0 && (
                 <div><span className="k">Commits</span> {r.commits.length} · {r.commits.slice(0, 3).map((c) => `${short(c.sha)} ${c.subject}`).join(" · ")}{r.commits.length > 3 ? " …" : ""}</div>
               )}
-              <div><span className="k">Diff</span> {r.diff.files} {r.diff.files === 1 ? "file" : "files"} +{r.diff.added} −{r.diff.deleted}</div>
+              {a.warnings.includes("old_sha_unknown") ? (
+                <div><span className="k">Diff</span> Diff unknown: can't read the remote</div>
+              ) : (
+                <div><span className="k">Diff</span> {r.diff.files} {r.diff.files === 1 ? "file" : "files"} +{r.diff.added} −{r.diff.deleted}</div>
+              )}
             </div>
           ))}
         </div>
@@ -199,6 +213,15 @@ export function AirlockCard({ action: a }: { action: AirlockAction }) {
   const askConfirm = () =>
     useStore.getState().openDialog({ kind: "confirm", title: `${a.summary}?`, message: `Aura runs:\n${a.argv.join(" ") || a.summary}`, confirmLabel: verb[0].toUpperCase() + verb.slice(1), focusCancel: true, onConfirm: confirm });
   const staged = a.status === "staged";
+  const runnable = isRunnable(a);
+  const copy = async () => {
+    try {
+      await navigator.clipboard.writeText(commandLine(a.argv));
+      toast("Command copied", "info");
+    } catch {
+      toast("Could not copy the command", "error");
+    }
+  };
   return (
     <section
       className={clsx("card airlock-card", a.status)}
@@ -223,7 +246,12 @@ export function AirlockCard({ action: a }: { action: AirlockAction }) {
         <span className="spacer" />
         <span className="dim">{staged ? `staged ${sinceText(a.staged_at)}` : a.status} · {session?.agent ?? session?.provider ?? ""} · {session?.title ?? ""}</span>
       </div>
-      {a.argv.length > 0 && <pre className="airlock-argv" title="The exact command Aura will run">{a.argv.join(" ")}</pre>}
+      {a.argv.length > 0 && <pre className="airlock-argv" title={runnable ? "The exact command Aura will run" : "The command (Aura does not run it)"}>{a.argv.join(" ")}</pre>}
+      {staged && !runnable && (
+        <p className="airlock-manual" role="note">
+          Aura can't run this kind of command for you: it cannot pin what it does. Decline it, or copy it and run it yourself if you want it.
+        </p>
+      )}
       {a.warnings.length > 0 && (
         <ul className="airlock-warnings">
           {a.warnings.map((w) => <li key={w}><span aria-hidden>⚠ </span>{warningText(w, a)}</li>)}
@@ -251,13 +279,15 @@ export function AirlockCard({ action: a }: { action: AirlockAction }) {
         </form>
       ) : (
         <div className="row-controls airlock-actions">
-          {style === "dialog" ? (
+          {!runnable ? (
+            <button type="button" className="btn small" data-hint data-airlock-copy-btn onClick={() => void copy()}>Copy command</button>
+          ) : style === "dialog" ? (
             <button type="button" className="btn small primary" data-hint data-primary disabled={busy} onClick={askConfirm}>{verb[0].toUpperCase() + verb.slice(1)}…</button>
           ) : (
             <HoldButton label={verb} ms={holdMs} disabled={busy} onConfirm={confirm} />
           )}
           <button type="button" className="btn small" data-hint data-airlock-decline-btn disabled={busy} onClick={() => setDeclining(true)}>Decline <kbd>n</kbd></button>
-          <button type="button" className="btn small" data-hint data-airlock-payload-btn aria-pressed={raw} onClick={() => setRaw((r) => !r)}>View payload <kbd>v</kbd></button>
+          {runnable && <button type="button" className="btn small" data-hint data-airlock-payload-btn aria-pressed={raw} onClick={() => setRaw((r) => !r)}>View payload <kbd>v</kbd></button>}
         </div>
       ))}
     </section>

@@ -10,12 +10,14 @@ import { errorCode } from "../../lib/rpc";
 import { useStore } from "../../state/store";
 import { collisionsOf, envelopeOf, putEnvelope, useWorkViews } from "../../state/workViews";
 import { reviewWhatsThere } from "../../state/workQueue";
+import { minutesText } from "../../state/work";
 
 /** "$3.10 of $5.00 (62 %)", "41 of 60 min (68 %)", both when both are capped. */
 export function envelopeText(e: Envelope): string {
   const parts: string[] = [];
-  if (e.cap_usd !== null) parts.push(e.used_usd === null ? `cost unknown of $${e.cap_usd.toFixed(2)}` : `$${e.used_usd.toFixed(2)} of $${e.cap_usd.toFixed(2)} (${Math.round((e.used_usd / e.cap_usd) * 100)} %)`);
-  if (e.cap_minutes !== null) parts.push(`${Math.round(e.used_minutes)} of ${Math.round(e.cap_minutes)} min (${Math.round((e.used_minutes / e.cap_minutes) * 100)} %)`);
+  // Percentages are floored, minutes never rounded up: 99.6 % is not "100 %".
+  if (e.cap_usd !== null) parts.push(e.used_usd === null ? `cost unknown of $${e.cap_usd.toFixed(2)}` : `$${e.used_usd.toFixed(2)} of $${e.cap_usd.toFixed(2)} (${Math.floor((e.used_usd / e.cap_usd) * 100)} %)`);
+  if (e.cap_minutes !== null) parts.push(`${minutesText(e.used_minutes)} of ${minutesText(e.cap_minutes)} min (${Math.floor((e.used_minutes / e.cap_minutes) * 100)} %)`);
   return parts.join(" · ");
 }
 

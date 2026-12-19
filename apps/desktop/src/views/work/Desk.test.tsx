@@ -5,7 +5,7 @@ import type { RpcClient } from "../../lib/rpc";
 import { useStore } from "../../state/store";
 import { useWorkViews } from "../../state/workViews";
 import { useResults } from "../../state/results";
-import { AirlockCard } from "./AirlockCard";
+import { AirlockCard, commandLine } from "./AirlockCard";
 import { DESK_NEXT_MS, Desk, deskItems, nextAfter } from "./Desk";
 import { Handover, handoverBlocks } from "./Handover";
 import { useRecap } from "../../state/recap";
@@ -129,6 +129,22 @@ describe("a staged action", () => {
     fireEvent.keyDown(hold, { key: "Enter" });
     await act(async () => { vi.advanceTimersByTime(800); });
     expect(airlockConfirm).toHaveBeenCalledWith("a1", "f1");
+  });
+
+  it("offers only Decline and Copy command for what Aura cannot run, and says a diff it cannot read is unknown", () => {
+    const manual = push("m1", { kind: "issue_write", argv: ["gh", "my-alias", "a b"], summary: "gh my-alias (Aura cannot run this)", warnings: [],
+      payload: { kind: "issue_write", argv_summary: "gh my-alias", fields: { args: ["my-alias", "a b"], runnable: false } } });
+    render(<AirlockCard action={manual} />);
+    expect(screen.getByText(/Aura can't run this kind of command/)).toBeTruthy();
+    expect(screen.queryByRole("button", { name: /Hold Enter/ })).toBeNull();
+    expect(screen.queryByRole("button", { name: /View payload/ })).toBeNull();
+    expect(screen.getByRole("button", { name: "Copy command" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: /Decline/ })).toBeTruthy();
+    expect(commandLine(manual.argv)).toBe("gh my-alias 'a b'");
+    cleanup();
+    render(<AirlockCard action={push("a2", { warnings: ["old_sha_unknown"] })} />);
+    expect(screen.getByText("Diff unknown: can't read the remote")).toBeTruthy();
+    expect(screen.queryByText(/4 files \+120/)).toBeNull();
   });
 
   it("cannot be confirmed once it changed: it is staged again", () => {

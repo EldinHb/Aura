@@ -272,7 +272,13 @@ async fn only_the_window_raises_or_removes_a_cap_or_changes_the_airlock() {
     ));
     assert_eq!(m.envelope_get(&scope).unwrap().unwrap().cap_usd, Some(4.0));
     // The Airlock's settings: the window's only.
-    assert!(refused(m.set_setting("airlock.mode", "off").unwrap_err()));
+    // However the key is spelled; and a misspelling is never kept as a key.
+    for key in ["airlock.mode", "AIRLOCK.MODE", " airlock.mode"] {
+        assert!(refused(m.set_setting(key, "off").unwrap_err()), "{key:?}");
+    }
+    let odd = m.set_setting_trusted("AIRLOCK.MODE", "off").unwrap_err();
+    assert_eq!(odd.downcast_ref::<WorkError>().unwrap().code, "invalid_key");
+    assert_eq!(m.get_setting("AIRLOCK.MODE").unwrap(), None);
     m.set_setting_trusted("airlock.mode", "off").unwrap();
     m.envelope_raise(raise, true).await.unwrap();
 }
@@ -301,4 +307,59 @@ async fn a_steer_never_starts_a_turn() {
     let err = m.send(&s.id, steer).await.unwrap_err();
     assert_eq!(err.downcast_ref::<WorkError>().unwrap().code, "no_turn");
     assert!(seen.lock().sent.is_empty());
+}
+
+#[tokio::test]
+async fn a_tiny_time_cap_wraps_up_and_stops_on_time_between_ticks() {
+    let seen: Shared = Default::default();
+    let m = Manager::new(
+        Arc::new(MemoryStore::default()),
+        vec![Arc::new(Fake(seen.clone(), ProviderKind::Claude))],
+        None,
+    );
+    let s = m
+        .create_session(CreateSessionOpts {
+            provider: ProviderKind::Claude,
+            cwd: std::env::temp_dir().display().to_string(),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    let scope = EnvelopeScope::Session {
+        session_id: s.id.clone(),
+    };
+    // 3 s: the wrap-up is due at 2.4 s, the stop at 3 s; the tick is 30 s.
+    m.envelope_set(scope.clone(), None, Some(Some(0.05)), true)
+        .await
+        .unwrap();
+    m.send(
+        &s.id,
+        Input {
+            text: "go".into(),
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+    let sink = seen.lock().sink.clone().unwrap();
+    sink.send(Event::TurnStarted {
+        session_id: s.id.clone(),
+        turn: turn(&s.id, "t1", TurnStatus::Running, None),
+    })
+    .unwrap();
+    let start = std::time::Instant::now();
+    let wrap = until(|| {
+        seen.lock()
+            .sent
+            .iter()
+            .find(|t| t.contains("Envelope 80%"))
+            .cloned()
+    })
+    .await;
+    assert!(
+        wrap.contains("of 0 min used") || wrap.contains(" of 0 min"),
+        "{wrap}"
+    );
+    until(|| m.get_session(&s.id).unwrap().blocker).await;
+    assert!(start.elapsed() < std::time::Duration::from_secs(6));
 }

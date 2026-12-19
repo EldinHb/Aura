@@ -39,6 +39,9 @@ pub(super) struct State {
     turn_start: HashMap<SessionId, Usage>,
     /// One check at a time, so a threshold is acted on once.
     checking: Arc<tokio::sync::Mutex<()>>,
+    /// Each envelope's timer for its time cap's next threshold: a newer
+    /// one makes an older one return without checking.
+    timers: HashMap<String, u64>,
 }
 
 impl Manager {
@@ -387,8 +390,8 @@ impl Manager {
                 return Err(WorkError::new(
                     "invalid_cap",
                     format!(
-                        "{:.0} min are already used; set a cap above it",
-                        m.used_minutes
+                        "{} min are already used; set a cap above it",
+                        en::minutes_text(m.used_minutes)
                     ),
                 )
                 .into());
@@ -573,7 +576,9 @@ impl Manager {
                     }
                     Some((_, _, used, cap)) => {
                         format!(
-                            "Envelope reached: {used:.0} of {cap:.0} min. Raise it to continue."
+                            "Envelope reached: {} of {} min. Raise it to continue.",
+                            en::minutes_text(used),
+                            en::minutes_text(cap)
                         )
                     }
                     None => "Envelope reached. Raise it to continue.".into(),
@@ -746,7 +751,53 @@ impl Manager {
             stored.announced_pct = pct;
         }
         self.envelope_save(&stored, announce);
+        let id = stored.envelope.id.clone();
         self.envelope_act(stored, step).await;
+        // A time cap's 80 % and 100 % come at a known moment: be there,
+        // rather than up to a tick late (or past the wrap-up altogether).
+        // (Read under the lock, timed after it: the timer takes it again.)
+        let now = self.inner.envelopes.lock().envelopes.get(&id).cloned();
+        if let Some(stored) = now {
+            self.time_cap_timer(&stored);
+        }
+    }
+
+    /// Check the envelope again when its time cap's next threshold comes.
+    fn time_cap_timer(&self, stored: &Stored) {
+        let id = stored.envelope.id.clone();
+        let generation = {
+            let mut st = self.inner.envelopes.lock();
+            let g = st.timers.entry(id.clone()).or_insert(0);
+            *g += 1;
+            *g
+        };
+        let running = self
+            .scope_sessions(&stored.envelope.scope)
+            .iter()
+            .filter(|s| {
+                self.inner
+                    .runtimes
+                    .lock()
+                    .get(&s.id)
+                    .is_some_and(|r| r.current_turn.is_some())
+            })
+            .count();
+        let Some(minutes) = en::minutes_until_next(&stored.envelope, self.wrap_pct(), running)
+        else {
+            return;
+        };
+        // A little past the moment, so the measure has reached it.
+        let delay = std::time::Duration::from_secs_f64(minutes * 60.0 + 0.05);
+        let weak = Arc::downgrade(&self.inner);
+        tokio::spawn(async move {
+            tokio::time::sleep(delay).await;
+            let Some(inner) = weak.upgrade() else { return };
+            let m = Manager { inner };
+            let current = m.inner.envelopes.lock().timers.get(&id).copied();
+            if current == Some(generation) {
+                m.envelope_check(&id).await;
+            }
+        });
     }
 
     /// Wrap-up: tell the agent (mid-turn where the provider takes it).
@@ -788,24 +839,27 @@ impl Manager {
                 let Some((_, measure, used, cap)) = en::used_pct(&stored.envelope) else {
                     return;
                 };
-                let mut interrupted = vec![];
-                for s in self.scope_sessions(&stored.envelope.scope) {
-                    let running = self
-                        .inner
-                        .runtimes
-                        .lock()
-                        .get(&s.id)
-                        .is_some_and(|r| r.current_turn.is_some());
-                    if running {
-                        self.envelope_stop(&s.id).await;
-                        interrupted.push(s.id);
-                    }
-                }
+                // The turns to stop, and the sessions to resume on a raise.
+                let running: Vec<SessionId> = self
+                    .scope_sessions(&stored.envelope.scope)
+                    .into_iter()
+                    .filter(|s| {
+                        self.inner
+                            .runtimes
+                            .lock()
+                            .get(&s.id)
+                            .is_some_and(|r| r.current_turn.is_some())
+                    })
+                    .map(|s| s.id)
+                    .collect();
+                let mut interrupted = running.clone();
                 if !interrupted.contains(&head) && self.get_session(&head).is_ok() {
                     // The head is resumed too: it is the one the user talks to.
                     interrupted.insert(0, head.clone());
                 }
                 stored.interrupted = interrupted;
+                // Blocked first, so the user sees it at the moment it is
+                // reached; then the turns are stopped (which may take retries).
                 let blocker = Blocker::Envelope {
                     envelope_id: stored.envelope.id.clone(),
                     measure,
@@ -816,6 +870,9 @@ impl Manager {
                 // Needs you, envelope reached: the work state says so now.
                 self.refresh_work(&head, crate::work::Cause::Event);
                 self.envelope_save(&stored, true);
+                for id in running {
+                    self.envelope_stop(&id).await;
+                }
             }
         }
     }

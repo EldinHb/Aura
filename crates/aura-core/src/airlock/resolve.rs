@@ -613,18 +613,22 @@ async fn push(argv: &[String], cwd: &Path, ctx: &ResolveContext) -> Result<Resol
         lease_args.push(format!("--force-with-lease={}:{actual}", r.remote_ref));
     }
     // Commits and diff totals, in the shadow (no filters, drivers or signing).
+    // What any remote already has (every remote-tracking ref, of every
+    // remote) is not listed as a commit the push brings.
     let mut not: Vec<String> = vec![];
-    if !is_url {
-        let tracking = format!("refs/remotes/{remote}/");
-        if let Some(t) =
-            git::opt(&dir, &["for-each-ref", "--format=%(objectname)", &tracking]).await
-        {
-            not = lines(&t)
-                .into_iter()
-                .filter(|s| is_hex(s))
-                .take(200)
-                .collect();
-        }
+    if let Some(t) = git::opt(
+        &dir,
+        &["for-each-ref", "--format=%(objectname)", "refs/remotes/"],
+    )
+    .await
+    {
+        not = lines(&t)
+            .into_iter()
+            .filter(|s| is_hex(s))
+            .take(1000)
+            .collect();
+        not.sort();
+        not.dedup();
     }
     let mut paths: Vec<String> = vec![];
     for r in refs.iter_mut() {
@@ -670,8 +674,11 @@ async fn push(argv: &[String], cwd: &Path, ctx: &ResolveContext) -> Result<Resol
                     .collect()
             })
             .unwrap_or_default();
+        // Without the remote's state there is no base to diff against: the
+        // card says the diff is unknown rather than showing a guess.
         let base = match old_local {
             Some(old) => Some(old),
+            None if !remote_known => None,
             None => match r.commits.last() {
                 Some(oldest) => shadow
                     .text(&[

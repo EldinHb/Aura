@@ -742,3 +742,31 @@ async fn a_staged_action_is_a_gap_of_the_result_until_it_is_settled() {
         .unwrap();
     until(|| gaps(&m).filter(|g| !g.iter().any(|g| g == "airlock_pending"))).await;
 }
+
+#[tokio::test]
+async fn a_push_to_an_unreadable_remote_lists_only_new_commits_and_no_diff() {
+    let (_tmp, _remote, work) = repo();
+    let (m, _seen, s) = setup(&work).await;
+    // `main` (with "init") is on origin; the remote pushed to cannot be read.
+    git(&work, &["remote", "add", "gone", "/nonexistent/gone.git"]);
+    let r = m
+        .airlock_stage(push_req(&s, &work, &["git", "push", "gone", "feat"]))
+        .await
+        .unwrap();
+    let a = m.airlock_get(r.id.as_deref().unwrap()).unwrap();
+    assert!(a.warnings.contains(&AirlockWarning::OldShaUnknown));
+    let AirlockPayload::Push { refs, .. } = &a.payload else {
+        panic!()
+    };
+    let subjects: Vec<&str> = refs[0].commits.iter().map(|c| c.subject.as_str()).collect();
+    assert_eq!(
+        subjects,
+        ["Add two"],
+        "commits another remote has are not listed"
+    );
+    assert_eq!(
+        (refs[0].diff.files, refs[0].diff.added),
+        (0, 0),
+        "no diff is guessed"
+    );
+}

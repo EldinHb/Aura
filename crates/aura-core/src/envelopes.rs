@@ -152,6 +152,43 @@ pub fn evaluate(
     Step::None
 }
 
+/// Minutes from now until a time cap's next threshold (the wrap-up, if not
+/// sent yet, else the cap), with `running` turns in scope adding up; None
+/// when nothing is running, there is no time cap, or it is reached.
+pub fn minutes_until_next(
+    env: &crate::types::Envelope,
+    wrap_pct: f64,
+    running: usize,
+) -> Option<f64> {
+    use crate::types::EnvelopeState;
+    let cap = env.cap_minutes?;
+    if running == 0 || env.state == EnvelopeState::Reached {
+        return None;
+    }
+    let wrap = cap * wrap_pct / 100.0;
+    let target = if env.wrap_up_sent_at.is_none() && env.used_minutes < wrap {
+        wrap
+    } else {
+        cap
+    };
+    Some(((target - env.used_minutes) / running as f64).max(0.0))
+}
+
+/// Minutes for people, never rounded up: one decimal below 10 minutes
+/// (2.78 → "2.7"), whole minutes above (61.9 → "61").
+pub fn minutes_text(m: f64) -> String {
+    if m < 10.0 {
+        let t = (m.max(0.0) * 10.0).floor() / 10.0;
+        if t.fract() == 0.0 {
+            format!("{t:.0}")
+        } else {
+            format!("{t:.1}")
+        }
+    } else {
+        format!("{:.0}", m.floor())
+    }
+}
+
 /// The wrap-up message (target-flow-addendum §4.2).
 pub fn wrap_up_message(env: &crate::types::Envelope, wrap_pct: f64) -> String {
     let what = match used_pct(env) {
@@ -159,14 +196,14 @@ pub fn wrap_up_message(env: &crate::types::Envelope, wrap_pct: f64) -> String {
             format!("${used:.2} of ${cap:.2}")
         }
         Some((_, crate::types::EnvelopeMeasure::Minutes, used, cap)) => {
-            format!("{used:.0} of {cap:.0} min")
+            format!("{} of {} min", minutes_text(used), minutes_text(cap))
         }
         None => "most of the budget".into(),
     };
     format!(
         "{}{what} used. Wrap up: finish the current step, commit, and report what is done \
          and what remains. Do not start new work.",
-        crate::prompts::aura_header(&format!("Envelope {wrap_pct:.0}%"))
+        crate::prompts::aura_header(&format!("Envelope {:.0}%", wrap_pct.floor()))
     )
 }
 
@@ -199,6 +236,29 @@ mod tests {
             used_minutes: minutes,
         };
         evaluate(e, m, 80.0, crate::now())
+    }
+
+    #[test]
+    fn a_time_cap_is_timed_to_its_next_threshold() {
+        let mut e = env(None, Some(1.0));
+        e.used_minutes = 0.66;
+        // 0.8 min is the wrap-up: 0.14 min away, half that with two turns running.
+        assert!((minutes_until_next(&e, 80.0, 1).unwrap() - 0.14).abs() < 1e-9);
+        assert!((minutes_until_next(&e, 80.0, 2).unwrap() - 0.07).abs() < 1e-9);
+        e.wrap_up_sent_at = Some(crate::now());
+        assert!((minutes_until_next(&e, 80.0, 1).unwrap() - 0.34).abs() < 1e-9);
+        assert_eq!(minutes_until_next(&e, 80.0, 0), None);
+    }
+
+    #[test]
+    fn minutes_are_never_rounded_up() {
+        assert_eq!(minutes_text(2.78), "2.7");
+        assert_eq!(minutes_text(3.0), "3");
+        assert_eq!(minutes_text(0.66), "0.6");
+        assert_eq!(minutes_text(61.9), "61");
+        let mut e = env(None, Some(3.0));
+        at(&mut e, Some(0.0), 2.78);
+        assert!(wrap_up_message(&e, 80.0).contains("2.7 of 3 min used"));
     }
 
     #[test]
