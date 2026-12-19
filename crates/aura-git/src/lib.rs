@@ -137,6 +137,42 @@ impl WorktreeBackend for Git {
         ))
     }
 
+    fn diff_since(&self, cwd: &str, base: &str) -> Option<String> {
+        let opts = ops::DiffOpts {
+            path: None,
+            staged: false,
+            base: Some(base.to_string()),
+        };
+        safe::diff(Path::new(cwd), &opts, &safe::Limits::default())
+            .ok()
+            .map(|d| d.text)
+    }
+
+    fn dirty(&self, cwd: &str) -> Option<bool> {
+        safe::status(Path::new(cwd), &safe::Limits::default())
+            .ok()
+            .map(|s| !s.files.is_empty())
+    }
+
+    fn ahead_of_upstream(&self, cwd: &str) -> Option<u32> {
+        git(cwd, &["rev-list", "--count", "@{upstream}..HEAD"])
+            .ok()?
+            .trim()
+            .parse()
+            .ok()
+    }
+
+    fn behind_base(
+        &self,
+        cwd: &str,
+        worktree: Option<&aura_core::WorktreeInfo>,
+    ) -> Option<(u32, String)> {
+        freshness::status(cwd, worktree)
+            .ok()
+            .flatten()
+            .map(|b| (b.behind, b.upstream))
+    }
+
     fn github_repo(&self, cwd: &str) -> Option<String> {
         ops::github_repo(cwd).ok().flatten()
     }

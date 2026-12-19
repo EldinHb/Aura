@@ -9,6 +9,17 @@ use chrono::{DateTime, Duration, Utc};
 /// Feature-record namespace prefix of what a session's turns did in git,
 /// `work_turns:<session>`, by turn id.
 const WORK_TURNS: &str = "work_turns";
+/// Feature-record namespace of how long turns ran (`TurnSpan`), kept as long
+/// as the work log.
+const WORK_ACTIVE: &str = "work_active";
+
+/// When a turn ran.
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+struct TurnSpan {
+    started_at: DateTime<Utc>,
+    ended_at: DateTime<Utc>,
+}
+
 /// Turn records kept per session, the latest.
 const KEEP_TURNS: usize = 50;
 /// Events read for one turn's items, at most.
@@ -33,21 +44,27 @@ const MAX_DEPTH: usize = 16;
 
 /// What a qualifying turn did in git, kept for `work.result`.
 #[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
-struct TurnRecord {
+pub(super) struct TurnRecord {
     /// Where the turn starts in the stored history.
     #[serde(default)]
-    start_seq: Option<u64>,
+    pub(super) start_seq: Option<u64>,
     #[serde(default)]
-    ended_at: Option<DateTime<Utc>>,
-    head_before: Option<String>,
-    head_after: Option<String>,
-    branch: Option<String>,
-    file_stats: Vec<FileStat>,
-    files: u32,
-    added: u64,
-    deleted: u64,
-    files_truncated: bool,
-    commits: u32,
+    pub(super) ended_at: Option<DateTime<Utc>>,
+    pub(super) head_before: Option<String>,
+    pub(super) head_after: Option<String>,
+    pub(super) branch: Option<String>,
+    pub(super) file_stats: Vec<FileStat>,
+    pub(super) files: u32,
+    pub(super) added: u64,
+    pub(super) deleted: u64,
+    pub(super) files_truncated: bool,
+    pub(super) commits: u32,
+    /// The test commands that ran in the turn (for the next result's evidence).
+    #[serde(default)]
+    pub(super) tests: Vec<TestRun>,
+    /// Criteria, evidence, gaps and the critic (Proof v1).
+    #[serde(default)]
+    pub(super) proof: Option<Proof>,
 }
 
 impl Manager {
@@ -406,6 +423,7 @@ impl Manager {
                 self.refresh_work(sid, Cause::Event);
             }
             Event::TurnCompleted { turn, .. } => {
+                self.note_turn_span(sid, turn);
                 self.turn_ended(sid, turn, report_turn && !answered);
                 self.refresh_work(sid, Cause::Event);
             }
@@ -666,6 +684,13 @@ impl Manager {
                 return;
             };
             me.keep_turn_record(&id, &turn.id, &record);
+            if record
+                .proof
+                .as_ref()
+                .is_some_and(|p| p.critic.status == CriticStatus::Running)
+            {
+                me.run_critic(&id, &turn.id);
+            }
             let _ = me.change_session(&id, false, |s| {
                 let newer = s
                     .result
@@ -681,7 +706,7 @@ impl Manager {
     }
 
     /// Keep what a turn did, and only the latest [`KEEP_TURNS`] of the session's.
-    fn keep_turn_record(&self, id: &str, turn_id: &str, record: &TurnRecord) {
+    pub(super) fn keep_turn_record(&self, id: &str, turn_id: &str, record: &TurnRecord) {
         let ns = format!("{WORK_TURNS}:{id}");
         let saved = serde_json::to_string(record)
             .map_err(anyhow::Error::from)
@@ -712,7 +737,7 @@ impl Manager {
     }
 
     /// What was kept of a turn, if anything.
-    fn turn_record(&self, id: &str, turn_id: &str) -> Option<TurnRecord> {
+    pub(super) fn turn_record(&self, id: &str, turn_id: &str) -> Option<TurnRecord> {
         self.inner
             .store
             .feature_records(&format!("{WORK_TURNS}:{id}"))
@@ -753,7 +778,7 @@ impl Manager {
     /// The completed top-level items of one turn, and the turn as it ended,
     /// read from where the turn starts (`start_seq`), at most
     /// [`TURN_EVENTS`] events; nothing without a start.
-    fn turn_items(
+    pub(super) fn turn_items(
         &self,
         id: &str,
         turn_id: &str,
@@ -836,8 +861,20 @@ impl Manager {
         record.added = stats.iter().map(|f| u64::from(f.added)).sum();
         record.deleted = stats.iter().map(|f| u64::from(f.deleted)).sum();
         record.files_truncated = cut || stats.len() > RECORD_FILES;
+        let all_files = stats.clone();
         stats.truncate(RECORD_FILES);
         record.file_stats = stats;
+        record.tests = tests.clone();
+        let proof = self.build_proof(
+            &s,
+            &turn.id,
+            &items,
+            &record,
+            &all_files,
+            head_before.as_deref(),
+        );
+        let gaps: Vec<String> = proof.gaps.iter().map(|g| g.kind().to_string()).collect();
+        record.proof = Some(proof);
         let summary = ResultSummary {
             turn_id: turn.id.clone(),
             iteration,
@@ -855,7 +892,7 @@ impl Manager {
                 .filter(|t| t.exit_code.is_some_and(|c| c != 0))
                 .count() as u32,
             pr: self.main_pr(id),
-            gaps: vec![],
+            gaps,
         };
         Ok((summary, record))
     }
@@ -886,7 +923,7 @@ impl Manager {
 
     /// The pull request a session's row shows: an open one in its tree,
     /// else the latest checked.
-    fn main_pr(&self, id: &str) -> Option<PrFact> {
+    pub(super) fn main_pr(&self, id: &str) -> Option<PrFact> {
         let prs: Vec<PrFact> = self.tree(id).into_iter().flat_map(|m| m.prs).collect();
         prs.iter()
             .filter(|p| matches!(p.state, PrState::Open | PrState::Draft))
@@ -909,7 +946,7 @@ impl Manager {
     }
 
     /// `work.result`, blocking.
-    fn build_result(&self, s: &Session, turn_id: &str) -> Result<TurnResult> {
+    pub(super) fn build_result(&self, s: &Session, turn_id: &str) -> Result<TurnResult> {
         let kept = self.turn_record(&s.id, turn_id);
         let start_seq = kept.as_ref().and_then(|r| r.start_seq);
         let (items, turn) = self.turn_items(&s.id, turn_id, start_seq)?;
@@ -1006,7 +1043,7 @@ impl Manager {
             prs: self.tree(&s.id).into_iter().flat_map(|m| m.prs).collect(),
             workers,
             delivery,
-            proof: None,
+            proof: record.proof,
         })
     }
 
@@ -1074,6 +1111,29 @@ impl Manager {
             }
             let inputs = self.work_inputs(&s);
             accept_allowed(&s, &inputs, force)?;
+            // A result with serious gaps is accepted only knowingly (§2.3).
+            let serious: Vec<&str> = s
+                .result
+                .as_ref()
+                .filter(|r| s.review.as_ref().is_some_and(|v| v.turn_id == r.turn_id))
+                .map(|r| {
+                    r.gaps
+                        .iter()
+                        .map(String::as_str)
+                        .filter(|g| crate::work::proof::SERIOUS_GAPS.contains(g))
+                        .collect()
+                })
+                .unwrap_or_default();
+            if !serious.is_empty() && !force {
+                return Err(WorkError::new(
+                    "needs_force",
+                    format!(
+                        "the result has open gaps ({}); accept with force to accept anyway",
+                        serious.join(", ")
+                    ),
+                )
+                .into());
+            }
             let mut stale = false;
             self.change_session_stored(id, false, |x| {
                 if x.archived
@@ -1117,31 +1177,6 @@ impl Manager {
         }
         self.refresh_work(id, Cause::User);
         self.get_session(id)
-    }
-
-    /// Tick or untick a criterion of a turn's result (`work.set_criterion`).
-    pub fn work_set_criterion(
-        &self,
-        id: &str,
-        turn_id: &str,
-        index: u32,
-        checked: bool,
-    ) -> Result<TurnResult> {
-        let _ = (turn_id, index, checked);
-        self.known(id)?;
-        Err(no_result())
-    }
-
-    /// Turn the session's critic on or off (`work.set_critic`).
-    pub fn work_set_critic(
-        &self,
-        id: &str,
-        enabled: bool,
-        provider: Option<ProviderKind>,
-        model: Option<String>,
-    ) -> Result<Session> {
-        let _ = (enabled, provider, model);
-        self.known(id)
     }
 
     /// Undo the user's Accept (`work.unaccept`): back to Ready for review,
@@ -1234,7 +1269,88 @@ impl Manager {
             self.get_session(id).ok().map(|s| s.title)
         });
         recap.spend_by_session = self.spend_by_session(since)?;
+        // What everything cost since: known only when every turn is priced.
+        let mut total = 0.0;
+        let mut known = true;
+        for r in self.inner.store.usage_records(Some(since), None, None)? {
+            match r.cost() {
+                Some((c, _)) => total += c,
+                None => known = false,
+            }
+        }
+        recap.spend_usd = known.then_some(total);
+        recap.active_minutes = self.active_minutes(since, crate::now());
+        recap.running = self
+            .list_sessions()
+            .into_iter()
+            .filter(|s| {
+                s.orchestrator_id.is_none() && !s.archived && s.work_state == WorkState::Working
+            })
+            .map(|s| s.id)
+            .collect();
+        recap.airlock_staged = self
+            .airlock_list(crate::airlock::AirlockFilter {
+                session_id: None,
+                leader_id: None,
+                status: Some(crate::airlock::AirlockStatus::Staged),
+            })
+            .map(|a| a.len() as u32)
+            .unwrap_or(0);
+        recap.envelopes_warned = self
+            .envelope_list()
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|e| matches!(e.state, EnvelopeState::WrapUp | EnvelopeState::Reached))
+            .map(|e| e.scope)
+            .collect();
         Ok(recap)
+    }
+
+    /// Keep how long a turn ran, for the recap's active minutes.
+    fn note_turn_span(&self, id: &str, turn: &Turn) {
+        let Some(ended) = turn.ended_at else { return };
+        let key = format!("{:020}:{id}:{}", ended.timestamp_millis(), turn.id);
+        let span = TurnSpan {
+            started_at: turn.started_at,
+            ended_at: ended,
+        };
+        if let Ok(json) = serde_json::to_string(&span) {
+            if let Err(e) = self
+                .inner
+                .store
+                .save_feature_record(WORK_ACTIVE, &key, &json)
+            {
+                tracing::warn!("keep the time of turn {}: {e:#}", turn.id);
+            }
+        }
+    }
+
+    /// Minutes agents ran between `since` and `now`: finished turns and
+    /// the ones running, the part of each in the period.
+    fn active_minutes(&self, since: DateTime<Utc>, now: DateTime<Utc>) -> f64 {
+        let part = |a: DateTime<Utc>, b: DateTime<Utc>| {
+            let (a, b) = (a.max(since), b.min(now));
+            ((b - a).num_milliseconds().max(0) as f64) / 60_000.0
+        };
+        let mut minutes: f64 = self
+            .inner
+            .store
+            .feature_records(WORK_ACTIVE)
+            .unwrap_or_default()
+            .into_iter()
+            .filter_map(|(_, json)| serde_json::from_str::<TurnSpan>(&json).ok())
+            .filter(|t| t.ended_at >= since)
+            .map(|t| part(t.started_at, t.ended_at))
+            .sum();
+        minutes += self
+            .inner
+            .runtimes
+            .lock()
+            .values()
+            .filter_map(|rt| rt.current_turn.as_ref().map(|t| t.started_at))
+            .map(|start| part(start, now))
+            .sum::<f64>();
+        (minutes * 10.0).round() / 10.0
     }
 
     /// The sessions that spent the most since `since`, priced as the
@@ -1630,12 +1746,21 @@ impl Manager {
             due
         };
         if prune {
-            if let Err(e) = self
+            let before = now - Duration::days(wk::WORK_LOG_DAYS);
+            if let Err(e) = self.inner.store.prune_work_log(before) {
+                tracing::warn!("prune the work log: {e:#}");
+            }
+            // Turn times, by when they ended (the key's start).
+            let cut = format!("{:020}", before.timestamp_millis());
+            for (k, _) in self
                 .inner
                 .store
-                .prune_work_log(now - Duration::days(wk::WORK_LOG_DAYS))
+                .feature_records(WORK_ACTIVE)
+                .unwrap_or_default()
             {
-                tracing::warn!("prune the work log: {e:#}");
+                if k < cut {
+                    let _ = self.inner.store.delete_feature_record(WORK_ACTIVE, &k);
+                }
             }
         }
     }

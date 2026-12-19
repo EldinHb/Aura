@@ -19,6 +19,7 @@ mod generation_tests;
 mod idle;
 pub use idle::{FINISHED_RUN_GRACE, IDLE_STOP_DEFAULT_HOURS, IDLE_STOP_KEY};
 mod orchestrator;
+mod proof;
 mod specialists;
 mod suggest;
 mod team;
@@ -77,6 +78,24 @@ pub trait WorktreeBackend: Send + Sync {
     }
     /// The GitHub repository (`owner/name`) of `cwd`'s remotes. Blocking.
     fn github_repo(&self, _cwd: &str) -> Option<String> {
+        None
+    }
+    /// The unified diff of `cwd` (working tree, untracked files included)
+    /// since commit `base`, read within bounds. Blocking.
+    fn diff_since(&self, _cwd: &str, _base: &str) -> Option<String> {
+        None
+    }
+    /// Whether `cwd` has uncommitted changes. Blocking.
+    fn dirty(&self, _cwd: &str) -> Option<bool> {
+        None
+    }
+    /// Commits of `cwd`'s branch its upstream does not have. Blocking.
+    fn ahead_of_upstream(&self, _cwd: &str) -> Option<u32> {
+        None
+    }
+    /// How far `cwd` is behind the base it was made from, and that base's
+    /// name. Blocking.
+    fn behind_base(&self, _cwd: &str, _worktree: Option<&WorktreeInfo>) -> Option<(u32, String)> {
         None
     }
 }
