@@ -599,6 +599,10 @@ pub struct PrFact {
     #[serde(default)]
     #[ts(optional = nullable)]
     pub head_ref: Option<String>,
+    /// The branch it merges into.
+    #[serde(default)]
+    #[ts(optional = nullable)]
+    pub base_ref: Option<String>,
     #[serde(default)]
     pub merge_commit: Option<String>,
     /// The id of the mod that reported it, e.g. `pr-status`. Set by the host.

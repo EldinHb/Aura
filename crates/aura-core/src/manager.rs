@@ -19,6 +19,7 @@ mod generation_tests;
 mod idle;
 pub use idle::{FINISHED_RUN_GRACE, IDLE_STOP_DEFAULT_HOURS, IDLE_STOP_KEY};
 mod orchestrator;
+mod proof;
 mod specialists;
 mod suggest;
 mod team;
@@ -77,6 +78,24 @@ pub trait WorktreeBackend: Send + Sync {
     }
     /// The GitHub repository (`owner/name`) of `cwd`'s remotes. Blocking.
     fn github_repo(&self, _cwd: &str) -> Option<String> {
+        None
+    }
+    /// The unified diff of `cwd` (working tree, untracked files included)
+    /// since commit `base`, read within bounds. Blocking.
+    fn diff_since(&self, _cwd: &str, _base: &str) -> Option<String> {
+        None
+    }
+    /// Whether `cwd` has uncommitted changes. Blocking.
+    fn dirty(&self, _cwd: &str) -> Option<bool> {
+        None
+    }
+    /// Commits of `cwd`'s branch its upstream does not have. Blocking.
+    fn ahead_of_upstream(&self, _cwd: &str) -> Option<u32> {
+        None
+    }
+    /// How far `cwd` is behind the base it was made from, and that base's
+    /// name. Blocking.
+    fn behind_base(&self, _cwd: &str, _worktree: Option<&WorktreeInfo>) -> Option<(u32, String)> {
         None
     }
 }
@@ -254,6 +273,9 @@ struct Inner {
     envelopes: Mutex<envelopes::State>,
     #[allow(dead_code)]
     collisions: Mutex<collisions::State>,
+    /// Serialises changes to the evidence kept per session (branch tips,
+    /// PRs created, merges verified).
+    work_evidence: Mutex<()>,
 }
 
 #[derive(Clone)]
@@ -301,6 +323,7 @@ impl Manager {
             airlock: Mutex::default(),
             envelopes: Mutex::default(),
             collisions: Mutex::default(),
+            work_evidence: Mutex::new(()),
         });
         let m = Self { inner };
         m.spawn_event_loop(sink_rx);
@@ -1383,12 +1406,50 @@ impl Manager {
         sent
     }
 
+    /// Stop the running turn. What it waits on the user for is answered
+    /// first, as cancelled (approvals) or dismissed (questions): an agent
+    /// asking stays asking otherwise (Claude, Codex), and the session would
+    /// stay waiting with the turn stopped.
     pub async fn interrupt(&self, id: &str) -> Result<()> {
         let s = self.get_session(id)?;
         match s.mode {
             SessionMode::Terminal => self.pty_input(id, b"\x03"),
             SessionMode::Structured => match self.driver(id) {
-                Some(d) => d.interrupt().await,
+                Some(d) => {
+                    let (approvals, inputs): (Vec<String>, Vec<String>) = self
+                        .inner
+                        .runtimes
+                        .lock()
+                        .get(id)
+                        .map(|rt| {
+                            (
+                                rt.pending_approvals.keys().cloned().collect(),
+                                rt.pending_inputs.keys().cloned().collect(),
+                            )
+                        })
+                        .unwrap_or_default();
+                    for approval_id in approvals {
+                        let cancel = ApprovalDecision {
+                            option: ApprovalOption::Cancel,
+                            updated_input: None,
+                            message: Some("The user stopped the turn.".into()),
+                        };
+                        if let Err(e) = self.respond_approval(id, &approval_id, cancel).await {
+                            tracing::debug!("cancel approval {approval_id} on interrupt: {e:#}");
+                        }
+                    }
+                    for request_id in inputs {
+                        let dismissed = UserInputResponse {
+                            request_id: request_id.clone(),
+                            answers: Default::default(),
+                            declined: true,
+                        };
+                        if let Err(e) = self.respond_input(id, dismissed).await {
+                            tracing::debug!("dismiss question {request_id} on interrupt: {e:#}");
+                        }
+                    }
+                    d.interrupt().await
+                }
                 None => Ok(()),
             },
         }
