@@ -88,6 +88,24 @@ it("clears only the sent session after switching while a send is pending", async
   expect(useComposerDrafts.getState().drafts.b.text).toBe("keep me");
 });
 
+it("never steers a turn that ended while the steer waited behind an earlier message", async () => {
+  const steering = { ...provider(true), capabilities: { ...provider(true).capabilities, steer: true } };
+  useStore.setState({ providers: [steering], sessions: { a: { ...session("a"), status: "running" }, b: session("b") } });
+  const pending = pendingSend();
+  render(<Composer key="a" sessionId="a" />);
+  const box = screen.getByRole("textbox");
+  fireEvent.change(box, { target: { value: "first" } });
+  fireEvent.keyDown(box, { key: "Enter" });
+  await waitFor(() => expect(send).toHaveBeenCalled());
+  fireEvent.change(box, { target: { value: "steer this" } });
+  fireEvent.keyDown(box, { key: "Enter", metaKey: true, ctrlKey: true });
+  // The turn ends before the first message has gone out.
+  act(() => useStore.setState({ sessions: { a: { ...session("a"), status: "idle" }, b: session("b") } }));
+  await act(async () => pending.finish());
+  await waitFor(() => expect(send).toHaveBeenCalledTimes(2));
+  expect(send.mock.calls[1][1]).toMatchObject({ text: "steer this", steer: false });
+});
+
 it("gives a message that failed to send back, ahead of what was typed since", async () => {
   const pending = pendingSend();
   updateDraft("a", () => ({ images: [image("sent.png")] }));

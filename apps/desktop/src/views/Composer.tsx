@@ -2,6 +2,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } fr
 import clsx from "clsx";
 import type { SlashCommand } from "../gen";
 import { isRemoteClient } from "../lib/remoteClient";
+import { errorCode } from "../lib/rpc";
 import { useStore } from "../state/store";
 import { sessionTabKey } from "../state/tabs";
 import { setFocus } from "../commands/core";
@@ -253,7 +254,17 @@ export function Composer({ sessionId }: { sessionId: string }) {
       }
       try {
         const inputs = message.images.length ? await Promise.all(message.images.map((img) => toImageInput(img, limits))) : [];
-        await client.send(sessionId, { text: body, images: inputs, steer: steer && canSteer });
+        // Steer only into a turn that runs now: this may go out after earlier
+        // messages, when the turn has ended. The daemon refuses a steer with
+        // no turn running; then it goes as a message after all.
+        const live = useStore.getState().sessions[sessionId];
+        const steerNow = steer && !!caps?.steer && live?.status === "running";
+        try {
+          await client.send(sessionId, { text: body, images: inputs, steer: steerNow });
+        } catch (e) {
+          if (!steerNow || errorCode(e) !== "no_turn") throw e;
+          await client.send(sessionId, { text: body, images: inputs, steer: false });
+        }
         const h = history.get(sessionId) ?? [];
         if (body && h[h.length - 1] !== body) h.push(body);
         history.set(sessionId, h.slice(-100));
