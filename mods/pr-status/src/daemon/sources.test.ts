@@ -7,10 +7,22 @@ import type { SessionView } from "../shared/types";
 import { fakeGithub, prNode, session } from "../test/fixtures";
 import { ghReply, rate } from "../test/gh";
 import { branchPull, branchQuestion, githubRepo, parseRemotes, parseStatus } from "./branch";
-import { MAX_DOC, MAX_LIST, MAX_OPENED, MAX_URL, prsCreatedBy, Sources } from "./sources";
+import { MAX_DOC, MAX_LIST, MAX_OPENED, MAX_URL, prCreatedByAirlock, prsCreatedBy, Sources } from "./sources";
 
 const PR = (n: number, repo = "acme/api") => `https://github.com/${repo}/pull/${n}`;
 const command = (cmd: string, output: string, kind = "command_exec") => ({ kind, data: { command: cmd, output, exit_code: 0 } });
+
+describe("the PR Aura's Airlock opened for a session", () => {
+  it("takes the receipt's URL of a confirmed pr_create, and nothing else", () => {
+    const action = (over: object) => ({ kind: "pr_create", status: "done", receipt: { url: "https://github.com/ACME/api/pull/7/" }, ...over });
+    expect(prCreatedByAirlock(action({}))).toEqual("https://github.com/ACME/api/pull/7");
+    expect(prCreatedByAirlock(action({ status: "staged", receipt: null }))).toBeNull();
+    expect(prCreatedByAirlock(action({ status: "failed" }))).toBeNull();
+    expect(prCreatedByAirlock(action({ kind: "comment" }))).toBeNull();
+    expect(prCreatedByAirlock(action({ receipt: { url: "https://github.com/acme/api/issues/3" } }))).toBeNull();
+    expect(prCreatedByAirlock(null)).toBeNull();
+  });
+});
 
 describe("the PRs a session opened with gh pr create", () => {
   it("takes the URL gh pr create printed, canonical", () => {

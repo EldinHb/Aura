@@ -53,6 +53,19 @@ export function prsCreatedBy(item: { kind?: string; data?: unknown } | null | un
 }
 
 /**
+ * The PR of a pull request Aura's Airlock created for a session: an `airlock_changed` action of
+ * kind `pr_create` that ran (`done`) on the user's confirm, with the URL gh printed in its
+ * receipt. The agent never ran `gh pr create` itself, so no command output shows it.
+ */
+export function prCreatedByAirlock(action: unknown): string | null {
+  const a = action as { kind?: unknown; status?: unknown; receipt?: { url?: unknown } | null } | null;
+  if (a?.kind !== "pr_create" || a.status !== "done") return null;
+  const url = a.receipt?.url;
+  if (typeof url !== "string" || url.length > MAX_URL) return null;
+  return parsePr(url)?.url ?? null;
+}
+
+/**
  * Whether the output of `command` ends with what one `gh pr create` printed: it runs exactly
  * one, as its last command, not piped into anything, with nothing in the background and no
  * other gh command anywhere. Then the last PR URL of the output is the created PR's, since
