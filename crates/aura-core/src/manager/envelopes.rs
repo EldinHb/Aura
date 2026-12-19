@@ -42,6 +42,11 @@ pub(super) struct State {
     /// Each envelope's timer for its time cap's next threshold: a newer
     /// one makes an older one return without checking.
     timers: HashMap<String, u64>,
+    /// When each session's running turn started, as its `TurnStarted` said:
+    /// the turn's minutes are counted from it when a completion ends it,
+    /// whatever that completion says (Claude ends a turn it was sent a
+    /// message in as one that never started, of no length).
+    turn_began: HashMap<SessionId, chrono::DateTime<chrono::Utc>>,
 }
 
 impl Manager {
@@ -624,7 +629,12 @@ impl Manager {
     pub(super) fn envelopes_on_usage(&self, session_id: &str, ev: &Event) {
         self.envelopes_load();
         match ev {
-            Event::TurnStarted { .. } => {
+            Event::TurnStarted { turn, .. } => {
+                self.inner
+                    .envelopes
+                    .lock()
+                    .turn_began
+                    .insert(session_id.to_string(), turn.started_at.min(crate::now()));
                 if let Ok(s) = self.get_session(session_id) {
                     self.inner
                         .envelopes
@@ -634,11 +644,26 @@ impl Manager {
                 }
             }
             Event::TurnCompleted { turn, .. } => {
-                self.inner.envelopes.lock().turn_start.remove(session_id);
+                let began = {
+                    let mut st = self.inner.envelopes.lock();
+                    st.turn_start.remove(session_id);
+                    st.turn_began.remove(session_id)
+                };
                 let Ok(s) = self.get_session(session_id) else {
                     return;
                 };
-                let minutes = turn_minutes(turn);
+                // The running turn's time, from when it started (what the
+                // measure counted while it ran), so the total never drops;
+                // a completion with no turn running adds its own length,
+                // 0 for one that never started.
+                let minutes = match began {
+                    Some(start) => {
+                        let end = turn.ended_at.unwrap_or_else(crate::now);
+                        ((end - start).num_milliseconds().max(0) as f64 / 60_000.0)
+                            .max(turn_minutes(turn))
+                    }
+                    None => turn_minutes(turn),
+                };
                 let ids: Vec<Stored> = self
                     .inner
                     .envelopes

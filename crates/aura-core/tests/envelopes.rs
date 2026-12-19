@@ -363,3 +363,83 @@ async fn a_tiny_time_cap_wraps_up_and_stops_on_time_between_ticks() {
     until(|| m.get_session(&s.id).unwrap().blocker).await;
     assert!(start.elapsed() < std::time::Duration::from_secs(6));
 }
+
+#[tokio::test]
+async fn time_used_adds_up_across_turns_and_a_synthetic_turn_takes_nothing_away() {
+    let seen: Shared = Default::default();
+    let m = Manager::new(
+        Arc::new(MemoryStore::default()),
+        vec![Arc::new(Fake(seen.clone(), ProviderKind::Claude))],
+        None,
+    );
+    let s = m
+        .create_session(CreateSessionOpts {
+            provider: ProviderKind::Claude,
+            cwd: std::env::temp_dir().display().to_string(),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    let scope = EnvelopeScope::Session {
+        session_id: s.id.clone(),
+    };
+    m.envelope_set(scope.clone(), None, Some(Some(1.0)), true)
+        .await
+        .unwrap();
+    m.send(
+        &s.id,
+        Input {
+            text: "go".into(),
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+    let sink = seen.lock().sink.clone().unwrap();
+    let ago = |secs: i64| now() - chrono::Duration::seconds(secs);
+    // A turn that has run 50 s of the minute: past 80 %, the wrap-up.
+    let t1 = Turn {
+        started_at: ago(50),
+        ..turn(&s.id, "t1", TurnStatus::Running, None)
+    };
+    sink.send(Event::TurnStarted {
+        session_id: s.id.clone(),
+        turn: t1.clone(),
+    })
+    .unwrap();
+    until(|| {
+        seen.lock()
+            .sent
+            .iter()
+            .any(|t| t.contains("Envelope 80%"))
+            .then_some(())
+    })
+    .await;
+    // Claude's answer to the wrap-up ends the turn as one it never said
+    // started, of no length (`started_at == ended_at`): the 50 s still count.
+    let _ = t1;
+    let at = now();
+    sink.send(Event::TurnCompleted {
+        session_id: s.id.clone(),
+        turn: Turn {
+            started_at: at,
+            ended_at: Some(at),
+            ..turn(&s.id, "synthetic", TurnStatus::Completed, None)
+        },
+    })
+    .unwrap();
+    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+    let used = m.envelope_get(&scope).unwrap().unwrap().used_minutes;
+    assert!(used >= 0.8, "used {used}");
+    // The next turn takes it past the minute: stopped and blocked.
+    sink.send(Event::TurnStarted {
+        session_id: s.id.clone(),
+        turn: Turn {
+            started_at: ago(15),
+            ..turn(&s.id, "t2", TurnStatus::Running, None)
+        },
+    })
+    .unwrap();
+    let blocked = until(|| m.get_session(&s.id).unwrap().blocker).await;
+    assert!(matches!(blocked, Blocker::Envelope { .. }), "{blocked:?}");
+}
