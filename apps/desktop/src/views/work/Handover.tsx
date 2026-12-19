@@ -22,6 +22,13 @@ export function handoverTitle(since: string, now = Date.now()): string {
   return `Since ${day} ${new Date(since).toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit" })} · ${hours} h away`;
 }
 
+/** "$7.42"; with a price unknown, at least what the sessions with known prices spent, or "Cost unknown". */
+export function spendText(r: Recap): string {
+  if (r.spend_usd !== null && r.spend_usd !== undefined) return fmtUsd(r.spend_usd) || "$0";
+  const known = (r.spend_by_session ?? []).reduce((n, x) => n + x.cost_usd, 0);
+  return known > 0 ? `at least ${fmtUsd(known)}` : "Cost unknown";
+}
+
 /** The blocks' lists, from the recap. */
 export function handoverBlocks(r: Recap) {
   const by = (pick: (e: RecapEntry) => boolean) => r.entries.filter(pick);
@@ -101,7 +108,7 @@ export function Handover() {
       <div className="handover-grid">
         <section aria-labelledby="ho-spend">
           <h3 id="ho-spend">Spend</h3>
-          <p className="handover-big">{r.spend_usd === null || r.spend_usd === undefined ? "Cost unknown" : fmtUsd(r.spend_usd)}</p>
+          <p className="handover-big">{spendText(r)}</p>
           <p className="dim">{Math.round(r.active_minutes ?? 0)} active minutes</p>
           {(r.spend_by_session ?? []).length > 0 && (
             <ul className="handover-spend">

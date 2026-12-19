@@ -70,9 +70,15 @@ export function mergeRecaps(parts: { computer: string; recap: Recap }[], since: 
   };
 }
 
-/** Whether a recap has anything to say. */
-export function recapEmpty(r: Recap): boolean {
-  return r.entries.length === 0 && !r.airlock_staged && !r.running?.length;
+/**
+ * Whether a recap has nothing worth showing: the strip needs a count (a
+ * session that went idle says nothing); the Handover screen also shows what
+ * still runs, what is staged, and what was spent.
+ */
+export function recapEmpty(r: Recap, kind: "strip" | "handover"): boolean {
+  const counts = r.needs_you + r.review + r.done + r.failed > 0;
+  if (kind === "strip") return !counts;
+  return !counts && !r.airlock_staged && !r.running?.length && !r.spend_by_session?.length;
 }
 
 /** Strip, Handover screen or nothing, after `awayMs` away (`handoverHours` 0: never the screen). */
@@ -97,7 +103,7 @@ export async function checkComeback(now = Date.now()): Promise<void> {
   if (!parts.length || useRecap.getState().shown) return;
   const { recap, computerOf } = mergeRecaps(parts, since);
   for (const id of Object.keys(computerOf)) if (computerOf[id] === shown) delete computerOf[id];
-  if (!recapEmpty(recap)) useRecap.setState({ shown: { kind, recap, shownAt: new Date(now).toISOString(), computerOf } });
+  if (!recapEmpty(recap, kind)) useRecap.setState({ shown: { kind, recap, shownAt: new Date(now).toISOString(), computerOf } });
 }
 
 /** Dismiss the strip or the Handover screen: the marker moves to now. */

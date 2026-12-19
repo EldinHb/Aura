@@ -1,7 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Event, Recap, Session } from "../gen";
 import { recapCounts } from "../views/work/RecapStrip";
-import { comebackKind, mergeRecaps, STRIP_AFTER_MS } from "./recap";
+import { comebackKind, mergeRecaps, recapEmpty, STRIP_AFTER_MS } from "./recap";
+import { spendText } from "../views/work/Handover";
 import { useStore } from "./store";
 import { handleWorkChanged, resetWorkNotifyForTests, workNotification } from "./workNotify";
 import { parseWorkSetting, useWorkSettings, workSettingsDefaults } from "./workSettings";
@@ -84,6 +85,17 @@ describe("coming back", () => {
     expect(recap.entries.map((e) => e.session_id)).toEqual(["s2", "s1"]);
     expect(computerOf).toEqual({ s1: "local", s2: "mini" });
     expect(mergeRecaps([{ computer: "local", recap: one(1, 2) }, { computer: "mini", recap: one(2, null) }], "").recap.spend_usd).toBeNull();
+  });
+
+  it("shows the strip only with a count, and the Handover screen with anything to say; spend at least what is known", () => {
+    const idleOnly: Recap = { since: "", needs_you: 0, review: 0, done: 0, merged: 0, failed: 0, entries: [{ session_id: "a", title: "A", to: "idle", reason: { kind: "none" }, at: "" }],
+      spend_usd: null, active_minutes: 0, running: [], airlock_staged: 0, envelopes_warned: [], spend_by_session: [{ session_id: "a", title: "A", cost_usd: 0.05, estimated: false }, { session_id: "b", title: "B", cost_usd: 0.02, estimated: false }] };
+    expect(recapEmpty(idleOnly, "strip")).toBe(true);
+    expect(recapEmpty(idleOnly, "handover")).toBe(false);
+    expect(recapEmpty({ ...idleOnly, review: 1 }, "strip")).toBe(false);
+    expect(spendText(idleOnly)).toBe("at least $0.070");
+    expect(spendText({ ...idleOnly, spend_by_session: [] })).toBe("Cost unknown");
+    expect(spendText({ ...idleOnly, spend_usd: 7.42 })).toBe("$7.42");
   });
 
   it("counts by state, merged PRs by number", () => {

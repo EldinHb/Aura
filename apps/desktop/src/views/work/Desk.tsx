@@ -25,6 +25,7 @@ import { BlockerBanner } from "./BlockerBanner";
 import { ResultCard } from "./ResultCard";
 import { CollisionList, EnvelopeMeter, EnvelopeOptions, envelopeScopeOf } from "./WorkContext";
 import { startFix } from "./fix";
+import { cachedResult } from "../../state/results";
 import { StagedChip } from "./InspectorWork";
 import { ElsewhereCard, openOn } from "./ElsewhereCard";
 import { computerName, useComputers } from "../../state/computers";
@@ -83,6 +84,12 @@ export function nextAfter(items: DeskItem[], group: DeskGroup, index: number): D
     if (first) return first;
   }
   return items[0] ?? null;
+}
+
+/** Whether the session's result has criteria to tick (its full result is loaded). */
+function hasCriteria(s: Session): boolean {
+  const turn = s.result?.turn_id;
+  return !!turn && (cachedResult(s.id, turn)?.proof?.criteria.length ?? 0) > 0;
 }
 
 /** The Later rows with a time and the Waiting rows, next first: not items, a look ahead. */
@@ -394,7 +401,12 @@ export function Desk() {
                 {asking && <AskInline sessionId={shown.session.id} onDone={() => setAsking(false)} />}
               </>
             ) : null}
-            {shown?.group === "review" && <div className="dim desk-keys"><kbd>{k("shift+v")}</kbd> accept · <kbd>a</kbd> ask · <kbd>z</kbd> later · <kbd>{k("shift+f")}</kbd> fix · <kbd>c</kbd> tick a criterion</div>}
+            {shown?.group === "review" && !shown.computer && (
+              <div className="dim desk-keys">
+                <kbd>{k("shift+v")}</kbd> accept · <kbd>a</kbd> ask · <kbd>z</kbd> later · <kbd>{k("shift+f")}</kbd> fix
+                {hasCriteria(shown.session) && <> · <kbd>c</kbd> tick a criterion</>}
+              </div>
+            )}
           </main>
           {shown && <Context item={shown} />}
         </div>
