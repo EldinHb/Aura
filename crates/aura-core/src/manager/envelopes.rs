@@ -513,6 +513,7 @@ impl Manager {
                     s.blocker = None;
                 }
             });
+            self.refresh_work(&head, crate::work::Cause::Event);
         }
     }
 
@@ -812,6 +813,8 @@ impl Manager {
                     cap,
                 };
                 let _ = self.update_session(&head, |s| s.blocker = Some(blocker));
+                // Needs you, envelope reached: the work state says so now.
+                self.refresh_work(&head, crate::work::Cause::Event);
                 self.envelope_save(&stored, true);
             }
         }
