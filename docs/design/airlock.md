@@ -109,12 +109,9 @@ Confirm and the receipt run are covered by
 
 ## Other decisions in the build
 
-- **Confirmed git commands run hardened**: `core.hooksPath=/dev/null`,
-  `core.fsmonitor=`, `protocol.ext.allow=never`. The repository is the
-  agent's, and the push runs with the user's credentials outside any
-  sandbox, so repository hooks (a `pre-push` too) do not run there. The
-  repository's other config (`core.sshCommand`, credential helpers) is still
-  read by git.
+- **Confirmed pushes run from a shadow repository** with isolated config
+  (see "After the security review"): repository hooks (a `pre-push` too)
+  and the repository's own config do not apply.
 - **Pushes run by sha** with `--force-with-lease=<ref>:<remote sha>` for a
   force or delete when the remote's sha is known, so nothing lands that the
   card did not show; `gh pr create --fill` and `--body-file` run spelled out.
@@ -131,9 +128,9 @@ Confirm and the receipt run are covered by
 - **Receipts reach pr-status**: on `airlock_changed` for a confirmed
   `pr_create` that ran, pr-status adds the receipt's PR URL to the
   session's list the way `add_pull_request` does.
-- **Collisions** read worktrees with git hardened as above plus
-  `--no-ext-diff --no-textconv`, as Aura's local git views do; unlike the
-  remote-device views they do not avoid clean filters.
+- **Collisions** compare commits in a shadow repository and uncommitted
+  files from Aura's restricted git reader (`aura_git::safe`), diffed
+  in-process: no filter or merge driver runs.
 
 ## Windows (reviewed, not run)
 
@@ -162,9 +159,87 @@ The Windows paths were never run; nothing here was tested on Windows. From readi
 - The login-shell environment is captured on Unix only; Codex on Windows
   gets the Airlock env without it.
 
+## After the security review (2026-12-19)
+
+The review of the branch (Aura session "Security review: Airlock +
+envelopes") found 13 issues; all are fixed. What the Airlock now guarantees,
+and how:
+
+- **Nothing the agent's repository configures runs with the daemon's
+  rights.** Aura only reads refs and config values from an agent's
+  repository. Logs, diffs, merges, `ls-remote` and confirmed pushes run in a
+  shadow: a bare repository of Aura's, in a temporary folder, that borrows
+  the agent's objects (`objects/info/alternates`) and has empty config, with
+  no system or global config. No filter, merge driver, textconv, signing
+  program, `sshCommand`, credential helper, URL rewrite or `pushurl` of the
+  repository applies. Credentials, SSH and HTTP settings come from the
+  user's own global and system git config, read at daemon start; only https
+  and ssh are allowed.
+- **Aura runs its own `git` and `gh`**, absolute paths resolved at daemon
+  start from the user's PATH, never a program a command names.
+- **What runs is what was shown.** A push goes to the one pinned URL (a
+  remote with more than one push URL is refused), by sha, with a lease on
+  the remote's sha for a force or delete; force and delete need the remote's
+  state read from that URL, and a user's own lease is kept and checked.
+  `--mirror`, `-c`, `--git-dir` and flags Aura cannot pin are refused. gh
+  writes run from the typed payload, in an empty folder: the repository
+  pinned, a PR number required, a merge pinned to the head commit
+  (`--match-head-commit`), API file fields and `--input` read once into the
+  payload. Confirm resolves again and compares fingerprints.
+- **Markers are proposals.** An `AURA-AIRLOCK-STAGE` line only ever makes a
+  card: it is bound to the session's folder and configured remotes and never
+  runs on its own (not even as an own-branch push). Files a command names
+  are read only inside the session's folder, as regular files, ≤ 256 KB.
+- **gh is gated by an allowlist of reads**; every other subcommand, alias and
+  extension is staged. GraphQL is a read only when its inline query is
+  provably a query.
+- **ACP auto-approve and permission policies never approve a gated call**
+  while the Airlock is on.
+- **Terminal mode:** an agent CLI run in a terminal gets the Airlock's env and
+  shims (the push redirect and the `git`/`gh` shims), but not Claude's hook
+  or provider approvals, and an interactive shell profile can put the shims
+  behind other folders on PATH. Treat it as partly covered.
+- **GitHub tokens** (`GH_TOKEN`, `GITHUB_TOKEN`, `GH_ENTERPRISE_TOKEN`,
+  `GITHUB_ENTERPRISE_TOKEN`) are taken out of every agent's environment while
+  the Airlock is on.
+- **Only the user loosens it.** `airlock.*` settings, turning remote access on
+  and pairing a device need Aura's window; raising or removing an envelope's
+  cap needs the window or a paired device. The daemon's token alone (what
+  the `aura` CLI and an agent can read in `daemon.json`) is refused, so
+  `aura remote on` and `aura remote pair` now say to use the app.
+- **Fails closed.** In the daemon, an agent the Airlock should cover does not
+  start when `aura` or the shims cannot be set up; the error names the
+  setting `airlock.allow_unprotected` (window only) that lets it start
+  without. Shims are installed by renaming a new file over the old entry
+  (no link followed) and checked on every start; a shim or the helper with
+  no session refuses a gated command.
+- **No credentials in history.** A command, URL or payload holding a token,
+  an Authorization header or a password in a URL is refused; receipt output
+  is redacted; sizes are capped.
+- **Envelopes hold.** A reached envelope refuses every turn in its scope
+  until it is raised; a turn running anyway is stopped. Running-turn spend
+  counts reported cost and cumulative token counts only; Claude reports a
+  turn's cost when it ends, so a Claude dollar cap holds at turn end (its
+  time cap holds live).
+
+## Inherent limits
+
+The Airlock intercepts commands and tool calls; it does not take away what
+the agent can reach. These stay outside it, and the Settings → Airlock help
+says so (`aura_core::airlock::LIMITS_HELP`):
+
+| Path | Why it is not covered |
+|---|---|
+| `curl`, HTTP clients, GitHub SDKs, libgit2, direct `ssh` | They never run `git push` or `gh`; with credentials and network access they write directly |
+| Credential helpers, SSH agents, keychains, `gh`'s stored login | The agent runs as the user: it can use the same credentials Aura does (only the token variables are removed) |
+| A push URL the redirect does not cover | Remotes on hosts not in `airlock.hosts`, alternate URL spellings, a `pushurl` (which overrides `pushInsteadOf`), or an agent clearing the redirect (`GIT_CONFIG_COUNT=0`) under Codex or ACP without approvals; Claude's hook still sees the command text |
+| Scripts and MCP servers that never ask | Aura cannot tell every write from shell text or provider events; MCP servers not named `*github*` are not gated |
+| Aura's own files and process | A process running as the user can change Aura's data folder, database, binaries or memory |
+
+For a guarantee rather than a guard, agents need their own execution
+boundary: no write credentials, no unrestricted network access to GitHub,
+no write access to Aura's files, with the daemon brokering approved writes.
+
 ## Coverage that stays out
 
-`curl` or other HTTP clients writing to GitHub; MCP servers not named
-`*github*`; remotes on hosts not in `airlock.hosts`; an agent that deliberately
-clears the redirect (`GIT_CONFIG_COUNT=0 git push`) under Codex or ACP without
-approvals (Claude's hook still sees the command text).
+See [Inherent limits](#inherent-limits).

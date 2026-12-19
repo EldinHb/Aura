@@ -610,6 +610,15 @@ fn inherit() -> String {
     "inherit".into()
 }
 
+/// The help text of Settings → Airlock: what it covers and what it cannot.
+pub const LIMITS_HELP: &str = "Airlock stops git push, the gh CLI and GitHub MCP tools of agents and \
+holds them for you; Aura runs them with your credentials when you confirm. It is a guard, not \
+a sandbox: agents run as you, so curl or other HTTP clients, GitHub SDKs, direct SSH, your \
+credential helpers and keychain, remotes on hosts not listed here, scripts and MCP servers \
+that never ask, and changes to Aura's own files are not stopped. GitHub tokens in the \
+environment (GH_TOKEN, GITHUB_TOKEN and their Enterprise forms) are removed from agents while \
+it is on. Agent CLIs run in terminal mode are covered only partly.";
+
 /// Settings only Aura's window may change: the Airlock's own.
 pub fn window_only_setting(key: &str) -> bool {
     key.starts_with("airlock.")
