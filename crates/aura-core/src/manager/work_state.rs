@@ -974,18 +974,7 @@ impl Manager {
                 .flatten()
                 .as_deref(),
         );
-        items
-            .iter()
-            .filter(|i| i.kind == ItemKind::CommandExec)
-            .filter_map(|i| {
-                let command = wk::command_of(i)?;
-                wk::is_test_command(&command, &patterns).then(|| TestRun {
-                    command,
-                    exit_code: wk::exit_code_of(i),
-                    item_id: i.id.clone(),
-                })
-            })
-            .collect()
+        crate::work::proof::test_runs(items, &patterns)
     }
 
     /// The pull request a session's row shows: an open one in its tree,

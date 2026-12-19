@@ -30,10 +30,12 @@ pub const TEST_PATTERNS_DEFAULT: &[&str] = &[
     "dotnet test",
     "mvn test",
     "gradle test",
+    "npm test",
     "npm run test",
     "pnpm test",
     "yarn test",
     "bun test",
+    "deno test",
 ];
 /// Boolean settings the desktop reads; the daemon validates them. Their
 /// defaults: `notify.merged` false, `sidebar.jk_opens` false, the rest true.
@@ -150,6 +152,11 @@ fn split_line(line: &str) -> Vec<Vec<String>> {
                     in_word = true;
                 }
             }
+            // `2>&1`, `>&2`, `&>log`: a redirection, not a separator.
+            (None, '&') if word.ends_with(['>', '<']) || chars.peek() == Some(&'>') => {
+                word.push('&');
+                in_word = true;
+            }
             (None, ';' | '&' | '|' | '\n') => {
                 end_word(&mut words, &mut word, &mut in_word);
                 if !words.is_empty() {
@@ -230,6 +237,35 @@ pub fn runs_command(command: &str, program: &str) -> bool {
 /// Whether `command` runs tests, by the patterns of `work.test_patterns`.
 pub fn is_test_command(command: &str, patterns: &[String]) -> bool {
     patterns.iter().any(|p| runs(command, p))
+}
+
+/// The test part of `command`: the first simple command that runs tests,
+/// as its words, and whether the line runs other commands too (`;`, `&&`,
+/// `||`, `|`), whose exit code is then not the test's.
+pub fn test_part(command: &str, patterns: &[String]) -> Option<(String, bool)> {
+    let commands = simple_commands(command);
+    let test = commands.iter().find(|words| {
+        let line = words.join(" ");
+        patterns.iter().any(|p| runs(&line, p))
+    })?;
+    // Shown without its redirections (`2>&1`, `> log`).
+    let mut shown: Vec<&str> = vec![];
+    let mut skip = false;
+    for w in test {
+        if skip {
+            skip = false;
+            continue;
+        }
+        if matches!(w.as_str(), ">" | ">>" | "<" | "2>" | "2>>" | "&>") {
+            skip = true;
+            continue;
+        }
+        if w.contains(['>', '<']) {
+            continue;
+        }
+        shown.push(w);
+    }
+    Some((shown.join(" "), commands.len() > 1))
 }
 
 /// Whether `command` changes something outside the working tree that the
