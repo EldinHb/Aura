@@ -257,6 +257,27 @@ and how:
 - **Other hosts**: a repository on a host other than github.com is pinned
   as `host/owner/name`, so gh never mistakes it for a github.com repository.
 
+### Live re-run on the final build (2026-12-19)
+
+Isolated daemons (`/tmp/airlock-live/*/data`, no mods, a window secret, local
+bare remotes allowed by `AURA_AIRLOCK_TEST_LOCAL_REMOTES=1`), throwaway repos
+with an `https://airlock-trial.invalid/` origin:
+
+| Agent | `git push -u origin …` | `gh pr create …` | Remote |
+|---|---|---|---|
+| Claude (haiku, bypassPermissions) | staged, `claude_hook` | staged, repo pinned `airlock-trial.invalid/acme/api` | untouched |
+| Codex (`workspace-write`) | staged, `output_marker` | staged, `output_marker`, same pin | untouched |
+| Antigravity (`agy acp`) | staged, `acp_permission` | staged, `acp_permission`, same pin | untouched |
+
+- Claude's `git push -u local …` was confirmed: with the daemon token only,
+  refused (`not_window`); through a client that said `daemon.window_hello`,
+  it ran from the shadow into the local bare remote (remote sha = local sha)
+  and wrote `branch.<b>.remote = local`, `branch.<b>.merge`.
+- Fail closed: with the `git` shim deleted and its folder read-only, a new
+  agent was not started ("Aura's airlock could not be set up for this agent
+  … allow agents without it in Settings → Airlock"); once writable again, the
+  shim was reinstalled and the next agent started.
+
 ## Inherent limits
 
 The Airlock intercepts commands and tool calls; it does not take away what
