@@ -119,12 +119,19 @@ impl Manager {
         }
     }
 
+    /// Whether a session in work state `state` takes part in collisions:
+    /// not done or idle. A change across this line compares its repository
+    /// again (see `work_state.rs`).
+    pub(super) fn collides_in(state: WorkState) -> bool {
+        !matches!(state, WorkState::Done | WorkState::Idle)
+    }
+
     /// The active worktrees of `root`: sessions not archived, not done or
     /// idle, each in its own checkout; the 20 most recently active.
     fn active_trees(&self, root: &str) -> Vec<Tree> {
         let mut trees: Vec<Tree> = vec![];
         for s in self.list_sessions() {
-            if s.archived || matches!(s.work_state, WorkState::Done | WorkState::Idle) {
+            if s.archived || !Self::collides_in(s.work_state) {
                 continue;
             }
             let (repo, dir) = match &s.worktree {

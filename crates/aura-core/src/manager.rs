@@ -1781,6 +1781,8 @@ impl Manager {
         }
         // An archived worker no longer counts in its leader's state.
         self.refresh_work(id, work::Cause::Event);
+        // Nor, archived, in its repository's collisions (or again, restored).
+        self.collisions_touch(id);
         self.get_session(id)
     }
 

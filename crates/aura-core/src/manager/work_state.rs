@@ -159,6 +159,7 @@ impl Manager {
         };
         let now = crate::now();
         let mut announce = None;
+        let mut moved = None;
         let _ = self.change_session(id, false, |x| {
             if woke {
                 x.later = None;
@@ -181,11 +182,19 @@ impl Manager {
                 x.done_at = None;
             }
             x.work_state = to;
+            moved = Some((from, to));
             if wk::announces(from, &from_reason, to, &reason) {
                 announce = Some((from, to, reason));
             }
             true
         });
+        // Collisions are between sessions at work: one that starts or stops
+        // being so is compared, or no longer, at once rather than on the tick.
+        if let Some((from, to)) = moved {
+            if Self::collides_in(from) != Self::collides_in(to) {
+                self.collisions_touch(id);
+            }
+        }
         if let Some((from, to, reason)) = announce {
             let cause = if woke { Cause::Event } else { cause };
             self.announce_work(&s, from, to, reason, cause, now);
