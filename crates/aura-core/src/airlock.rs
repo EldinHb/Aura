@@ -684,9 +684,17 @@ environment (GH_TOKEN, GITHUB_TOKEN and their Enterprise forms) are removed from
 it is on, with every variable whose name looks like a credential (see below). Agent CLIs run \
 in terminal mode are covered only partly.";
 
-/// Settings only Aura's window may change: the Airlock's own.
+/// Settings only Aura's window may change: the Airlock's own, however the
+/// key is spelled (`AIRLOCK.MODE`, ` airlock.mode`).
 pub fn window_only_setting(key: &str) -> bool {
-    key.starts_with("airlock.")
+    key.trim().to_ascii_lowercase().starts_with("airlock.")
+}
+
+/// An Airlock key spelled other than its canonical form: refused, never
+/// kept as a key of its own that looks like the real one.
+pub fn misspelled_setting(key: &str) -> Option<String> {
+    let canonical = key.trim().to_ascii_lowercase();
+    (canonical.starts_with("airlock.") && canonical != key).then_some(canonical)
 }
 
 /// Check an Airlock setting before it is stored. Other keys pass.

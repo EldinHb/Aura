@@ -625,6 +625,13 @@ impl Manager {
 
     /// Set any setting, the Airlock's too: for Aura's window.
     pub fn set_setting_trusted(&self, key: &str, value: &str) -> Result<()> {
+        if let Some(canonical) = crate::airlock::misspelled_setting(key) {
+            return Err(crate::work::WorkError::new(
+                "invalid_key",
+                format!("{key:?} is not a setting; did you mean {canonical}?"),
+            )
+            .into());
+        }
         if key == orchestrator::ALLOW_UNATTENDED_WORKERS && !matches!(value, "true" | "false") {
             bail!("expected true or false for {key}");
         }

@@ -145,9 +145,18 @@ export function prStaleText(pr: PrFact, now = Date.now()): string {
   return now - Date.parse(pr.checked_at) > PR_STALE_MS ? ` · checked ${time(pr.checked_at)}` : "";
 }
 
-/** "$5.02 of $5.00", "61 of 60 min". */
+/** Minutes, never rounded up: one decimal below 10 (2.78 → "2.7"), whole above. Same as the daemon's. */
+export function minutesText(m: number): string {
+  if (m < 10) {
+    const t = Math.floor(Math.max(0, m) * 10) / 10;
+    return Number.isInteger(t) ? String(t) : t.toFixed(1);
+  }
+  return String(Math.floor(m));
+}
+
+/** "$5.02 of $5.00", "61 of 60 min", "2.7 of 3 min". */
 export function envelopeAmount(measure: "usd" | "minutes", used: number, cap: number): string {
-  return measure === "usd" ? `$${used.toFixed(2)} of $${cap.toFixed(2)}` : `${Math.round(used)} of ${Math.round(cap)} min`;
+  return measure === "usd" ? `$${used.toFixed(2)} of $${cap.toFixed(2)}` : `${minutesText(used)} of ${minutesText(cap)} min`;
 }
 
 const STOPPED: Record<string, string> = { max_tokens: "hit max tokens", refusal: "refused", max_turn_requests: "turn limit" };
