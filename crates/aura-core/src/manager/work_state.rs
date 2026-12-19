@@ -1009,6 +1009,12 @@ impl Manager {
         if s.archived {
             return Err(archived());
         }
+        // What the user accepts: checked again before anything is changed.
+        let seen = (
+            s.review.clone(),
+            s.acceptance.clone(),
+            self.turn_generation(id),
+        );
         let head = match (&self.inner.worktrees, s.folderless) {
             (Some(b), false) => {
                 let (b, cwd) = (b.clone(), s.cwd.clone());
@@ -1019,6 +1025,9 @@ impl Manager {
             }
             _ => None,
         };
+        if let Some(h) = &head {
+            self.note_tip(id, h);
+        }
         // Checked and made under the session's gate (no message starts a
         // turn meanwhile) and the derivation lock; the row is checked again
         // as it is changed, so an event in between makes it stale.
@@ -1028,6 +1037,14 @@ impl Manager {
             let s = self.known(id)?;
             if s.archived {
                 return Err(archived());
+            }
+            if (
+                s.review.clone(),
+                s.acceptance.clone(),
+                self.turn_generation(id),
+            ) != seen
+            {
+                return Err(stale_error());
             }
             if s.work_state == WorkState::Done
                 && s.acceptance
@@ -1084,7 +1101,8 @@ impl Manager {
     /// Undo the user's Accept (`work.unaccept`): back to Ready for review,
     /// with the review and baseline the acceptance kept (also after a restart).
     pub async fn work_unaccept(&self, id: &str) -> Result<Session> {
-        self.known(id)?;
+        let before = self.known(id)?;
+        let seen = (before.acceptance.clone(), self.turn_generation(id));
         let _gate = self.gate(id).await;
         {
             let _work = self.inner.work.lock();
@@ -1092,9 +1110,14 @@ impl Manager {
             let Some(a) = s.acceptance.clone().filter(|a| a.by == AcceptedBy::User) else {
                 return Err(WorkError::new("not_accepted", "the user has not accepted it").into());
             };
+            if (s.acceptance.clone(), self.turn_generation(id)) != seen {
+                return Err(stale_error());
+            }
             let mut stale = false;
             self.change_session_stored(id, false, |x| {
-                if x.acceptance.as_ref() != Some(&a) {
+                // A newer result (an Aura turn that changed something since)
+                // is not overwritten by the older one.
+                if x.acceptance.as_ref() != Some(&a) || x.review.is_some() {
                     stale = true;
                     return false;
                 }
@@ -1779,6 +1802,18 @@ fn accept_allowed(s: &Session, inputs: &Inputs, force: bool) -> Result<()> {
             Err(WorkError::new("working", "it is still working; accept once it stops").into())
         }
         _ => Ok(()),
+    }
+}
+
+impl Manager {
+    /// How many turns the session has started: a turn started since means
+    /// what the user acted on is gone.
+    fn turn_generation(&self, id: &str) -> u64 {
+        self.inner
+            .runtimes
+            .lock()
+            .get(id)
+            .map_or(0, |rt| rt.turn_seq)
     }
 }
 

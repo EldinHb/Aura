@@ -717,6 +717,27 @@ async fn accept_refuses_what_is_open_and_its_undo_survives_a_restart() {
         since
     );
 
+    // Undo never puts an older result over a newer one: here a turn from
+    // Aura changed something after the Accept.
+    let other = w.session(Default::default()).await;
+    w.turn(
+        &other.id,
+        false,
+        vec![reply("Ready.")],
+        TurnStatus::Completed,
+    )
+    .await;
+    w.until(&other.id, WorkState::Review).await;
+    w.m.work_accept(&other.id, false).await.unwrap();
+    w.turn(&other.id, true, vec![file_change()], TurnStatus::Completed)
+        .await;
+    let newer = w.until_with(&other.id, |s| s.review.is_some()).await.review;
+    assert_eq!(
+        code(w.m.work_unaccept(&other.id).await.unwrap_err()),
+        "stale"
+    );
+    assert_eq!(w.m.get_session(&other.id).unwrap().review, newer);
+
     // Undo works the same after a restart: the review comes back as it was.
     let again = world_with(w.store.clone());
     again.m.restore().unwrap();
