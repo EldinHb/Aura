@@ -127,7 +127,12 @@ async fn a_codex_approval_for_a_push_is_staged_and_declined_without_showing() {
     assert_eq!(refs[0].new_sha, head);
     assert_eq!(refs[0].commits.len(), 1);
     assert_eq!(refs[0].diff.added, 1);
-    // The approval never reached the user.
+    // The approval never reached the user; the agent hears what happened.
+    let note = until(|| seen.lock().sent.first().cloned()).await;
+    assert!(
+        note.starts_with("[Aura] Airlock") && note.contains(&a.id),
+        "{note}"
+    );
     assert_eq!(m.get_session(&s.id).unwrap().pending_count, 0);
     assert!(m.pending().0.is_empty());
 }

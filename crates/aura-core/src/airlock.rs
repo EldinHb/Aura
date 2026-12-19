@@ -415,6 +415,10 @@ pub fn markers_in(output: &str) -> Vec<AirlockStageRequest> {
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct AgentAirlock {
     pub env: Vec<(String, String)>,
+    /// The user's login-shell environment (see `which::login_env`), for a
+    /// provider whose shell runs without a login profile (Codex under the
+    /// Airlock). `env` is applied after it and wins, PATH included.
+    pub shell_env: Vec<(String, String)>,
     /// `<aura> airlock hook`, quoted for a shell.
     pub hook: String,
 }

@@ -42,9 +42,10 @@ holds; L2 depends on the agent's shell, as for Codex.
    `shell_environment_policy.set.*`, not on the shared app-server process.
 2. **Codex without a login shell while the Airlock is on.** The thread config
    also sets `allow_login_shell = false`, so the shim stays first on PATH.
-   The daemon's PATH is already the user's `-lic` shell PATH
-   (`aura_core::which`), so commands find the same tools; what a login profile
-   exports besides PATH is not there. With `airlock.mode = off` nothing changes.
+   What the login profile exports is not lost: the daemon captures the
+   user's whole `-lic` shell environment once at start (with the PATH, in the
+   same run, `aura_core::which::login_env`) and passes it to each Codex thread
+   before the Airlock's own variables. With `airlock.mode = off` nothing changes.
 3. **Shims are tiny shell scripts.** `git` diverts to `aura airlock exec` only
    when an argument is `push`; `gh` always does, and `aura airlock exec`
    classifies the command locally and only contacts the daemon when it is
@@ -91,6 +92,18 @@ local bare remote:
   session's; `git push` printed the marker (the daemon is unreachable there)
   and the daemon staged it from the command output (`output_marker`).
 
+- **Antigravity** (ACP, `agy acp` 1.5.30): `git push origin feat/acp` and
+  `gh pr create --title … --base main --head feat/acp` both came as
+  `session/request_permission` and were staged (`acp_permission`) with the
+  full payload (title, body, base, head, repo `acme/api`) and declined.
+  ACP's (and Codex's) permission answer carries no text, so the agent only
+  read "user denied permission"; Aura now also sends it the staging message
+  as an `[Aura] Airlock` note when it is free (seen in the transcript).
+- **Codex login environment**: with the daemon started from a stripped
+  environment (as Launch Services starts it), a Codex command saw
+  `HOMEBREW_PREFIX` (set only by `.zprofile`'s `brew shellenv`) and `git`
+  resolved to Aura's shim.
+
 Confirm and the receipt run are covered by
 `crates/aura-core/tests/airlock.rs` (a real push to a local bare remote).
 
@@ -112,11 +125,35 @@ Confirm and the receipt run are covered by
 - **`gh api graphql`** is gated only for a mutation (`-f query=mutation …`)
   or `--input`; queries are reads.
 - **Envelope defaults** (`envelope.default_usd`, `envelope.default_minutes`)
-  are not applied by the daemon: the new-session dialog prefills its Cap
-  field from them and calls `envelope.set`.
+  are applied by the daemon to every new agent session, workers an
+  orchestrator starts included; a dollar default is left out when the
+  session's price is unknown. The new-session dialog only shows them.
+- **Receipts reach pr-status**: on `airlock_changed` for a confirmed
+  `pr_create` that ran, pr-status adds the receipt's PR URL to the
+  session's list the way `add_pull_request` does.
 - **Collisions** read worktrees with git hardened as above plus
   `--no-ext-diff --no-textconv`, as Aura's local git views do; unlike the
   remote-device views they do not avoid clean filters.
+
+## Windows (reviewed, not run)
+
+The Windows paths compile but were never run; nothing here was tested on
+Windows. From reading the code:
+
+- The shims are `git.cmd` / `gh.cmd` calling `aura airlock exec -- … %*`:
+  every git call starts `aura.exe` (no shell fast path for non-push
+  commands), and cmd's `%*` can alter arguments with `^`, `%` or `&`.
+- Not gated, the shim runs the real binary as a child and passes its exit
+  code on (no `exec` on Windows); the real one is the next `git.exe`/`.cmd`/
+  `.bat` on PATH past the shim folder (`;`-separated, compared canonicalised).
+- The remote helper is a copy of `aura.exe` named
+  `git-remote-aura-airlock.exe` (no symlinks); it is recognised by name
+  without `.exe`. The copy is refreshed once per daemon start; when Windows
+  keeps it locked, the copy in place is used.
+- Confirmed git runs with `core.hooksPath=/dev/null`, which Git for Windows
+  is expected, not verified, to treat as no hooks.
+- The login-shell environment is captured on Unix only; Codex on Windows
+  gets the Airlock env without it.
 
 ## Coverage that stays out
 

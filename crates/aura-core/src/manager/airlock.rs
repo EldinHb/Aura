@@ -732,11 +732,20 @@ impl Manager {
             let decision = ApprovalDecision {
                 option: ApprovalOption::Decline,
                 updated_input: None,
-                message: Some(message),
+                message: Some(message.clone()),
             };
             if let Err(e) = driver.respond_approval(&original.id, decision).await {
                 tracing::warn!("could not decline a staged approval: {e:#}");
             }
+            // Codex and ACP answer a declined approval without its text: the
+            // agent only learns "denied". Tell it what happened when it is free.
+            me.queue_note(
+                &sid,
+                orchestrator::Note {
+                    text: format!("{}{message}", crate::prompts::aura_header("Airlock")),
+                    about: None,
+                },
+            );
         });
         true
     }
@@ -820,6 +829,11 @@ impl Manager {
         if !self.inner.airlock.lock().bin_ready {
             match install_bin(&bin, &aura) {
                 Ok(()) => self.inner.airlock.lock().bin_ready = true,
+                // Windows locks a helper a running git uses: the copy in
+                // place still stages, so keep it rather than go without.
+                Err(e) if bin.join(al::REMOTE_HELPER).exists() => {
+                    tracing::warn!("airlock shims in {} not refreshed: {e:#}", bin.display());
+                }
                 Err(e) => {
                     tracing::warn!(
                         "could not set up the airlock shims in {}: {e:#}",
@@ -839,8 +853,14 @@ impl Manager {
             ("AURA_SESSION_ID".to_string(), s.id.clone()),
         ];
         env.extend(al::git_config_env(&self.airlock_hosts(), &daemon_env));
+        let shell_env = crate::which::login_env()
+            .iter()
+            .filter(|(k, _)| !env.iter().any(|(e, _)| e == k) && !k.starts_with("GIT_CONFIG_"))
+            .cloned()
+            .collect();
         Some(AgentAirlock {
             env,
+            shell_env,
             hook: format!("{} airlock hook", shell_quote(&aura.display().to_string())),
         })
     }
