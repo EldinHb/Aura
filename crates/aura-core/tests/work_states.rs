@@ -191,6 +191,16 @@ impl World {
         t
     }
 
+    /// Wait until the result under review has its Proof worked out.
+    async fn proven(&self, id: &str) -> Session {
+        self.until_with(id, |s| {
+            s.review
+                .as_ref()
+                .is_some_and(|r| s.result.as_ref().is_some_and(|x| x.turn_id == r.turn_id))
+        })
+        .await
+    }
+
     async fn until(&self, id: &str, want: WorkState) -> Session {
         self.until_with(id, |s| s.work_state == want).await
     }
@@ -562,6 +572,7 @@ async fn accept_and_merge_close_the_loop_and_viewing_changes_nothing() {
     );
 
     // Accept, undo, accept again.
+    w.proven(&s.id).await;
     assert_eq!(
         w.m.work_accept(&s.id, false, vec![], vec![])
             .await
@@ -622,6 +633,13 @@ async fn accept_and_merge_close_the_loop_and_viewing_changes_nothing() {
     w.m.report_pr(&s.id, pr(PrState::Open, ChecksState::Pending), "pr-status")
         .await
         .unwrap();
+    // A merge reported with an older check than the fact kept is stale:
+    // it accepts nothing, however much the PR is the session's own.
+    let mut late = pr(PrState::Merged, ChecksState::Passing);
+    late.checked_at = now() - chrono::Duration::hours(1);
+    w.m.report_pr(&s.id, late, "pr-status").await.unwrap();
+    assert_eq!(w.m.get_session(&s.id).unwrap().acceptance, None);
+    assert!(w.m.session_verified_merges(&s.id).is_empty());
     assert_eq!(
         w.m.get_session(&s.id).unwrap().work_state,
         WorkState::Review
@@ -635,6 +653,7 @@ async fn accept_and_merge_close_the_loop_and_viewing_changes_nothing() {
     .unwrap();
     let done = w.m.get_session(&s.id).unwrap();
     assert_eq!(done.work_state, WorkState::Done);
+    assert_eq!(w.m.session_verified_merges(&s.id).len(), 1);
     assert_eq!(done.acceptance.unwrap().by, AcceptedBy::Merge);
     assert!(matches!(done.work_reason, WorkReason::Merged { .. }));
     let mut merged = None;
@@ -714,6 +733,7 @@ async fn accept_refuses_what_is_open_and_its_undo_survives_a_restart() {
         w.m.get_session(&s.id).unwrap().work_reason,
         WorkReason::PrReadyToMerge { .. }
     ));
+    w.proven(&s.id).await;
     assert_eq!(
         code(
             w.m.work_accept(&s.id, false, vec![], vec![])
@@ -739,6 +759,7 @@ async fn accept_refuses_what_is_open_and_its_undo_survives_a_restart() {
     )
     .await;
     w.until(&other.id, WorkState::Review).await;
+    w.proven(&other.id).await;
     w.m.work_accept(&other.id, false, vec![], vec![])
         .await
         .unwrap();
@@ -757,6 +778,50 @@ async fn accept_refuses_what_is_open_and_its_undo_survives_a_restart() {
     let back = again.m.work_unaccept(&s.id).await.unwrap();
     assert_eq!(back.review.unwrap().since, since);
     assert_eq!(back.acceptance, None);
+}
+
+#[tokio::test]
+async fn accept_waits_for_the_results_proof() {
+    let w = world();
+    let s = w.session(Default::default()).await;
+    w.turn(&s.id, false, vec![reply("Ready.")], TurnStatus::Completed)
+        .await;
+    let ready = w.proven(&s.id).await;
+    let turn_id = ready.review.unwrap().turn_id;
+    // Without the result's Proof (still being worked out, or lost), Accept
+    // waits: the UI tries again.
+    w.store
+        .delete_feature_record(&format!("work_turns:{}", s.id), &turn_id)
+        .unwrap();
+    let err =
+        w.m.work_accept(&s.id, false, vec![], vec![])
+            .await
+            .unwrap_err();
+    assert_eq!(
+        err.downcast_ref::<WorkError>().unwrap().code,
+        "proof_pending"
+    );
+    assert_eq!(
+        w.m.get_session(&s.id).unwrap().work_state,
+        WorkState::Review
+    );
+    // Worked out again for the same turn, Accept goes through.
+    w.m.work_result_from_last_turn(&s.id).await.unwrap();
+    let mut proven = false;
+    for _ in 0..100 {
+        if w.m
+            .work_result(&s.id, None)
+            .await
+            .is_ok_and(|r| r.proof.is_some())
+        {
+            proven = true;
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert!(proven);
+    let done = w.m.work_accept(&s.id, false, vec![], vec![]).await.unwrap();
+    assert_eq!(done.work_state, WorkState::Done);
 }
 
 #[tokio::test]

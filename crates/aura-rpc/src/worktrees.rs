@@ -42,6 +42,7 @@ fn merged_prs(manager: &Manager) -> Vec<MergedPr> {
         .filter_map(|(tree, m)| {
             Some(MergedPr {
                 path: tree.path,
+                repo: m.repo,
                 head_sha: m.head_sha.filter(|h| !h.is_empty())?,
                 base_ref: m.base_ref,
             })

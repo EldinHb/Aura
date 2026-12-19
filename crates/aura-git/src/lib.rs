@@ -366,6 +366,7 @@ mod tests {
         };
         let merged = |path: &str, head: &str, base: &str| worktree_cleanup::MergedPr {
             path: path.into(),
+            repo: "acme/api".into(),
             head_sha: head.into(),
             base_ref: Some(base.into()),
         };
@@ -376,6 +377,12 @@ mod tests {
         git(cwd, &["cherry-pick", &head]).unwrap();
         git(cwd, &["push", "-q", "origin", "main"]).unwrap();
         git(cwd, &["fetch", "-q", "origin"]).unwrap();
+        // The base's remote is acme/api on GitHub (no fetch after this).
+        git(
+            cwd,
+            &["remote", "set-url", "origin", "git@github.com:acme/api.git"],
+        )
+        .unwrap();
         let r = row(&a.path, &[]);
         assert_eq!(
             (r.squash_merged, r.merged, r.can_delete_branch),
@@ -384,6 +391,12 @@ mod tests {
         // Nor a verified merge into another branch, or at another head.
         assert!(!row(&a.path, &[merged(&a.path, &head, "develop")]).squash_merged);
         assert!(!row(&a.path, &[merged(&a.path, &"0".repeat(40), "main")]).squash_merged);
+        // Nor a merge in a fork: the same branch names, another repository.
+        let fork = worktree_cleanup::MergedPr {
+            repo: "someone/api".into(),
+            ..merged(&a.path, &head, "main")
+        };
+        assert!(!row(&a.path, &[fork]).squash_merged);
         // Merged at exactly this head into main: removed, the branch deleted.
         let proof = [merged(&a.path, &head, "main")];
         let r = row(&a.path, &proof);

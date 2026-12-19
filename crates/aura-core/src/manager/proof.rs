@@ -12,6 +12,11 @@ use crate::work::{self as wk, WorkError};
 /// Feature-record namespace prefix of a session's criteria (from its first
 /// prompt, worked out once), key `all`.
 const WORK_CRITERIA: &str = "work_criteria";
+/// Feature-record namespace prefix of the turns the critic reviewed (or
+/// started to), key `all`: at most once per session and turn.
+const WORK_CRITIC_RUNS: &str = "work_critic_runs";
+/// Turns kept in that list, the latest.
+const KEEP_CRITIC_RUNS: usize = 200;
 /// The critic's model when neither the session nor the setting names one.
 const CRITIC_MODEL_DEFAULT: &str = "sonnet";
 
@@ -123,6 +128,65 @@ impl Manager {
                 },
                 ..Default::default()
             },
+        }
+    }
+
+    /// Claim the critic's one review of a turn: false when it had it already.
+    pub(super) fn claim_critic(&self, id: &str, turn_id: &str) -> bool {
+        let _guard = self.inner.critic_claims.lock();
+        let done: Vec<String> = self.evidence(WORK_CRITIC_RUNS, id);
+        if done.iter().any(|t| t == turn_id) {
+            return false;
+        }
+        self.note_evidence(
+            WORK_CRITIC_RUNS,
+            id,
+            KEEP_CRITIC_RUNS,
+            vec![turn_id.to_string()],
+        );
+        true
+    }
+
+    /// Carry what the user and the critic said about a turn's result over
+    /// to its Proof worked out again: ticked or judged criteria (same index
+    /// and text), and the critic's review if it has one.
+    pub(super) fn carry_over(&self, old: &Proof, new: &mut Proof) {
+        for c in new.criteria.iter_mut() {
+            if let Some(o) = old
+                .criteria
+                .iter()
+                .find(|o| o.index == c.index && o.text == c.text)
+            {
+                if o.status != CriterionStatus::Unchecked {
+                    c.status = o.status;
+                    c.reason = o.reason.clone();
+                }
+            }
+        }
+        if old.critic.status != CriticStatus::Off {
+            new.critic = old.critic.clone();
+        }
+        if new
+            .gaps
+            .iter()
+            .any(|g| matches!(g, Gap::CriteriaUnchecked { .. }))
+        {
+            let unchecked = new
+                .criteria
+                .iter()
+                .filter(|c| c.status == CriterionStatus::Unchecked)
+                .count() as u32;
+            new.gaps
+                .retain(|g| !matches!(g, Gap::CriteriaUnchecked { .. }));
+            if unchecked > 0 {
+                let at = new
+                    .gaps
+                    .iter()
+                    .position(|g| matches!(g, Gap::Collision { .. } | Gap::AirlockPending { .. }))
+                    .unwrap_or(new.gaps.len());
+                new.gaps
+                    .insert(at, Gap::CriteriaUnchecked { count: unchecked });
+            }
         }
     }
 
@@ -335,7 +399,7 @@ impl Manager {
             {
                 let mut record = self.turn_record(id, &turn_id);
                 if let Some(p) = record.as_mut().and_then(|r| r.proof.as_mut()) {
-                    if p.critic.status == CriticStatus::Off {
+                    if p.critic.status == CriticStatus::Off && self.claim_critic(id, &turn_id) {
                         p.critic.status = CriticStatus::Running;
                         p.gaps
                             .retain(|g| !matches!(g, Gap::CriteriaUnchecked { .. }));
