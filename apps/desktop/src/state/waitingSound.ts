@@ -10,11 +10,15 @@ import { playSound } from "../lib/sound";
 /** At most one sound this often, however many sessions finish together. */
 const GAP_MS = 1500;
 
-/** The sessions that went from working to waiting between two snapshots. */
+/**
+ * The sessions that went from working to waiting between two snapshots. Only
+ * those of a daemon from before work states: with work states, `WorkChanged`
+ * plays the sound (see state/workNotify.ts).
+ */
 export function newlyWaiting(before: Map<string, SessionCategory>, sessions: AppState["sessions"]): string[] {
   const out: string[] = [];
   for (const s of Object.values(sessions)) {
-    if (before.get(s.id) === "working" && categoryOf(s) === "waiting") out.push(s.id);
+    if (s.work_state === undefined && before.get(s.id) === "working" && categoryOf(s) === "waiting") out.push(s.id);
   }
   return out;
 }

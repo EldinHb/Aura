@@ -11,6 +11,8 @@ export interface ModPermissions {
   orchestratorTools?: boolean;
   /** Other mods this one may call and listen to. */
   mods?: string[];
+  /** Work-state facts it may report: `"pr"` for aura.sessions.reportPr / clearPr. */
+  work?: string[];
 }
 
 export interface ModSetting {

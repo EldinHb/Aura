@@ -193,6 +193,8 @@ impl ThreadMapper {
                         ended_at: None,
                         usage: None,
                         error: None,
+                        stop_reason: None,
+                        iteration: None,
                     },
                 });
             }
@@ -229,6 +231,8 @@ impl ThreadMapper {
                         ended_at: Some(epoch_secs(&turn, "completedAt").unwrap_or_else(aura_core::now)),
                         usage: self.last_usage.as_ref().map(|u| u.since(&self.turn_start_usage)),
                         error,
+                        stop_reason: None,
+                        iteration: None,
                     },
                 });
             }

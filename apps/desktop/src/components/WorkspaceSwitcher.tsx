@@ -28,13 +28,18 @@ function useActivity(): Record<string, WorkspaceActivity> {
   return useMemo(() => selectWorkspaceActivity({ ...useStore.getState(), sessions, workspaces }, viewedId), [sessions, workspaces, viewedId]);
 }
 
-/** A workspace's activity as the menu and the summary show it: working dot, attention marker, pending badge. */
+/** "3 need you or are ready for review". */
+export function attentionLabel(n: number): string {
+  return `${n} ${n === 1 ? "needs you or is" : "need you or are"} ready for review`;
+}
+
+/** A workspace's activity as the menu and the summary show it: working dot, unread marker, and the leaders that wait on the user's move. */
 function ActivityMarks({ a, working = true }: { a: WorkspaceActivity; working?: boolean }) {
   return (
     <>
       {working && a.working > 0 && <span className="dot ok pulse" role="img" aria-label={`${a.working} working`} />}
       {a.attention && <span className={clsx("attention", ATTENTION[a.attention].className)} role="img" aria-label={ATTENTION[a.attention].label} />}
-      {a.pending > 0 && <span className="badge" aria-label={`${a.pending} waiting on you`}>{a.pending}</span>}
+      {a.attentionTotal > 0 && <span className="badge" aria-label={attentionLabel(a.attentionTotal)}>{a.attentionTotal}</span>}
     </>
   );
 }
@@ -80,7 +85,7 @@ function SwitchMenu({ onClose }: { onClose: () => void }) {
       />
       <div className="workspace-options" role="listbox" id="workspace-listbox" aria-label="Workspaces">
         {shown.map((w, i) => {
-          const a = activity[w.id] ?? { sessions: 0, working: 0, pending: 0, attention: null };
+          const a = activity[w.id] ?? { sessions: 0, working: 0, pending: 0, attention: null, attentionTotal: 0 };
           const n = workspaces.indexOf(w);
           return (
             <div
@@ -208,16 +213,18 @@ export function WorkspaceSwitcher() {
   const active = workspaces.find((w) => w.id === activeId);
   if (!active) return null;
 
-  // Other workspaces' approvals, questions and the most urgent marker; scheduled runs are not counted.
+  // Other workspaces' leaders that wait on the user's move and the most urgent marker; scheduled runs are not counted.
   let pending = 0;
+  let attentionTotal = 0;
   let attention: Session["attention"] = null;
   for (const w of workspaces) {
     const a = activity[w.id];
     if (w.id === activeId || !a) continue;
     pending += a.pending;
+    attentionTotal += a.attentionTotal;
     if (rank(a.attention) > rank(attention)) attention = a.attention;
   }
-  const others = { sessions: 0, working: 0, pending, attention };
+  const others = { sessions: 0, working: 0, pending, attention, attentionTotal };
   return (
     <div className="workspace-switcher" ref={root}>
       <button
@@ -235,8 +242,8 @@ export function WorkspaceSwitcher() {
         <span className="section-chevron" aria-hidden />
         <span className="name">{active.name}</span>
       </button>
-      {(pending > 0 || attention) && (
-        <span className="workspace-others" title={`Other workspaces: ${pending > 0 ? `${pending} waiting on you` : ATTENTION[attention!].label.toLowerCase()}`}>
+      {(attentionTotal > 0 || attention) && (
+        <span className="workspace-others" title={`Other workspaces: ${attentionTotal > 0 ? attentionLabel(attentionTotal) : ATTENTION[attention!].label.toLowerCase()}`}>
           <ActivityMarks a={others} working={false} />
         </span>
       )}

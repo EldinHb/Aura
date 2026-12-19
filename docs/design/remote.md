@@ -212,7 +212,16 @@ snake_case field names unless noted.
 | `session.stop` | `{id}` | `true` |
 | `session.respond_approval` | `{id, approval_id, decision: {option, updated_input?, message?}}` | `true` — `option`: `accept`/`accept_for_session`/`decline`/`cancel`/`edit_input` |
 | `session.respond_input` | `{id, response: {request_id, answers: {[questionId]: string[]}, declined?: bool}}` | `true` |
-| `session.mark_seen` | `{id}` | `Session` (clears `attention`) |
+| `session.mark_seen` | `{id}` | `Session` (clears `attention`, sets `seen_at`; never changes `work_state`) |
+| `session.mark_unread` | `{id}` | `Session` (sets `attention: done` when it has none) |
+| `work.accept` | `{id, force?: bool}` | `Session` — accepted: `done`, or `waiting` on its PR. Errors (`data.code`): `pending_open`, `needs_force` (a blocker: send `force`), `working`, `archived` |
+| `work.unaccept` | `{id}` | `Session` — back to review; `not_accepted` unless the user accepted it |
+| `work.later` | `{id, until: string \| null}` | `Session` — parked until `until` (RFC 3339) or until brought back; `in_past`, `archived` |
+| `work.bring_back` | `{id}` | `Session`; `not_later` |
+| `work.dismiss` | `{id}` | `Session` — the blocker cleared; `no_blocker` |
+| `work.result` | `{id, turn_id?}` | `TurnResult` — the Result card of the latest result (or `turn_id`); `no_result` |
+| `work.result_from_last_turn` | `{id}` | `Session` — the last turn becomes the result ("Review what's there"), Ready; its blocker dismissed. `working` (also while an orchestrator's workers work), `no_turn`, `pending_open`, `archived`, `not_reviewable` (a terminal; a feature owner, whose result is its delivery) |
+| `work.recap` | `{since}` | `Recap` — leaders' latest work change each since `since` (the work log keeps 30 days), and `spend_by_session`: the 10 sessions that spent most since then |
 | `session.create` | see below | `Session` |
 | `session.git_status` | `{id}` | `SafeStatus` — `{files: FileStatus[], truncated}` for the session's own folder (its worktree when it has one); `{files: [], truncated: false}` when it is no repository |
 | `session.git_diff_stat` | `{id, base?}` | `SafeDiffStat` — `{files: DiffStat[], truncated}`, each `{path, added, deleted}` against HEAD (or `base`) |

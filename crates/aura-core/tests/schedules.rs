@@ -45,6 +45,8 @@ impl Driver for Agent {
             ended_at: None,
             usage: None,
             error: None,
+            stop_reason: None,
+            iteration: None,
         };
         let _ = self.sink.send(Event::TurnStarted {
             session_id: self.session.clone(),

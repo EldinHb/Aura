@@ -40,6 +40,9 @@ pub struct Permissions {
     pub agents: bool,
     pub orchestrator_tools: bool,
     pub mods: Vec<String>,
+    /// Work-state facts the mod may report: `"pr"` lets it report pull
+    /// request state for sessions (`aura.sessions.reportPr` / `clearPr`).
+    pub work: Vec<String>,
 }
 
 impl Permissions {
@@ -53,6 +56,7 @@ impl Permissions {
         self.process.iter().all(|p| approved.process.contains(p))
             && self.net.iter().all(|p| approved.net.contains(p))
             && self.mods.iter().all(|p| approved.mods.contains(p))
+            && self.work.iter().all(|p| approved.work.contains(p))
             && rank(&self.sessions) <= rank(&approved.sessions)
             && (!self.git || approved.git)
             && (!self.agents || approved.agents)
@@ -80,6 +84,11 @@ impl Permissions {
 
     pub fn writes_sessions(&self) -> bool {
         self.sessions == SessionAccess::Write
+    }
+
+    /// Whether the mod may report pull request state (`work: ["pr"]`).
+    pub fn reports_prs(&self) -> bool {
+        self.work.iter().any(|w| w == "pr")
     }
 }
 

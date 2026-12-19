@@ -13,6 +13,7 @@ import { ReportBody } from "./transcript/FeatureCards";
 import { agentLine } from "./WorkerThreads";
 import type { FeatureCost } from "../gen";
 import { fmtFeatureCost, fmtTokens, totalTokens } from "../features/usage/format";
+import { EnvelopeSection } from "./work/InspectorWork";
 import { usage } from "../features/usage/state";
 
 function When({ at }: { at: string | null | undefined }) {
@@ -92,6 +93,7 @@ export function TeamView({ ownerId }: { ownerId: string }) {
         </section>
         <Members ownerId={ownerId} feature={feature} />
         <Cost ownerId={ownerId} team={feature.team.map((m) => m.worker_id)} refreshOn={`${owner?.status}:${feature.team.length}:${feature.status}`} />
+        {owner && <EnvelopeSection s={owner} />}
         <Meetings ownerId={ownerId} meetings={meetings} feature={feature} focus={focusMeeting} cwd={owner?.cwd} />
         <OneOnOnes list={oneOnOnes} cwd={owner?.cwd} />
         <Decisions feature={feature} />

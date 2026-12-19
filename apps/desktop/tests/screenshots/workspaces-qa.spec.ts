@@ -255,10 +255,11 @@ test("1d move a session; orchestrator moves its tree; worker refuses", async ({ 
 
 // ---------------------------------------------------------------- 2. elsewhere
 
-test("2 Elsewhere: needs-you, idle folded, overflow >5, click jumps and switches", async ({ page }) => {
+test("2 Elsewhere: needs-you, then ready, overflow >5, click jumps and switches", async ({ page }) => {
   const sessions: Session[] = [session(1, { title: "Local" })];
   for (let i = 0; i < 7; i++) sessions.push(session(10 + i, { title: `Needs ${i}`, workspace: "b", pending_count: 1, status: "waiting_approval", attention: "waiting", last_activity: at(i + 1) }));
   for (let i = 0; i < 3; i++) sessions.push(session(30 + i, { title: `Idle ${i}`, workspace: "b", last_activity: at(100 + i) }));
+  sessions.push(session(50, { title: "Ready elsewhere", workspace: "b", work_state: "review", work_reason: { kind: "result_ready" }, review: { turn_id: "t", since: at(5) } }));
   sessions.push(session(40, { title: "Archived idle", workspace: "b", archived: true }));
   sessions.push(session(41, { title: "Working elsewhere", workspace: "b", status: "running" }));
   await boot(page, sessions);
@@ -266,17 +267,16 @@ test("2 Elsewhere: needs-you, idle folded, overflow >5, click jumps and switches
   await expect(rail).toBeVisible();
   await shot(page, "2-rail");
   const needRows = rail.locator("[data-session-id-rail]");
-  expect(await needRows.count()).toBe(5);
+  // Five of Needs you, then Ready; idle, working and archived leaders are not listed.
+  expect(await needRows.count()).toBe(6);
   await expect(rail.getByText("+ 2 more")).toBeVisible();
+  await expect(rail).toContainText("Ready elsewhere");
   await expect(rail).not.toContainText("Working elsewhere");
   await expect(rail).not.toContainText("Archived idle");
-  await expect(rail).toContainText("Idle · 3");
   await expect(rail).not.toContainText("Idle 0");
   await rail.getByText("+ 2 more").click();
-  expect(await needRows.count()).toBe(7);
+  expect(await needRows.count()).toBe(8);
   await shot(page, "2-rail-expanded");
-  await rail.getByText("Idle · 3").click();
-  await expect(rail).toContainText("Idle 0");
   await needRows.first().click();
   await expect(page.getByRole("button", { name: /Workspace: Beta/ })).toBeVisible();
   await shot(page, "2-after-jump");

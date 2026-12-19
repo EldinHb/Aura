@@ -8,7 +8,7 @@
 // setInterval/clearInterval, queueMicrotask, console, TextEncoder/TextDecoder,
 // URL, URLSearchParams, atob/btoa, structuredClone, crypto.randomUUID.
 
-import type { CoreEvent, CreateSessionOpts, Session } from "./core";
+import type { CoreEvent, CreateSessionOpts, PrFact, Session } from "./core";
 
 export type Disposer = () => void;
 export type Json = null | boolean | number | string | Json[] | { [key: string]: Json };
@@ -111,6 +111,15 @@ export interface Sessions {
   note(id: string, text: string, opts?: { title?: string }): Promise<void>;
   interrupt(id: string): Promise<void>;
   stop(id: string): Promise<void>;
+  /**
+   * Report a pull request's state for the session that owns it (a worker, if a worker opened
+   * it: Aura rolls it up). Drives the session's work state: a merged PR counts as accepted.
+   * The key is (session, `pr.url`); a report with an older `checked_at` than the last one is
+   * ignored. `pr.source` is set to this mod's id. Needs `work: ["pr"]`.
+   */
+  reportPr(id: string, pr: PrFact): Promise<void>;
+  /** Forget a pull request reported for the session (Unlink). Needs `work: ["pr"]`. */
+  clearPr(id: string, url: string): Promise<void>;
   /** Data this mod keeps per session; deleted with the session. */
   data(id: string): SessionData;
   /** Session ids that have data from this mod for `key`, with the value. */

@@ -5,7 +5,16 @@ import { localName } from "../state/computers";
 import { ScheduleSidebar } from "../features/schedules/ScheduleSidebar";
 import { openSchedules, useSchedules } from "../features/schedules/state";
 import { useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
-import { useStore, selectVisibleSessions, selectSessionSections, selectNestedRows, selectTabActivity, canReorder, groupKey, hasHeading, leaderOf, rollupOf, treeOf, waitsOnUser, inActiveWorkspace, isLeader, tabOf, ORCHESTRATORS_SECTION, TASK_SECTION, STATE_SECTION, CATEGORY_LABEL, type AppState, type NestedRow, type SessionCategory, type SidebarTab } from "../state/store";
+import { useStore, selectVisibleSessions, selectSessionSections, selectNestedRows, selectTabActivity, canReorder, leaderOf, rollupOf, sectionFolded, sectionState, treeOf, waitsOnUser, inActiveWorkspace, isLeader, tabOf, TASK_SECTION, type AppState, type NestedRow, type SidebarTab } from "../state/store";
+import type { WorkState } from "../gen";
+import { DONE_GROUP_LABEL, WORK_EMPTY, WORK_LABEL, WORK_WORD, ageText, doneGroupOf, middleTruncate, reasonOf, reasonText, stateIcon } from "../state/work";
+import { acceptAll } from "../state/workQueue";
+import { useWorkSettings } from "../state/workSettings";
+import { itemLabel } from "../views/transcript/format";
+import { attentionLabel } from "./WorkspaceSwitcher";
+import { RecapStrip } from "../views/work/RecapStrip";
+import { StagedChip } from "../views/work/InspectorWork";
+import { CollisionChip } from "../views/work/WorkContext";
 import { folderOf } from "../lib/sessionFolder";
 import type { Session } from "../gen";
 import { basename, relTime } from "../lib/platform";
@@ -25,19 +34,14 @@ import { ComputerSwitcher } from "./ComputerSwitcher";
 import { isTauri } from "../lib/connection";
 import { StatusRail, focusRail } from "./StatusRail";
 
-/** Every leader row of the tab shown, those of folded sections included. */
-const selectAllRows = (st: AppState) => selectSessionSections(st, true).flatMap(([, list]) => list);
-/** The section of each of those rows. */
-const selectRowSections = (st: AppState) => selectSessionSections(st, true).flatMap(([g, list]) => list.map(() => g));
 
 /** The id the sidebar keyboard is on, when its section is folded: the section's heading stands in for it. */
 function foldedSectionOf(st: AppState, id: string | null): string | null {
   if (!id || st.sidebarFilter.trim() || !st.sessions[id]) return null;
   const leader = leaderOf(st.sessions[id], st.sessions);
   const sections = selectSessionSections(st, true);
-  const keys = sections.map(([g]) => g);
-  const section = sections.find(([, list]) => list.includes(leader))?.[0];
-  return section !== undefined && hasHeading(section, keys) && st.collapsedGroups.includes(groupKey(st.sidebarTab, section)) ? section : null;
+  const section = sections.find(([, list]) => list.includes(leader));
+  return section !== undefined && sectionFolded(st, st.sidebarTab, section[0], section[1].length) ? section[0] : null;
 }
 
 /** The section heading the keyboard focus is on, if any. */
@@ -72,15 +76,19 @@ function sidebarCurrent(st: AppState): Session | undefined {
  * effort, which give way first. An orchestrator without a folder has none of
  * the folder's. Then the session's issues and PRs.
  */
-function SessionRowDetails({ session: s, selected, workers }: { session: Session; selected: boolean; workers: React.ReactNode }) {
+function SessionRowDetails({ session: s, selected, workers, reason }: { session: Session; selected: boolean; workers: React.ReactNode; reason?: React.ReactNode }) {
   const { git } = useSessionBranch(s, selected);
   const branch = (git && branchName(git)) ?? s.worktree?.branch;
   const agent = s.agent ?? s.provider;
   const runs = s.model ? [s.model, s.effort].filter(Boolean).join(" · ") : s.effort ? `effort ${s.effort}` : "";
+  // A row with a reason gives it the line: agent, folder, branch and model go to the tooltip.
+  const where = [agent, !s.worktree && folderOf(s) !== null ? basename(s.cwd) : null, branch && `⎇ ${branch}`, s.group, runs].filter(Boolean).join(" · ");
   return (
     <>
-      <div className="sub">
-        <span className={clsx("agent", s.provider)} title={`Agent: ${agent}`}>{agent}</span>
+      <div className={clsx("sub", reason && "has-reason")} title={reason ? where : undefined}>
+        {reason}
+        {s.follows && <FollowsChip id={s.follows} />}
+        {!reason && <span className={clsx("agent", s.provider)} title={`Agent: ${agent}`}>{agent}</span>}
         {s.feature_owner ? (
           <span className="feature-owner-mark" role="img" aria-label="Feature owner" title="Feature owner: owns a feature and directs the specialists under it" />
         ) : (
@@ -89,19 +97,74 @@ function SessionRowDetails({ session: s, selected, workers }: { session: Session
         {s.feature_owner && <FeatureChip ownerId={s.id} />}
         {s.specialist_name && s.specialist_name !== s.title && <span className="chip specialist" title={`Hired as ${s.specialist_name}`}>{s.specialist_name}</span>}
         {workers}
-        {s.group && <span className="chip group" title={`Group: ${s.group}`}>{s.group}</span>}
-        <span className="where">
-          {!s.worktree && folderOf(s) !== null && basename(s.cwd)}
-          {branch && `${s.worktree || folderOf(s) === null ? "" : " · "}⎇ ${branch}`}
-          {git && <GitCounts git={git} />}
-          {s.mode === "terminal" && s.provider !== "terminal" ? " · tui" : ""}
-          {runs ? `${folderOf(s) === null && !branch ? "" : " · "}${runs}` : ""}
-        </span>
+        {!reason && s.group && <span className="chip group" title={`Group: ${s.group}`}>{s.group}</span>}
+        {!reason && (
+          <span className="where">
+            {!s.worktree && folderOf(s) !== null && basename(s.cwd)}
+            {branch && `${s.worktree || folderOf(s) === null ? "" : " · "}⎇ ${branch}`}
+            {git && <GitCounts git={git} />}
+            {s.mode === "terminal" && s.provider !== "terminal" ? " · tui" : ""}
+            {runs ? `${folderOf(s) === null && !branch ? "" : " · "}${runs}` : ""}
+          </span>
+        )}
       </div>
-      {/* Mods' chips: the branch's pull request, linked issues, … */}
-      <div className="links"><SessionRowModChips session={s} selected={selected} /></div>
+      {/* Staged actions, overlaps, and mods' chips: the branch's pull request, linked issues, … */}
+      <div className="links">
+        <StagedChip leaderId={s.id} />
+        <CollisionChip sessionId={s.id} />
+        <SessionRowModChips session={s} selected={selected} />
+      </div>
     </>
   );
+}
+
+/** "↳ fixes {title}": the session this one fixes or follows up; clicking it opens that one. */
+function FollowsChip({ id }: { id: string }) {
+  const title = useStore((st) => st.sessions[id]?.title);
+  if (!title) return null;
+  return (
+    <button
+      type="button"
+      className="chip linkish follows"
+      data-hint
+      title={`Fixes or follows up “${title}”. Open it`}
+      onPointerDown={(e) => e.stopPropagation()}
+      onClick={(e) => {
+        e.stopPropagation();
+        useStore.getState().select(id);
+      }}
+    >
+      ↳ fixes {title}
+    </button>
+  );
+}
+
+/** A leader's work state as an icon with its name; working is the pulsing dot. The colour follows the icon. */
+function WorkIcon({ state, session }: { state: WorkState; session: Session }) {
+  const { glyph, label, tone } = stateIcon(state, reasonOf(session));
+  if (state === "working") return <span className="dot ok pulse work-icon" role="img" aria-label={label} title={label} />;
+  return <span className={clsx("work-icon", tone)} role="img" aria-label={label} title={label}>{glyph}</span>;
+}
+
+/** The label of the step a running session is on, from its transcript when loaded. */
+function useRunningStep(id: string, running: boolean): string | undefined {
+  return useStore((st) => {
+    const t = running ? st.transcripts[id] : undefined;
+    if (!t) return undefined;
+    for (let i = t.order.length - 1; i >= 0; i--) {
+      const it = t.items[t.order[i]];
+      if (it?.status === "in_progress") return it.kind === "reasoning" ? "Thinking" : itemLabel(it);
+    }
+    return undefined;
+  });
+}
+
+/** A leader's reason text, why it is in its section (see `reasonText`): cut in the middle, whole in the tooltip. */
+function RowReason({ session: s, state, workers, id }: { session: Session; state: WorkState; workers: number; id: string }) {
+  const step = useRunningStep(s.id, state === "working");
+  const text = reasonText(s, { step, workers });
+  if (!text) return null;
+  return <span className={clsx("reason", state)} id={id} title={text} aria-label={text}>{middleTruncate(text)}</span>;
 }
 
 function FeatureChip({ ownerId }: { ownerId: string }) {
@@ -206,7 +269,7 @@ function SidebarTabs() {
         const a = activity[t.tab];
         const on = !chosen && t.tab === tab;
         const needs = [
-          a.pending > 0 && `${a.pending} waiting on you`,
+          t.tab === "sessions" ? a.attentionTotal > 0 && attentionLabel(a.attentionTotal) : a.pending > 0 && `${a.pending} waiting on you`,
           a.attention && ATTENTION[a.attention].label.toLowerCase(),
           t.tab === "scheduled" && a.working > 0 && `${a.working} working`,
         ].filter(Boolean);
@@ -230,7 +293,11 @@ function SidebarTabs() {
             {t.tab === "scheduled" && a.count > 0 && <span className="dim tab-count">{a.count}</span>}
             {t.tab === "scheduled" && a.working > 0 && <span className="dot ok pulse tab-working" role="img" aria-label={`${a.working} working`} />}
             {!on && a.attention && <span className={clsx("attention", ATTENTION[a.attention].className)} role="img" aria-label={ATTENTION[a.attention].label} />}
-            {!on && a.pending > 0 && <span className="badge" aria-label={`${a.pending} waiting on you`}>{a.pending}</span>}
+            {t.tab === "sessions" ? (
+              a.attentionTotal > 0 && <span className="badge" aria-label={attentionLabel(a.attentionTotal)}>{a.attentionTotal}</span>
+            ) : (
+              !on && a.pending > 0 && <span className="badge" aria-label={`${a.pending} waiting on you`}>{a.pending}</span>
+            )}
           </button>
         );
       })}
@@ -244,12 +311,14 @@ function SidebarTabs() {
 
 /**
  * A section's heading. Clicking it, or Enter / Space on it, folds the
- * section to the heading, which then shows how many leaders it holds and
- * whether one of their trees works or waits on the user.
+ * section to the heading. A work section always shows how many leaders it
+ * holds; folded, any section also shows whether one of their trees works or
+ * waits on the user.
  */
 function SectionHeading({ tab, section, label, list, folded, current, viewedId, children }: {
   tab: SidebarTab; section: string; label: string; list: Session[]; folded: boolean; current: boolean; viewedId: string | null; children?: React.ReactNode;
 }) {
+  const counted = sectionState(section) !== null;
   const setGroupCollapsed = useStore((s) => s.setGroupCollapsed);
   const sessions = useStore((s) => s.sessions);
   const trees = list.map((s) => [s, ...treeOf(s.id, sessions)]);
@@ -273,7 +342,7 @@ function SectionHeading({ tab, section, label, list, folded, current, viewedId, 
       >
         <span className="section-chevron" aria-hidden />
         <span className="section-label">{label}</span>
-        {folded && <span className="chip section-count">{list.length}</span>}
+        {(folded || counted) && <span className="chip section-count">{list.length}</span>}
         {folded && working > 0 && <span className="dot ok pulse" role="img" aria-label={`${working} working`} />}
         {folded && attention && <span className={clsx("attention", ATTENTION[attention].className)} role="img" aria-label={ATTENTION[attention].label} />}
         {folded && pending > 0 && <span className="badge">{pending}</span>}
@@ -328,8 +397,6 @@ function EmptyList({ tab, filter }: { tab: SidebarTab; filter: string }) {
 
 export function Sidebar() {
   const sessions = useStore(useShallow(selectVisibleSessions));
-  const rows = useStore(useShallow(selectAllRows));
-  const rowSections = useStore(useShallow(selectRowSections));
   const tab = useStore((s) => s.sidebarTab);
   const collapsedGroups = useStore((s) => s.collapsedGroups);
   const tasks = useSchedules((s) => s.tasks);
@@ -351,17 +418,8 @@ export function Sidebar() {
   const viewedId = useViewedSessionId();
   const listRef = useRef<HTMLDivElement>(null);
 
-  // Sections in ⌘1–9 order, with the rows of folded sections in to count them.
-  const groups = useMemo(() => {
-    const m = new Map<string, Session[]>();
-    rows.forEach((s, i) => {
-      const g = rowSections[i] ?? "";
-      if (!m.has(g)) m.set(g, []);
-      m.get(g)!.push(s);
-    });
-    return [...m.entries()];
-  }, [rows, rowSections]);
-  const keys = useMemo(() => groups.map(([g]) => g), [groups]);
+  // Sections in ⌘1–9 order, with the rows of folded sections in to count them (memoized by the store).
+  const groups = useStore((st) => selectSessionSections(st, true));
   const visibleIds = useMemo(() => new Set(sessions.map((s) => s.id)), [sessions]);
   const taskNames = useMemo(() => new Map(tasks.map((t) => [t.id, t.name])), [tasks]);
   // Each leader's nested rows: its tree while expanded, the workers that wait on the user while collapsed.
@@ -422,7 +480,11 @@ export function Sidebar() {
 
   // navigation commands scoped to the sidebar
   useEffect(() => {
-    const go = (id: string) => { setCursor(id); select(id); };
+    // Moving only moves the cursor (Enter opens the row), unless the user wants moving to open sessions.
+    const go = (id: string) => {
+      setCursor(id);
+      if (useWorkSettings.getState()["sidebar.jk_opens"]) select(id);
+    };
     const move = (delta: number) => {
       const st = useStore.getState();
       if (st.focus !== "sidebar") return false;
@@ -479,9 +541,8 @@ export function Sidebar() {
       const nestedRows = selectNestedRows(st, leader.id);
       const rows = nestedRows.rows.map((r) => r.session);
       if (current === leader) {
-        const all = selectSessionSections(st, true);
-        const entry = all.find(([, list]) => list.includes(current));
-        const foldable = !!entry && hasHeading(entry[0], all.map(([g]) => g)) && !st.sidebarFilter.trim();
+        const entry = selectSessionSections(st, true).find(([, list]) => list.includes(current));
+        const foldable = !!entry && !st.sidebarFilter.trim();
         if (dir > 0) {
           if (nestedRows.total && !nestedRows.expanded) st.setOrchestraExpanded(leader.id, true);
           else if (nestedRows.expanded && rows.length) go(rows[0].id);
@@ -552,8 +613,8 @@ export function Sidebar() {
   const marked = cursor ?? selectedId;
   const markedLeader = marked && allSessions[marked] ? leaderOf(allSessions[marked], allSessions).id : null;
   const label = (group: string, list: Session[]) => {
-    if (group.startsWith(STATE_SECTION)) return CATEGORY_LABEL[group.slice(STATE_SECTION.length) as SessionCategory] ?? group;
-    if (group === ORCHESTRATORS_SECTION) return "Orchestrators";
+    const state = sectionState(group);
+    if (state) return WORK_LABEL[state];
     if (group.startsWith(TASK_SECTION)) {
       const id = group.slice(TASK_SECTION.length);
       return taskNames.get(id) ?? list.find((s) => s.scheduled_task_id === id)?.scheduled_task_name ?? "Deleted task";
@@ -639,26 +700,35 @@ export function Sidebar() {
               +
             </button>
           </div>
+          {tab === "sessions" && <RecapStrip />}
           <div className={clsx("session-list", dragging && "dragging")} ref={listRef} id="sidebar-session-list" role="tabpanel" aria-labelledby={`sidebar-tab-${tab}`}>
             {groups.length === 0 && <EmptyList tab={tab} filter={filter} />}
             {groups.map(([group, list]) => {
               const name = label(group, list);
-              const folded = !filter && collapsedGroups.includes(groupKey(tab, group));
+              // collapsedGroups is read for its changes; sectionFolded reads it from the store.
+              const folded = !filter && collapsedGroups.length >= 0 && sectionFolded(useStore.getState(), tab, group, list.length);
               const task = group.startsWith(TASK_SECTION) ? group.slice(TASK_SECTION.length) : null;
+              const state = sectionState(group);
+              const empty = state ? WORK_EMPTY[state] : undefined;
               return (
-              <div key={group || "__none"} role="group" className={group.startsWith(STATE_SECTION) ? `state-section ${group.slice(STATE_SECTION.length)}` : undefined} aria-label={hasHeading(group, keys) ? name : undefined}>
-                {/* Below the orchestrators, the other ungrouped sessions need a heading of their own. */}
-                {hasHeading(group, keys) && (
-                  <SectionHeading tab={tab} section={group} label={name} list={list} folded={folded} current={folded && list.some((s) => s.id === markedLeader)} viewedId={viewedId}>
-                    {task && taskNames.has(task) && (
-                      <button type="button" className="section-action" data-hint data-command="schedules.open-task" title={`Edit the scheduled task “${name}”`} aria-label={`Edit the scheduled task ${name}`} onClick={() => openSchedules(task)}>
-                        Edit task
-                      </button>
-                    )}
-                  </SectionHeading>
-                )}
-                {list.map((s) => {
+              <div key={group} role="group" className={state ? `state-section ${state}` : undefined} aria-label={name}>
+                <SectionHeading tab={tab} section={group} label={name} list={list} folded={folded} current={folded && list.some((s) => s.id === markedLeader)} viewedId={viewedId}>
+                  {task && taskNames.has(task) && (
+                    <button type="button" className="section-action" data-hint data-command="schedules.open-task" title={`Edit the scheduled task “${name}”`} aria-label={`Edit the scheduled task ${name}`} onClick={() => openSchedules(task)}>
+                      Edit task
+                    </button>
+                  )}
+                  {state === "review" && list.length > 1 && (
+                    <button type="button" className="section-action" data-hint title="Accept every result in Ready for review, after a confirmation that lists them" onClick={() => acceptAll(list)}>
+                      Accept all…
+                    </button>
+                  )}
+                </SectionHeading>
+                {!folded && list.length === 0 && empty && <div className="dim section-empty">{empty}</div>}
+                {list.map((s, i) => {
                   if (!visibleIds.has(s.id)) return null;
+                  const doneGroup = state === "done" ? doneGroupOf(s) : null;
+                  const doneHeading = doneGroup && (i === 0 || doneGroupOf(list[i - 1]) !== doneGroup) ? DONE_GROUP_LABEL[doneGroup] : null;
                   const idx = sessions.indexOf(s);
                   const tree = treeOf(s.id, allSessions);
                   const shownTree = tree.map((w) => (w.id === viewedId ? { ...w, attention: null } : w));
@@ -670,9 +740,14 @@ export function Sidebar() {
                   const pending = s.pending_count + tree.reduce((sum, w) => sum + w.pending_count, 0);
                   const inside = !n.rows.some((r) => r.session.id === marked) && markedLeader === s.id && marked !== s.id;
                   const summary = tree.length ? workersSummary(tree) : null;
-                  const a11y = `${s.title}, ${stateWord(s)}.${summary ? ` ${summary.text.replace(" · ", ": ")}. ${expanded ? "Expanded" : "Collapsed"}.` : ""}`;
+                  const work = rollupOf(s, allSessions);
+                  const workers = s.feature_owner ? tree.length : 0;
+                  const age = ageText(s, work);
+                  // "{title}, {state}, {reason}, {age}", then its workers.
+                  const a11y = [s.title, WORK_WORD[work], reasonText(s, { workers }), age].filter(Boolean).join(", ") + `.${summary ? ` ${summary.text.replace(" · ", ": ")}. ${expanded ? "Expanded" : "Collapsed"}.` : ""}`;
                   return (
                     <div key={s.id} className="leader" data-leader={s.id}>
+                      {doneHeading && <div className="done-subheading dim">{doneHeading}</div>}
                       <div
                         className={clsx(
                           "session-row",
@@ -685,7 +760,9 @@ export function Sidebar() {
                           dropTarget?.id === s.id && (dropTarget.below ? "drop-below" : "drop-above"),
                         )}
                         data-session-id={s.id}
+                        data-work-state={work}
                         aria-label={a11y}
+                        aria-selected={s.id === (cursor ?? selectedId)}
                         data-hint
                         data-command="session.select"
                         onPointerDown={(e) => {
@@ -694,7 +771,7 @@ export function Sidebar() {
                         onClick={() => open(s.id)}
                         title={folderOf(s) ?? "Orchestrator: belongs to no folder"}
                       >
-                        <span className={clsx("dot", statusClass(s))} />
+                        <WorkIcon state={work} session={s} />
                         <div className="session-row-body">
                           <div className="title-line">
                             {tree.length > 0 && (
@@ -734,9 +811,14 @@ export function Sidebar() {
                               </button>
                             )}
                             {idx < 9 && <kbd>{idx + 1}</kbd>}
-                            <span className="age">{relTime(s.last_activity)}</span>
+                            <span className="age" title={s.last_activity}>{age}</span>
                           </div>
-                          <SessionRowDetails session={s} selected={s.id === selectedId} workers={tree.length > 0 && <WorkersChip leader={s} tree={shownTree} expanded={expanded} onToggle={toggle} />} />
+                          <SessionRowDetails
+                            session={s}
+                            selected={s.id === selectedId}
+                            reason={reasonText(s, { workers }) ? <RowReason session={s} state={work} workers={workers} id={`reason-${s.id}`} /> : undefined}
+                            workers={tree.length > 0 && <WorkersChip leader={s} tree={shownTree} expanded={expanded} onToggle={toggle} />}
+                          />
                         </div>
                       </div>
                       {n.rows.map((r) => workerRow(r, s, !n.expanded, task))}

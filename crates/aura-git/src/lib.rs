@@ -108,6 +108,83 @@ pub struct Git;
 
 #[async_trait::async_trait]
 impl WorktreeBackend for Git {
+    fn head(&self, cwd: &str) -> Option<String> {
+        git(cwd, &["rev-parse", "--verify", "-q", "HEAD"])
+            .ok()
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+    }
+
+    fn branch(&self, cwd: &str) -> Option<String> {
+        ops::current_branch(cwd).ok().filter(|b| b != "HEAD")
+    }
+
+    fn changes_since(&self, cwd: &str, base: &str) -> Option<(Vec<aura_core::FileStat>, bool)> {
+        // Through `safe`: the repository is the agent's, so nothing its
+        // config names (filters, diff drivers, fsmonitor) runs, and the read
+        // is bounded in files, sizes and time.
+        let stat = safe::diff_stat(Path::new(cwd), Some(base), &safe::Limits::default()).ok()?;
+        Some((
+            stat.files
+                .into_iter()
+                .map(|d| aura_core::FileStat {
+                    path: d.path,
+                    added: d.added,
+                    deleted: d.deleted,
+                })
+                .collect(),
+            stat.truncated,
+        ))
+    }
+
+    fn diff_since(&self, cwd: &str, base: &str) -> Option<String> {
+        let opts = ops::DiffOpts {
+            path: None,
+            staged: false,
+            base: Some(base.to_string()),
+        };
+        safe::diff(Path::new(cwd), &opts, &safe::Limits::default())
+            .ok()
+            .map(|d| d.text)
+    }
+
+    fn dirty(&self, cwd: &str) -> Option<bool> {
+        safe::status(Path::new(cwd), &safe::Limits::default())
+            .ok()
+            .map(|s| !s.files.is_empty())
+    }
+
+    fn ahead_of_upstream(&self, cwd: &str) -> Option<u32> {
+        git(cwd, &["rev-list", "--count", "@{upstream}..HEAD"])
+            .ok()?
+            .trim()
+            .parse()
+            .ok()
+    }
+
+    fn behind_base(
+        &self,
+        cwd: &str,
+        worktree: Option<&aura_core::WorktreeInfo>,
+    ) -> Option<(u32, String)> {
+        freshness::status(cwd, worktree)
+            .ok()
+            .flatten()
+            .map(|b| (b.behind, b.upstream))
+    }
+
+    fn github_repo(&self, cwd: &str) -> Option<String> {
+        ops::github_repo(cwd).ok().flatten()
+    }
+
+    fn commits_between(&self, cwd: &str, from: &str, to: &str) -> Option<u32> {
+        git(cwd, &["rev-list", "--count", &format!("{from}..{to}")])
+            .ok()?
+            .trim()
+            .parse()
+            .ok()
+    }
+
     async fn refresh(&self, cwd: &str, worktree: Option<&WorktreeOpts>) -> Result<()> {
         freshness::refresh(cwd, worktree).await
     }
@@ -249,6 +326,110 @@ mod tests {
     }
 
     #[test]
+    fn only_a_verified_squash_merge_lets_cleanup_delete_unmerged_commits() {
+        let dir = repo();
+        let cwd = dir.path().to_str().unwrap();
+        // An origin, so main is the known base.
+        let origin = tempfile::tempdir().unwrap();
+        let origin_path = origin.path().to_str().unwrap();
+        git(origin_path, &["init", "-q", "--bare"]).unwrap();
+        git(cwd, &["remote", "add", "origin", origin_path]).unwrap();
+        git(cwd, &["push", "-q", "origin", "main"]).unwrap();
+        git(cwd, &["fetch", "-q", "origin"]).unwrap();
+        let tree = |branch: &str| {
+            let t = Git
+                .create(
+                    cwd,
+                    &WorktreeOpts {
+                        branch: branch.into(),
+                        base: None,
+                        path: None,
+                    },
+                )
+                .unwrap();
+            std::fs::write(Path::new(&t.path).join(branch.replace('/', "-")), "work\n").unwrap();
+            git(&t.path, &["add", "-A"]).unwrap();
+            git(&t.path, &["commit", "-q", "-m", "work"]).unwrap();
+            let head = git(&t.path, &["rev-parse", "HEAD"])
+                .unwrap()
+                .trim()
+                .to_string();
+            (t, head)
+        };
+        let row = |path: &str, merged: &[worktree_cleanup::MergedPr]| {
+            worktree_cleanup::list(cwd, &[], merged)
+                .unwrap()
+                .worktrees
+                .into_iter()
+                .find(|r| r.path == path)
+                .unwrap()
+        };
+        let merged = |path: &str, head: &str, base: &str| worktree_cleanup::MergedPr {
+            path: path.into(),
+            repo: "acme/api".into(),
+            head_sha: head.into(),
+            base_ref: Some(base.into()),
+        };
+        let (a, head) = tree("feat/a");
+        // Its commit copied into main (patch-equivalent) proves nothing: no
+        // fallback on `git cherry`, which is blind to merge commits.
+        git(cwd, &["commit", "-q", "--allow-empty", "-m", "elsewhere"]).unwrap();
+        git(cwd, &["cherry-pick", &head]).unwrap();
+        git(cwd, &["push", "-q", "origin", "main"]).unwrap();
+        git(cwd, &["fetch", "-q", "origin"]).unwrap();
+        // The base's remote is acme/api on GitHub (no fetch after this).
+        git(
+            cwd,
+            &["remote", "set-url", "origin", "git@github.com:acme/api.git"],
+        )
+        .unwrap();
+        let r = row(&a.path, &[]);
+        assert_eq!(
+            (r.squash_merged, r.merged, r.can_delete_branch),
+            (false, Some(false), false)
+        );
+        // Nor a verified merge into another branch, or at another head.
+        assert!(!row(&a.path, &[merged(&a.path, &head, "develop")]).squash_merged);
+        assert!(!row(&a.path, &[merged(&a.path, &"0".repeat(40), "main")]).squash_merged);
+        // Nor a merge in a fork: the same branch names, another repository.
+        let fork = worktree_cleanup::MergedPr {
+            repo: "someone/api".into(),
+            ..merged(&a.path, &head, "main")
+        };
+        assert!(!row(&a.path, &[fork]).squash_merged);
+        // Merged at exactly this head into main: removed, the branch deleted.
+        let proof = [merged(&a.path, &head, "main")];
+        let r = row(&a.path, &proof);
+        assert_eq!(
+            (r.squash_merged, r.merged, r.blocker.as_deref()),
+            (true, Some(true), None)
+        );
+        let request =
+            |r: &worktree_cleanup::WorktreeCleanupRow| worktree_cleanup::WorktreeRemoval {
+                path: r.path.clone(),
+                branch: r.branch.clone(),
+                head: r.head.clone(),
+                discard_changes: false,
+                delete_branch: r.can_delete_branch,
+                changed: r.changed,
+                untracked: r.untracked,
+                ignored: r.ignored,
+            };
+        // The branch moved on after the list was read: refused, nothing deleted.
+        let listed = request(&r);
+        std::fs::write(Path::new(&a.path).join("more"), "more\n").unwrap();
+        git(&a.path, &["add", "-A"]).unwrap();
+        git(&a.path, &["commit", "-q", "-m", "more"]).unwrap();
+        assert!(worktree_cleanup::remove(cwd, &listed, &[], &proof).is_err());
+        assert!(branch_exists(cwd, "feat/a"));
+        git(&a.path, &["reset", "-q", "--hard", &head]).unwrap();
+        let done =
+            worktree_cleanup::remove(cwd, &request(&row(&a.path, &proof)), &[], &proof).unwrap();
+        assert!(done.branch_deleted, "{:?}", done.branch_error);
+        assert!(!branch_exists(cwd, "feat/a"));
+    }
+
+    #[test]
     fn cleanup_protects_nested_worktrees_even_when_discarding_changes() {
         let dir = repo();
         let cwd = dir.path().to_str().unwrap();
@@ -262,7 +443,7 @@ mod tests {
                 },
             )
             .unwrap();
-        let before = worktree_cleanup::list(cwd, &[])
+        let before = worktree_cleanup::list(cwd, &[], &[])
             .unwrap()
             .worktrees
             .remove(0);
@@ -277,7 +458,7 @@ mod tests {
         )
         .unwrap();
         std::fs::write(nested.join("draft"), "uncommitted work").unwrap();
-        let after = worktree_cleanup::list(cwd, &[]).unwrap();
+        let after = worktree_cleanup::list(cwd, &[], &[]).unwrap();
         let blocker = "Contains the worktree `nested`. Remove it first.";
         assert_eq!(after.worktrees.len(), 2);
         let (parent, inner): (Vec<_>, Vec<_>) = after
@@ -299,7 +480,7 @@ mod tests {
             ignored: parent.ignored,
         };
         assert_eq!(
-            worktree_cleanup::remove(cwd, &request, &[])
+            worktree_cleanup::remove(cwd, &request, &[], &[])
                 .unwrap_err()
                 .to_string(),
             blocker

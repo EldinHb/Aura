@@ -171,8 +171,9 @@ a poller in the daemon detects it, and only the message it delivers wakes an age
   session's own rule (the github mod's links dialog, `links.wake`), else the `followRules`
   setting (`group=wake|quiet` entries, Settings › Pull requests), else Aura's default decides
   whether it wakes the agent. Default: reviews and comments, changes requested, failing checks,
-  merge conflicts, merged/closed/reopened and commits by others wake; passing checks, review
-  requests and draft/ready changes are noted. An approval without words is always only noted.
+  merge conflicts and commits by others wake; passing checks, review requests, draft/ready
+  changes and merged/closed/reopened are noted (a merge marks the work done in Aura, through
+  pr-status, and asks nothing of the agent). An approval without words is always only noted.
   When anything in one look at a PR wakes, all of that look goes in the message; otherwise it is
   noted in the session's chat (`sessions.note`: a `system` item, no turn, titled with this mod's
   name by the host) and kept, as one line each (the latest 30 events), to be told in the next

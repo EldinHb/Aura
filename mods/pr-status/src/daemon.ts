@@ -115,6 +115,7 @@ export function activate(aura: DaemonApi, opts: { gh?: Github; now?: () => numbe
     aura.rpc.handle("links.remove", async (p) => {
       await sources.unlink(text(p, "sessionId"), text(p, "url"));
       poller.invalidate();
+      await poller.work.clear(text(p, "sessionId"), text(p, "url"));
       return true;
     }),
     aura.rpc.handle("pulls.sessions", (p) => poller.sessionsOf(text(p, "url"))),

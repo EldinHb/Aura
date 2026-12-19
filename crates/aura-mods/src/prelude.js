@@ -289,6 +289,8 @@
       note: (id, text, opts) => call("sessions.note", { id, text, title: (opts && opts.title) || "Note" }),
       interrupt: (id) => call("sessions.interrupt", { id }),
       stop: (id) => call("sessions.stop", { id }),
+      reportPr: (id, pr) => call("sessions.reportPr", { id, pr }),
+      clearPr: (id, url) => call("sessions.clearPr", { id, url }),
       data: (id) => ({
         get: (key) => call("sessionData.get", { id, key }).then((v) => (v === null ? undefined : v)),
         set: (key, value) => call("sessionData.set", { id, key, value: value === undefined ? null : value }),

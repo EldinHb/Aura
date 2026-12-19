@@ -511,6 +511,17 @@ pub trait SuggestionModel: Send + Sync {
         prompt: &str,
         schema: &Value,
     ) -> Result<String>;
+
+    /// [`SuggestionModel::complete`], with what the run cost when the
+    /// model says (the critic's cost is counted on its session).
+    async fn complete_costed(
+        &self,
+        settings: &SuggestionSettings,
+        prompt: &str,
+        schema: &Value,
+    ) -> Result<(String, Option<f64>)> {
+        Ok((self.complete(settings, prompt, schema).await?, None))
+    }
 }
 
 /// The longest a suggestion pass's Claude Code may take, all told.
@@ -644,6 +655,15 @@ impl SuggestionModel for ClaudeCli {
         prompt: &str,
         schema: &Value,
     ) -> Result<String> {
+        Ok(self.complete_costed(settings, prompt, schema).await?.0)
+    }
+
+    async fn complete_costed(
+        &self,
+        settings: &SuggestionSettings,
+        prompt: &str,
+        schema: &Value,
+    ) -> Result<(String, Option<f64>)> {
         use std::process::Stdio;
         use tokio::io::AsyncWriteExt;
         let bin = crate::which::find_binary("claude", "AURA_CLAUDE_BIN", &[])
@@ -716,10 +736,11 @@ impl SuggestionModel for ClaudeCli {
         if v["is_error"] == true {
             bail!("Claude Code reported an error: {}", v["result"]);
         }
-        Ok(match v.get("structured_output") {
+        let text = match v.get("structured_output") {
             Some(s) if !s.is_null() => s.to_string(),
             _ => v["result"].as_str().unwrap_or_default().to_string(),
-        })
+        };
+        Ok((text, v["total_cost_usd"].as_f64()))
     }
 }
 

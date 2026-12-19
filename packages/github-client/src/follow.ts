@@ -26,8 +26,9 @@ export const WAKE_EVENTS: readonly WakeEvent[] = [
   { key: "changes_requested", label: "Changes requested", wake: true },
   { key: "checks_failed", label: "Checks failed", wake: true },
   { key: "conflicts", label: "Merge conflicts", wake: true },
-  { key: "closed", label: "Merged, closed or reopened", wake: true },
   { key: "commits", label: "Commits pushed by someone else", wake: true },
+  // A merge asks nothing of the agent: Aura marks the work done instead.
+  { key: "closed", label: "Merged, closed or reopened", wake: false },
   { key: "checks_passed", label: "Checks passed", wake: false },
   { key: "review_requests", label: "Review requested or removed", wake: false },
   { key: "draft", label: "Draft or ready for review", wake: false },

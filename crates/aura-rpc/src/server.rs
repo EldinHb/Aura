@@ -487,6 +487,10 @@ struct RemoteCreateSession {
     feature_goal: Option<String>,
     #[serde(default)]
     autonomy: Option<Autonomy>,
+    #[serde(default)]
+    follows: Option<String>,
+    #[serde(default)]
+    follow_mode: Option<FollowMode>,
 }
 
 #[derive(Deserialize)]
@@ -734,9 +738,33 @@ async fn remote_dispatch(
                 feature_owner: o.feature_owner,
                 feature_goal: o.feature_goal,
                 autonomy: o.autonomy,
+                follows: o.follows,
+                follow_mode: o.follow_mode,
                 ..Default::default()
             };
             ok(state.manager.create_session(opts).await?)
+        }
+        // A paired device is the user's own: it may confirm, as the window may.
+        "airlock.confirm" => airlock_confirm(&state.manager, &req.params).await,
+        // A result card reads the session's changes: the same limits as the
+        // other change reads of a paired device.
+        "work.result" => {
+            let busy = || {
+                DispatchError {
+                code: ERR_INTERNAL,
+                message: format!(
+                    "at most {REMOTE_GIT_READS_PER_CONNECTION} change reads at a time: try again when one has finished"
+                ),
+                data: Some(json!({"code": "busy"})),
+            }
+            };
+            let _mine = conn
+                .git_reads
+                .clone()
+                .try_acquire_owned()
+                .map_err(|_| busy())?;
+            let _all = REMOTE_GIT_READS.try_acquire().map_err(|_| busy())?;
+            dispatch(state, attached, req, None, window).await
         }
         m if crate::remote::REMOTE_MOD_METHODS.contains(&m)
             || m.starts_with(crate::remote::REMOTE_MOD_PREFIX) =>
@@ -1359,6 +1387,14 @@ struct DispatchError {
 impl From<anyhow::Error> for DispatchError {
     fn from(e: anyhow::Error) -> Self {
         // An extension's error with a code of its own (a mod's) keeps it, in `data`.
+        // A work action that is not allowed now keeps its stable code, in `data`.
+        if let Some(x) = e.downcast_ref::<aura_core::WorkError>() {
+            return DispatchError {
+                code: ERR_INTERNAL,
+                message: x.message.clone(),
+                data: Some(json!({"code": x.code})),
+            };
+        }
         if let Some(x) = e.downcast_ref::<ExtError>() {
             return DispatchError {
                 code: ERR_INTERNAL,
@@ -1372,6 +1408,26 @@ impl From<anyhow::Error> for DispatchError {
             data: None,
         }
     }
+}
+
+/// `airlock.confirm {id, fingerprint}`, once the caller may confirm.
+async fn airlock_confirm(m: &aura_core::Manager, p: &Value) -> Result<Value, DispatchError> {
+    #[derive(Deserialize)]
+    struct P {
+        id: String,
+        fingerprint: String,
+    }
+    let P { id, fingerprint } = params(p)?;
+    ok(m.airlock_confirm(&id, &fingerprint).await?)
+}
+
+/// A field that may be left out (`None`), null (`Some(None)`) or set.
+fn present<'de, D, T>(d: D) -> Result<Option<Option<T>>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: Deserialize<'de>,
+{
+    Option::<T>::deserialize(d).map(Some)
 }
 
 fn params<T: serde::de::DeserializeOwned>(v: &Value) -> Result<T, DispatchError> {
@@ -2382,6 +2438,202 @@ async fn dispatch(
             let P { id } = params(p)?;
             ok(m.mark_seen(&id)?)
         }
+        "session.mark_unread" => {
+            let IdParams { id } = params(p)?;
+            ok(m.mark_unread(&id)?)
+        }
+        "work.accept" => {
+            #[derive(Deserialize)]
+            struct P {
+                id: String,
+                #[serde(default)]
+                force: bool,
+                #[serde(default)]
+                acknowledged_gaps: Vec<String>,
+                #[serde(default)]
+                checked_criteria: Vec<u32>,
+            }
+            let P {
+                id,
+                force,
+                acknowledged_gaps,
+                checked_criteria,
+            } = params(p)?;
+            ok(m.work_accept(&id, force, acknowledged_gaps, checked_criteria)
+                .await?)
+        }
+        "work.unaccept" => {
+            let IdParams { id } = params(p)?;
+            ok(m.work_unaccept(&id).await?)
+        }
+        "work.later" => {
+            #[derive(Deserialize)]
+            struct P {
+                id: String,
+                until: Option<chrono::DateTime<chrono::Utc>>,
+            }
+            let P { id, until } = params(p)?;
+            ok(m.work_later(&id, until)?)
+        }
+        "work.bring_back" => {
+            let IdParams { id } = params(p)?;
+            ok(m.work_bring_back(&id)?)
+        }
+        "work.dismiss" => {
+            let IdParams { id } = params(p)?;
+            ok(m.work_dismiss(&id)?)
+        }
+        "work.result" => {
+            #[derive(Deserialize)]
+            struct P {
+                id: String,
+                #[serde(default)]
+                turn_id: Option<String>,
+            }
+            let P { id, turn_id } = params(p)?;
+            ok(m.work_result(&id, turn_id.as_deref()).await?)
+        }
+        "work.result_from_last_turn" => {
+            let IdParams { id } = params(p)?;
+            ok(m.work_result_from_last_turn(&id).await?)
+        }
+        "work.recap" => {
+            #[derive(Deserialize)]
+            struct P {
+                since: chrono::DateTime<chrono::Utc>,
+            }
+            let P { since } = params(p)?;
+            ok(m.work_recap(since)?)
+        }
+        "work.set_criterion" => {
+            #[derive(Deserialize)]
+            struct P {
+                id: String,
+                turn_id: String,
+                index: u32,
+                checked: bool,
+            }
+            let P {
+                id,
+                turn_id,
+                index,
+                checked,
+            } = params(p)?;
+            ok(m.work_set_criterion(&id, &turn_id, index, checked)?)
+        }
+        "work.set_critic" => {
+            #[derive(Deserialize)]
+            struct P {
+                id: String,
+                enabled: bool,
+                #[serde(default)]
+                provider: Option<ProviderKind>,
+                #[serde(default)]
+                model: Option<String>,
+            }
+            let P {
+                id,
+                enabled,
+                provider,
+                model,
+            } = params(p)?;
+            ok(m.work_set_critic(&id, enabled, provider, model)?)
+        }
+        // The Airlock. Staging is for `aura airlock exec|hook|remote-helper`
+        // on this computer: paired devices and session tokens never reach it
+        // (see `authorize`).
+        "airlock.stage" => ok(m.airlock_stage(params(p)?).await?),
+        "airlock.list" => ok(m.airlock_list(params(p)?)?),
+        "airlock.get" => {
+            let IdParams { id } = params(p)?;
+            ok(m.airlock_get(&id)?)
+        }
+        // Running an agent's push or pull request is the user's call: only
+        // Aura's own window (or a paired device, see `remote_dispatch`), never
+        // a connection with just the token from daemon.json, which an agent
+        // can read.
+        "airlock.confirm" => {
+            if !window.load(std::sync::atomic::Ordering::SeqCst) {
+                return Err(DispatchError {
+                    code: ERR_FORBIDDEN,
+                    message: "only Aura's window may confirm an airlock action; if Aura did not start this daemon, restart it from the app".into(),
+                    data: Some(json!({"code": "not_window"})),
+                });
+            }
+            airlock_confirm(m, p).await
+        }
+        "airlock.decline" => {
+            #[derive(Deserialize)]
+            struct P {
+                id: String,
+                #[serde(default)]
+                note: Option<String>,
+            }
+            let P { id, note } = params(p)?;
+            ok(m.airlock_decline(&id, note).await?)
+        }
+        "airlock.restage" => {
+            let IdParams { id } = params(p)?;
+            ok(m.airlock_restage(&id).await?)
+        }
+        "envelope.list" => ok(m.envelope_list()?),
+        "envelope.get" => {
+            #[derive(Deserialize)]
+            struct P {
+                scope: EnvelopeScope,
+            }
+            let P { scope } = params(p)?;
+            ok(m.envelope_get(&scope)?)
+        }
+        "envelope.set" => {
+            #[derive(Deserialize)]
+            struct P {
+                scope: EnvelopeScope,
+                #[serde(default, deserialize_with = "present")]
+                cap_usd: CapChange,
+                #[serde(default, deserialize_with = "present")]
+                cap_minutes: CapChange,
+            }
+            let P {
+                scope,
+                cap_usd,
+                cap_minutes,
+            } = params(p)?;
+            ok(m.envelope_set(scope, cap_usd, cap_minutes).await?)
+        }
+        "envelope.raise" => ok(m.envelope_raise(params(p)?).await?),
+        "collision.list" => {
+            #[derive(Deserialize)]
+            struct P {
+                #[serde(default)]
+                repo_root: Option<String>,
+                #[serde(default)]
+                session_id: Option<String>,
+            }
+            let P {
+                repo_root,
+                session_id,
+            } = params(p)?;
+            ok(m.collision_list(repo_root.as_deref(), session_id.as_deref())?)
+        }
+        "collision.refresh" => {
+            #[derive(Deserialize)]
+            struct P {
+                repo_root: String,
+            }
+            let P { repo_root } = params(p)?;
+            ok(m.collision_refresh(&repo_root).await?)
+        }
+        // Pull request state is reported by mods, through the mod host
+        // (`aura.sessions.reportPr` / `clearPr`, permission `work: ["pr"]`).
+        "work.report_pr" | "work.clear_pr" => Err(DispatchError {
+            code: ERR_FORBIDDEN,
+            message: format!(
+                "{} is for mods: call aura.sessions.reportPr / clearPr from a mod with the `work: [\"pr\"]` permission",
+                req.method
+            ),
+            data: None,
+        }),
         "session.set_archived" => {
             #[derive(Deserialize)]
             struct P {

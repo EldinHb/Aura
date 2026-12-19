@@ -6,7 +6,7 @@
 /* The title never truncates: when narrow, the timestamp and refresh wrap below it. */
 .prs-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 4px 12px; min-width: 0; margin: 0 0 10px; }
 .prs-head h4 { flex: 1 0 auto; margin: 0; white-space: nowrap; }
-.prs-head-meta { flex: none; margin-left: auto; display: flex; align-items: center; gap: 8px; font-size: var(--fs-label-s); color: var(--fg-muted); }
+.prs-head-meta { flex: 0 1 auto; min-width: 0; margin-left: auto; display: flex; flex-wrap: wrap; justify-content: flex-end; align-items: center; gap: 4px 8px; font-size: var(--fs-label-s); color: var(--fg-muted); }
 .prs-refresh { min-height: 24px; padding: 0 8px; }
 .prs-note { margin: 0 0 8px; min-width: 0; font-size: var(--fs-label-m); overflow-wrap: anywhere; }
 

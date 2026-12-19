@@ -13,7 +13,15 @@ import type {
   ProviderInfo,
   ProviderKind,
   SearchHit,
+  AirlockAction,
+  AirlockStatus,
+  Collision,
+  Envelope,
+  EnvelopeRaise,
+  EnvelopeScope,
+  Recap,
   Session,
+  TurnResult,
   SystemPrompts,
   AgentFile,
   AgentFileSaved,
@@ -75,6 +83,12 @@ export class RpcError extends Error {
   constructor(message: string, public code: number, public data?: unknown) {
     super(message);
   }
+}
+
+/** The stable code a daemon error carries in `data.code` (`pending_open`, `needs_force`, …), if any. */
+export function errorCode(e: unknown): string | null {
+  const data = e instanceof RpcError ? e.data : null;
+  return data && typeof data === "object" && typeof (data as { code?: unknown }).code === "string" ? (data as { code: string }).code : null;
 }
 
 export class RpcClient {
@@ -464,9 +478,85 @@ export class RpcClient {
   setPinned(id: string, pinned: boolean) {
     return this.call<Session>("session.set_pinned", { id, pinned });
   }
+  /** Mark the session unread again (`m`): it shows as news until opened. */
+  markUnread(id: string) {
+    return this.call<Session>("session.mark_unread", { id });
+  }
   /** The user opened the session: clear what it wanted them to see (`Session.attention`). */
   markSeen(id: string) {
     return this.call<Session>("session.mark_seen", { id });
+  }
+  /**
+   * Accept the session's work (`work.accept`). `force` accepts over a blocker (never over something
+   * pending); `acknowledged_gaps` are the Proof gap kinds the user accepted with, `checked_criteria`
+   * the criteria they ticked.
+   */
+  workAccept(id: string, opts: { force?: boolean; acknowledged_gaps?: string[]; checked_criteria?: number[] } = {}) {
+    return this.call<Session>("work.accept", { id, force: !!opts.force, acknowledged_gaps: opts.acknowledged_gaps ?? [], checked_criteria: opts.checked_criteria ?? [] });
+  }
+  /** Tick or untick criterion `index` of a turn's result; returns the updated result. */
+  workSetCriterion(id: string, turn_id: string, index: number, checked: boolean) {
+    return this.call<TurnResult>("work.set_criterion", { id, turn_id, index, checked });
+  }
+  /** Turn the session's critic on or off (Proof v1); `model` null uses the setting `proof.critic_model`. */
+  workSetCritic(id: string, enabled: boolean, provider: ProviderKind | null = null, model: string | null = null) {
+    return this.call<Session>("work.set_critic", { id, enabled, provider, model });
+  }
+  /** Review what is there: the last completed turn's result becomes the one to review (after an envelope stopped it, say). */
+  workResultFromLastTurn(id: string) {
+    return this.call<Session>("work.result_from_last_turn", { id });
+  }
+  /** Undo the user's Accept: the result is back in Ready for review. */
+  workUnaccept(id: string) {
+    return this.call<Session>("work.unaccept", { id });
+  }
+  /** Park the session until `until` (RFC 3339), or until brought back when null. */
+  workLater(id: string, until: string | null) {
+    return this.call<Session>("work.later", { id, until });
+  }
+  workBringBack(id: string) {
+    return this.call<Session>("work.bring_back", { id });
+  }
+  /** Clear the blocker (a failed turn, a crash, …) that holds the session in Needs you. */
+  workDismiss(id: string) {
+    return this.call<Session>("work.dismiss", { id });
+  }
+  /** The full Result card of a turn: the latest result's when `turn_id` is absent. */
+  workResult(id: string, turn_id?: string) {
+    return this.call<TurnResult>("work.result", turn_id ? { id, turn_id } : { id });
+  }
+  /** What happened to the leaders since `since` (RFC 3339), the latest change per session. */
+  workRecap(since: string) {
+    return this.call<Recap>("work.recap", { since });
+  }
+  /** Staged and decided external actions (the Airlock), by session, leader or status. */
+  airlockList(filter: { session_id?: string; leader_id?: string; status?: AirlockStatus } = {}) {
+    return this.call<AirlockAction[]>("airlock.list", filter);
+  }
+  /** Run a staged action as it was staged: `fingerprint` must still match (else `stale`). Aura's window only. */
+  airlockConfirm(id: string, fingerprint: string) {
+    return this.call<AirlockAction>("airlock.confirm", { id, fingerprint });
+  }
+  airlockDecline(id: string, note: string | null) {
+    return this.call<AirlockAction>("airlock.decline", { id, note });
+  }
+  /** Stage a stale action again from its argv: a new card. */
+  airlockRestage(id: string) {
+    return this.call<AirlockAction>("airlock.restage", { id });
+  }
+  envelopeList() {
+    return this.call<Envelope[]>("envelope.list", {});
+  }
+  /** Set the caps of `scope`; null clears a cap, absent leaves it. */
+  envelopeSet(scope: EnvelopeScope, caps: { cap_usd?: number | null; cap_minutes?: number | null }) {
+    return this.call<Envelope | null>("envelope.set", { scope, ...caps });
+  }
+  /** Raise a reached envelope and, with `resume`, continue the sessions it stopped. */
+  envelopeRaise(raise: EnvelopeRaise) {
+    return this.call<Envelope>("envelope.raise", raise);
+  }
+  collisionList(filter: { repo_root?: string; session_id?: string } = {}) {
+    return this.call<Collision[]>("collision.list", filter);
   }
   setArchived(id: string, archived: boolean) {
     return this.call<Session>("session.set_archived", { id, archived });

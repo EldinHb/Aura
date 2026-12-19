@@ -13,6 +13,8 @@ import { useGroups } from "../../state/groups";
 import { ModSettingsTab, ModsSettings, useModSettingsTabs } from "../../mods/ModsSettings";
 import { MAX_SOUND_FILE, SOUND_CHOICES, playSound } from "../../lib/sound";
 import { AcpApprovals } from "./AcpApprovals";
+import { WorkSettingsSection } from "./WorkSettingsSection";
+import { AirlockSettingsTab, ReviewSettingsTab } from "./WorkSettingsTabs";
 import { SpecialistsTab } from "./SpecialistsTab";
 import { RemoteTab } from "./RemoteTab";
 import { AutonomyPicker } from "../AutonomyPicker";
@@ -26,8 +28,8 @@ import { openApprovalPrompt } from "../../mods/ApprovalDialog";
 import { UsageSettingsTab } from "../../features/usage/UsageSettingsTab";
 import { TemplatesTab } from "../../features/templates/TemplatesTab";
 
-type CoreTab = "general" | "keymap" | "providers" | "prompts" | "orchestrators" | "specialists" | "groups" | "templates" | "usage" | "remote" | "mods";
-const CORE_TABS: CoreTab[] = ["general", "keymap", "providers", "prompts", "orchestrators", "specialists", "groups", "templates", "usage", "remote", "mods"];
+type CoreTab = "general" | "keymap" | "providers" | "prompts" | "orchestrators" | "specialists" | "groups" | "templates" | "review" | "airlock" | "usage" | "remote" | "mods";
+const CORE_TABS: CoreTab[] = ["general", "keymap", "providers", "prompts", "orchestrators", "specialists", "groups", "templates", "review", "airlock", "usage", "remote", "mods"];
 /** A core tab, or a mod's ("<modId>:<id>"). */
 type Tab = string;
 
@@ -79,6 +81,8 @@ export function SettingsDialog({ tab: initial }: { tab?: Tab }) {
         {tab === "specialists" && <SpecialistsTab />}
         {tab === "groups" && <GroupsTab />}
         {tab === "templates" && <TemplatesTab />}
+        {tab === "review" && <ReviewSettingsTab />}
+        {tab === "airlock" && <AirlockSettingsTab />}
         {tab === "usage" && <UsageSettingsTab />}
         {tab === "remote" && <RemoteTab />}
         {tab === "mods" && <ModsSettings />}
@@ -329,6 +333,7 @@ function GeneralTab() {
       </div>
       <IdleAgentsField />
       <WaitingSoundField />
+      <WorkSettingsSection />
       <div className="field">
         <label>Default directory</label>
         <input type="text" value={settings.defaultCwd} placeholder="~/Projects" onChange={(e) => set("defaultCwd", e.target.value)} />

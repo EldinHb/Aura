@@ -49,12 +49,13 @@ it("scopes the list, ⌘-numbers and tab badges to the active workspace; ⌘K st
   expect(selectListedSessions(st).map((s) => s.id)).toEqual(["c", "cw", "b", "a", "d", "run"]);
 });
 
-it("names the workspace, and sums what waits on the user in the others, scheduled runs left out", () => {
+it("names the workspace, and counts the leaders that wait on the user's move in the others, scheduled runs left out", () => {
   render(<Sidebar />);
   expect(screen.getByRole("button", { name: "Workspace: Aura client work. Switch workspace" })).toBeTruthy();
   const others = document.querySelector<HTMLElement>(".workspace-others")!;
-  expect(others.title).toBe("Other workspaces: 3 waiting on you");
-  expect(others.querySelector(".badge")?.textContent).toBe("3");
+  // One leader (c, with its worker) needs the user: Needs you + Ready for review, by leader.
+  expect(others.title).toBe("Other workspaces: 1 needs you or is ready for review");
+  expect(others.querySelector(".badge")?.textContent).toBe("1");
   expect(others.querySelector(".attention.waiting")).not.toBeNull();
 });
 
@@ -67,9 +68,9 @@ it("switches workspace from the menu by keyboard, clears the filter and comes ba
   const options = [...list.querySelectorAll('[role="option"]')];
   expect(options.map((o) => o.textContent)).toEqual([expect.stringContaining("Aura client work"), expect.stringContaining("Research"), expect.stringContaining("New workspace…")]);
   expect(options[0].getAttribute("aria-selected")).toBe("true");
-  // Research holds two leaders (its run is not counted), and waits on the user.
+  // Research holds two leaders (its run is not counted); one of them needs the user.
   expect(options[1].querySelector(".count")?.textContent).toBe("2");
-  expect(options[1].querySelector(".badge")?.textContent).toBe("3");
+  expect(options[1].querySelector(".badge")?.textContent).toBe("1");
   const input = screen.getByRole("textbox", { name: "Filter workspaces" });
   fireEvent.keyDown(input, { key: "ArrowDown" });
   fireEvent.keyDown(input, { key: "Enter" });

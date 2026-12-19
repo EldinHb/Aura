@@ -32,7 +32,7 @@ describe("session categories", () => {
     expect(categoryOf(session("a", { status: "error" }))).toBe("idle");
   });
 
-  it("lists the Sessions tab as waiting, working, idle — empty ones left out", () => {
+  it("lists the Sessions tab of an old daemon as needs you, working, idle — empty ones left out", () => {
     useStore.getState().setSessions([
       session("idle1"),
       session("busy", { status: "running" }),
@@ -41,7 +41,7 @@ describe("session categories", () => {
     ]);
     const sections = selectSessionSections(useStore.getState());
     expect(sections.map(([k, list]) => [k.slice(STATE_SECTION.length), list.map((s) => s.id)])).toEqual([
-      ["waiting", ["asks"]],
+      ["needs_you", ["asks"]],
       ["working", ["busy"]],
       ["idle", ["idle1", "idle2"]],
     ]);
@@ -60,7 +60,7 @@ describe("session categories", () => {
     // A worker that waits on the user, at any depth, puts its leader in Waiting for you.
     useStore.getState().upsertSession(session("sub", { orchestrator_id: "w1", orchestrator: true }));
     useStore.getState().upsertSession(session("deep", { orchestrator_id: "sub", status: "waiting_input" }));
-    expect(sections()).toEqual({ waiting: ["lead"], idle: ["idle"] });
+    expect(sections()).toEqual({ needs_you: ["lead"], idle: ["idle"] });
   });
 
   it("rolls up needs you > working > idle", () => {
@@ -68,11 +68,11 @@ describe("session categories", () => {
     const lead = session("lead");
     expect(rollupOf(lead, sessions([lead, session("w", { orchestrator_id: "lead" })]))).toBe("idle");
     expect(rollupOf(lead, sessions([lead, session("w", { orchestrator_id: "lead", status: "running" })]))).toBe("working");
-    expect(rollupOf(lead, sessions([lead, session("w", { orchestrator_id: "lead", status: "running" }), session("x", { orchestrator_id: "lead", pending_count: 1 })]))).toBe("waiting");
-    expect(rollupOf(lead, sessions([lead, session("w", { orchestrator_id: "lead", attention: "waiting" })]))).toBe("waiting");
+    expect(rollupOf(lead, sessions([lead, session("w", { orchestrator_id: "lead", status: "running" }), session("x", { orchestrator_id: "lead", pending_count: 1 })]))).toBe("needs_you");
+    expect(rollupOf(lead, sessions([lead, session("w", { orchestrator_id: "lead", attention: "waiting" })]))).toBe("needs_you");
     expect(rollupOf(lead, sessions([lead, session("w", { orchestrator_id: "lead", attention: "failed" })]))).toBe("idle");
     // The leader's own news counts, as before.
-    expect(rollupOf(session("lead", { attention: "done" }), sessions([lead]))).toBe("waiting");
+    expect(rollupOf(session("lead", { attention: "done" }), sessions([lead]))).toBe("needs_you");
     // An archived worker does not count.
     expect(rollupOf(lead, sessions([lead, session("w", { orchestrator_id: "lead", status: "running", archived: true })]))).toBe("idle");
   });

@@ -153,6 +153,47 @@ pub enum Event {
     TemplatesChanged {
         templates: Vec<crate::templates::SessionTemplate>,
     },
+    /// A session's work state changed, or its reason kind changed within
+    /// `needs_you`. Not part of the history: kept 30 days in the work log
+    /// (see `work.recap`). The session's row arrives as `SessionUpdated`.
+    WorkChanged {
+        session_id: SessionId,
+        /// The top of the session's tree: itself for a leader.
+        leader_id: SessionId,
+        from: WorkState,
+        to: WorkState,
+        reason: WorkReason,
+        at: chrono::DateTime<chrono::Utc>,
+        /// The desktop shows an OS notification for it (subject to the
+        /// user's `notify.*` settings).
+        notify: bool,
+        /// What clicking the notification opens; set when `notify` is.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        target: Option<WorkTarget>,
+    },
+    /// An Airlock action was staged, or its status or receipt changed. Not
+    /// part of the history (see `airlock.list`).
+    AirlockChanged {
+        action: crate::airlock::AirlockAction,
+    },
+    /// An envelope changed state (ok → wrap-up → reached), its cap changed,
+    /// or its usage moved by 5 % or more. Not part of the history.
+    EnvelopeChanged {
+        envelope: Envelope,
+    },
+    /// A repository's collisions were recomputed and differ: the whole set
+    /// for `repo_root`. Not part of the history.
+    CollisionsChanged {
+        repo_root: String,
+        collisions: Vec<crate::collisions::Collision>,
+    },
+    /// A turn's result changed after it was set (the critic finished, a
+    /// criterion was ticked): fetch `work.result` again. Not part of the history.
+    ResultUpdated {
+        session_id: SessionId,
+        turn_id: String,
+    },
 }
 
 impl Event {
@@ -177,12 +218,20 @@ impl Event {
             | Event::ProcessExited { session_id, .. }
             | Event::SettingChanged { session_id, .. }
             | Event::NoticesCleared { session_id }
-            | Event::FeatureUpdated { session_id, .. } => session_id,
+            | Event::FeatureUpdated { session_id, .. }
+            | Event::WorkChanged { session_id, .. }
+            | Event::ResultUpdated { session_id, .. } => session_id,
+            Event::AirlockChanged { action } => &action.session_id,
+            Event::EnvelopeChanged { envelope } => match &envelope.scope {
+                EnvelopeScope::Session { session_id } => session_id,
+                EnvelopeScope::Feature { owner_id } => owner_id,
+            },
             Event::ResumePlansChanged {}
             | Event::SpecialistSuggestionsUpdated { .. }
             | Event::WorkspacesChanged { .. }
             | Event::UsageReport { .. }
-            | Event::TemplatesChanged { .. } => "",
+            | Event::TemplatesChanged { .. }
+            | Event::CollisionsChanged { .. } => "",
         }
     }
 
@@ -202,6 +251,11 @@ impl Event {
                 | Event::WorkspacesChanged { .. }
                 | Event::UsageReport { .. }
                 | Event::TemplatesChanged { .. }
+                | Event::WorkChanged { .. }
+                | Event::AirlockChanged { .. }
+                | Event::EnvelopeChanged { .. }
+                | Event::CollisionsChanged { .. }
+                | Event::ResultUpdated { .. }
         )
     }
 }

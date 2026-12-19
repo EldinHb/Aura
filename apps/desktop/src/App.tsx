@@ -17,6 +17,7 @@ import { computerEntries, slots } from "./mods/registry";
 import "./mods/mods.css";
 import { useEffect } from "react";
 import { useStore, selectSelected } from "./state/store";
+import { selectNeedsYouCount } from "./state/workQueue";
 import { inboxCount, quietReportTurn, useInboxCount, useMarkViewedSeen } from "./state/attention";
 import { discoverDaemon, isTauri, windowClient, type ConnInfo } from "./lib/connection";
 import { DaemonLink, connectWindow } from "./lib/daemonLink";
@@ -42,6 +43,16 @@ import clsx from "clsx";
 import type { Event } from "./gen";
 import { LOCAL, computerName, useComputers, configureSync, follow, setBackgroundNotifier, startComputers, trackSessions, unfollow } from "./state/computers";
 import { registerComputerCommands } from "./commands/computers";
+import { registerWorkCommands } from "./commands/work";
+import { QueuePill } from "./views/work/QueuePill";
+import { Desk, deskHasItems, openDesk } from "./views/work/Desk";
+import { Handover } from "./views/work/Handover";
+import { useWorkSettingsSync } from "./state/workSettings";
+import { useWorkViewsSync } from "./state/workViews";
+import { useElsewhereSync } from "./state/elsewhere";
+import { useComeback, useRecap } from "./state/recap";
+import { startWorkNotifications } from "./state/workNotify";
+import { hasWorkState } from "./state/work";
 import { RemoteUnavailable } from "./components/RemoteUnavailable";
 
 const params = new URLSearchParams(location.search);
@@ -60,6 +71,14 @@ export default function App() {
   // Self-update: the main window checks, downloads and offers the restart.
   useUpdateChecks(windowMode !== "session");
   useMarkViewedSeen();
+  // notify.*, sound.ready, sidebar.jk_opens and the work.* settings, from this computer's daemon.
+  useWorkSettingsSync();
+  // Staged actions, envelopes and collisions of the computer shown.
+  useWorkViewsSync();
+  // The other connected computers' staged actions, for the Desk.
+  useElsewhereSync();
+  // The recap strip or the Handover screen after time away (main window only).
+  useComeback(windowMode !== "session");
   const inbox = useInboxCount();
   const connection = useStore((s) => s.connection);
   const connectionError = useStore((s) => s.connectionError);
@@ -73,8 +92,11 @@ export default function App() {
   const shownTabs = windowMode === "session" ? tabs.filter((t) => t.key === activeTab) : tabs;
   const modViewOpen = useStore((s) => s.modView !== null);
   const sidebarCollapsed = useStore((s) => s.sidebarCollapsed) || windowMode === "session";
-  const inspectorOpen = useStore((s) => s.inspectorOpen) && windowMode !== "session" && !modViewOpen;
+  // The Desk has a context column of its own.
+  const handover = useRecap((r) => r.shown?.kind === "handover");
+  const inspectorOpen = useStore((s) => s.inspectorOpen && !s.deskOpen) && !handover && windowMode !== "session" && !modViewOpen;
   const focus = useStore((s) => s.focus);
+  const deskOpen = useStore((s) => s.deskOpen);
   const fontSize = useStore((s) => s.settings.fontSize);
 
   useThemeLoader();
@@ -91,7 +113,8 @@ export default function App() {
     const offSchedules = registerScheduleCommands();
     const offUsage = registerUsageCommands();
     const offComputers = registerComputerCommands();
-    return () => { offCore(); offTabs(); offSchedules(); offUsage(); offComputers(); };
+    const offWork = registerWorkCommands();
+    return () => { offCore(); offTabs(); offSchedules(); offUsage(); offComputers(); offWork(); };
   }, []);
 
   // Connect + subscribe. The link moves the window to a new client when the
@@ -100,7 +123,14 @@ export default function App() {
     let cancelled = false;
     let unlisten: (() => void) | undefined;
     const st = useStore.getState;
-    configureSync({ initialSession, selectFirst: windowMode !== "session", onEvent: (ev) => void notifyIfNeeded(ev) });
+    // The Desk is home: once, after the first load, when something needs the user and the setting says so.
+    let started = false;
+    const onLoaded = () => {
+      if (started || windowMode === "session") return;
+      started = true;
+      if (st().settings.deskHome && deskHasItems()) openDesk();
+    };
+    configureSync({ initialSession, selectFirst: windowMode !== "session", onEvent: (ev) => void notifyIfNeeded(ev), onLoaded });
     const link = new DaemonLink<RpcClient>({
       // Says the window secret on every (re)connection (see windowClient).
       makeClient: windowClient,
@@ -158,6 +188,9 @@ export default function App() {
     };
   }, []);
 
+  // Work changes: OS notifications with a click target, sounds, the cleanup offer after a merge (main window only).
+  useEffect(() => (windowMode === "session" ? undefined : startWorkNotifications(openDesk)), []);
+
   // Remote computers: connected in the background, shown on switching (main window only).
   useEffect(() => {
     if (!isTauri() || windowMode === "session") return;
@@ -185,16 +218,18 @@ export default function App() {
     if (selectedId) useStore.getState().loadTranscript(selectedId);
   }, [selectedId, connection, client]);
 
-  // The Dock badge (the title in a browser) counts what the inbox lists, like the top bar.
-  // The main window owns the badge.
+  // The Dock badge (the title in a browser) counts the leaders that need the user; against a
+  // daemon from before work states, what the inbox lists. The main window owns the badge.
+  const needsYou = useStore(selectNeedsYouCount);
+  const badge = needsYou ?? inbox;
   useEffect(() => {
     if (!isTauri()) {
-      document.title = inbox > 0 ? `(${inbox}) Aura` : "Aura";
+      document.title = badge > 0 ? `(${badge}) Aura` : "Aura";
       return;
     }
     if (windowMode === "session") return;
-    import("@tauri-apps/api/core").then(({ invoke }) => invoke("set_badge", { count: inbox })).catch(() => {});
-  }, [inbox]);
+    import("@tauri-apps/api/core").then(({ invoke }) => invoke("set_badge", { count: badge })).catch(() => {});
+  }, [badge]);
 
   // Global summon from the tray hotkey opens the inbox when something waits. The
   // hotkey brings up the main window, so only the main window answers it.
@@ -229,6 +264,9 @@ export default function App() {
         <div className={clsx("region main", (focus === "main" || focus === "composer") && "focused")} data-region="main" tabIndex={-1}>
           {windowMode !== "session" && <MainTabs />}
           {windowMode !== "session" && <ResumeBanner />}
+          {windowMode !== "session" && <QueuePill />}
+          {deskOpen && windowMode !== "session" && <Desk />}
+          {windowMode !== "session" && <Handover />}
           {shownTabs.map((tab) => (
             <TabPane key={tab.key} tabKey={tab.key} active={tab.key === activeTab}>
               <TabContent tab={tab} active={tab.key === activeTab} />
@@ -290,10 +328,15 @@ function SessionPane({ sessionId }: { sessionId: string }) {
 }
 
 let lastNotified = 0;
+/**
+ * Notifications from a daemon from before work states: approvals, questions and finished
+ * turns. A daemon with work states says what to notify itself (see state/workNotify.ts).
+ */
 async function notifyIfNeeded(ev: Event) {
   const st = useStore.getState();
   if (!st.settings.notifications) return;
   if (ev.type !== "approval_requested" && ev.type !== "user_input_requested" && ev.type !== "turn_completed") return;
+  if (st.sessions[ev.session_id] && hasWorkState(st.sessions[ev.session_id])) return;
   if (ev.type === "turn_completed" && ev.turn.status !== "completed") return;
   const focused = document.hasFocus();
   if (focused && ev.type === "turn_completed") return;

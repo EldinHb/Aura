@@ -10,7 +10,8 @@
  * broken at its oldest session, which becomes a root. Archived sessions stay
  * in the structure; showing or counting them is the caller's choice.
  */
-import type { Session } from "../gen";
+import type { Session, WorkState } from "../gen";
+import { fallbackWorkState } from "./work";
 
 export type SessionCategory = "waiting" | "working" | "idle";
 
@@ -26,8 +27,8 @@ export type Forest = {
   leaderOf: (s: Session) => Session;
   /** The scheduled task `s` is a run of, or a worker of a run of: its own provenance (`scheduled_task_id`, `scheduled_run`) first, then its ancestors'. */
   scheduledTaskOf: (s: Session) => string | null;
-  /** The state a leader's row is sectioned by (see `rollupOf` in the store). */
-  rollupOf: (leader: Session) => SessionCategory;
+  /** The work state a leader's row is sectioned by (see `rollupOf` in the store). */
+  rollupOf: (leader: Session) => WorkState;
 };
 
 const forests = new WeakMap<Record<string, Session>, Forest>();
@@ -122,13 +123,19 @@ export function forestOf(sessions: Record<string, Session>): Forest {
     live.set(id, out);
     return out;
   };
-  const rollups = new Map<string, SessionCategory>();
-  const rollupOf = (leader: Session): SessionCategory => {
+  const rollups = new Map<string, WorkState>();
+  // The daemon rolls the tree up into the leader's work state; an old daemon's
+  // sessions have none, and the tree's runtime state stands in for it.
+  const rollupOf = (leader: Session): WorkState => {
     const known = rollups.get(leader.id);
     if (known) return known;
+    if (leader.work_state !== undefined) {
+      rollups.set(leader.id, leader.work_state);
+      return leader.work_state;
+    }
     const tree = liveDescendantsOf(leader.id);
-    const r: SessionCategory = categoryOf(leader) === "waiting" || tree.some(waitsOnUser) ? "waiting"
-      : leader.status === "running" || tree.some((w) => w.status === "running") ? "working" : "idle";
+    const r = fallbackWorkState(categoryOf(leader) === "waiting" || tree.some(waitsOnUser) ? "waiting"
+      : leader.status === "running" || tree.some((w) => w.status === "running") ? "working" : "idle");
     rollups.set(leader.id, r);
     return r;
   };

@@ -111,6 +111,8 @@ impl Parser {
                 ended_at: None,
                 usage: None,
                 error: None,
+                stop_reason: None,
+                iteration: None,
             };
             self.current_turn = Some(turn.clone());
             self.interrupt_requested = false;
@@ -866,6 +868,8 @@ impl Parser {
             ended_at: None,
             usage: None,
             error: None,
+            stop_reason: None,
+            iteration: None,
         });
         turn.status = status;
         turn.ended_at = Some(aura_core::now());

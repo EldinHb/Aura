@@ -197,6 +197,27 @@ describe("PrPoller", () => {
     expect(t.reads()).toEqual([1, 1]);
   });
 
+  it("reads a PR Aura knows open with nobody looking, and reports it until it merges", async () => {
+    const fact = (state: "open" | "merged") => ({ url: URL1, repo: "acme/api", number: 1, title: "A change", state, checks: "none", checks_passed: 0,
+      checks_total: 0, review: "none", mergeable: true, merge_queued: false, head_sha: null, merge_commit: null, source: "", checked_at: "" }) as any;
+    t.host.state.sessions[0] = { ...t.host.state.sessions[0], prs: [fact("open")] };
+    await t.poller.tick();
+    expect(t.reads()).toEqual([1]);
+    expect(t.host.record.prs).toMatchObject([{ id: "lead", pr: { url: URL1, state: "open", mergeable: true, checked_at: "2026-11-27T10:00:00.000Z" } }]);
+    // Merged on GitHub: reported once more, with its merge commit, and not read again.
+    t.fake.state.nodes[1] = { ...prNode({ number: 1, state: "MERGED" }), mergeCommit: { oid: "m1" } };
+    t.advance(POLL_MS);
+    await t.poller.tick();
+    expect(t.host.record.prs).toMatchObject([{ id: "lead", pr: { state: "merged", merge_commit: "m1" } }]);
+    t.host.state.sessions[0] = { ...t.host.state.sessions[0], prs: [fact("merged")] };
+    t.advance(POLL_MS);
+    await t.poller.tick();
+    expect(t.reads()).toEqual([1, 1]);
+    // Unlinking it tells Aura too.
+    await t.host.call("links.remove", { sessionId: "lead", url: URL1 });
+    expect(t.host.record.prs).toEqual([]);
+  });
+
   it("leaves GitHub alone while blocked, keeping the last data with the reason", async () => {
     await t.watch();
     t.fake.state.blocked = "GitHub login expired.";

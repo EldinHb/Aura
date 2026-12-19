@@ -1381,6 +1381,21 @@ impl Manager {
         }
     }
 
+    /// Whether Aura sent the session a message (a report or a note) whose
+    /// turn has not started yet, or reports wait to go out to it, or it is
+    /// a worker sent a message that has not started its turn.
+    pub(super) fn aura_in_flight(&self, id: &str) -> bool {
+        let st = self.inner.orchestration.lock();
+        st.delivering.contains(id)
+            || st.dispatched.contains(id)
+            || st.queued.get(id).is_some_and(|q| !q.is_empty())
+    }
+
+    /// Whether the turn about to start was claimed by a message from Aura.
+    pub(super) fn delivering_to(&self, id: &str) -> bool {
+        self.inner.orchestration.lock().delivering.contains(id)
+    }
+
     /// Whether the session's current turn answers a note.
     pub(super) fn is_answering(&self, id: &str) -> bool {
         self.inner.orchestration.lock().answering.contains_key(id)
@@ -1835,7 +1850,7 @@ impl Manager {
             return Ok(false);
         }
         let result = self
-            .send(
+            .send_from_aura(
                 id,
                 Input {
                     text,
@@ -2015,7 +2030,7 @@ impl Manager {
                 Delivery::Note(n) => n.text.clone(),
             };
             let Err(e) = me
-                .send(
+                .send_from_aura(
                     &id,
                     Input {
                         text,

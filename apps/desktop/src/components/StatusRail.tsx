@@ -10,8 +10,6 @@ import { focusRegionEl, setFocus } from "../commands/core";
 /** Rows a rail block shows before "+ N more". */
 const CAP = 5;
 const SCHEDULED_CAP = 3;
-/** The Elsewhere Idle block is folded by default; unfolding it is remembered here. */
-const IDLE_OPEN_KEY = "aura.rail-idle-open.v1";
 
 /** Move the keyboard into the rail, onto its first row. False when the rail has none. */
 export function focusRail(): boolean {
@@ -94,7 +92,7 @@ function openRow(row: RailRow) {
 
 /**
  * The status rail, pinned under the session list: what needs the user and
- * what is idle in the other workspaces (Elsewhere, hidden while there is one
+ * what is ready for review in the other workspaces (Elsewhere, hidden while there is one
  * workspace), and the scheduled runs that work or wait, from every workspace.
  */
 export function StatusRail() {
@@ -107,24 +105,9 @@ export function StatusRail() {
   const scheduled = useMemo(() => selectScheduledRail({ ...useStore.getState(), sessions, workspaces }, viewedId), [sessions, workspaces, viewedId]);
   const [focused, setFocused] = useState(false);
   const [needsOpen, setNeedsOpen] = useState(false);
-  const [idleOpen, setIdleOpenState] = useState(() => {
-    try {
-      return localStorage.getItem(IDLE_OPEN_KEY) === "1";
-    } catch {
-      return false;
-    }
-  });
-  const [idleAll, setIdleAll] = useState(false);
-  const setIdleOpen = (open: boolean) => {
-    setIdleOpenState(open);
-    try {
-      localStorage.setItem(IDLE_OPEN_KEY, open ? "1" : "0");
-    } catch {
-      /* ignore */
-    }
-  };
+  const [readyOpen, setReadyOpen] = useState(false);
   const needs = useStableOrder(rail?.needsYou ?? [], focused);
-  const idle = useStableOrder(rail?.idle ?? [], focused);
+  const ready = useStableOrder(rail?.ready ?? [], focused);
   const runs = useStableOrder(scheduled, focused);
   if (!rail && runs.length === 0) return null;
 
@@ -149,7 +132,7 @@ export function StatusRail() {
   };
 
   const shownNeeds = needsOpen ? needs : needs.slice(0, CAP);
-  const shownIdle = idleAll ? idle : idle.slice(0, CAP);
+  const shownReady = readyOpen ? ready : ready.slice(0, CAP);
   return (
     <div
       className="status-rail"
@@ -170,26 +153,11 @@ export function StatusRail() {
             <RailItem key={r.leader.id} row={r} label={r.leader.title} time={relTime(r.leader.last_activity)} showWorkspace onOpen={() => openRow(r)} />
           ))}
           <MoreToggle hidden={needs.length - CAP} open={needsOpen} onToggle={() => setNeedsOpen(!needsOpen)} />
-          {idle.length > 0 && (
-            <div className={clsx("section-heading", "rail-idle", !idleOpen && "folded")}>
-              <button
-                type="button"
-                className="section-title section-toggle"
-                data-rail-row
-                data-hint
-                aria-expanded={idleOpen}
-                aria-label={`Idle elsewhere, ${idle.length} ${idle.length === 1 ? "session" : "sessions"}. ${idleOpen ? "Hide" : "Show"} them`}
-                onClick={() => setIdleOpen(!idleOpen)}
-              >
-                <span className="section-chevron" aria-hidden />
-                <span className="section-label">Idle · {idle.length}</span>
-              </button>
-            </div>
-          )}
-          {idleOpen && shownIdle.map((r) => (
-            <RailItem key={r.leader.id} row={r} label={r.leader.title} time={relTime(r.leader.last_activity)} showWorkspace onOpen={() => openRow(r)} />
+          {ready.length > 0 && <div className="rail-subheading">Ready</div>}
+          {shownReady.map((r) => (
+            <RailItem key={r.leader.id} row={r} label={r.leader.title} time={relTime(r.leader.work_since ?? r.leader.last_activity)} showWorkspace onOpen={() => openRow(r)} />
           ))}
-          {idleOpen && <MoreToggle hidden={idle.length - CAP} open={idleAll} onToggle={() => setIdleAll(!idleAll)} />}
+          <MoreToggle hidden={ready.length - CAP} open={readyOpen} onToggle={() => setReadyOpen(!readyOpen)} />
         </div>
       )}
       {runs.length > 0 && (

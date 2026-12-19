@@ -27,6 +27,7 @@ pub struct StoredEvent {
 const SCHEDULED_TASKS: &str = "scheduled_tasks";
 const USAGE_RECORDS: &str = "usage_records";
 const SCHEDULED_RUNS: &str = "scheduled_runs";
+const WORK_LOG: &str = "work_log";
 
 /// Persistence boundary. Implemented by `aura-store` with SQLite; an in-memory
 /// implementation lives here for tests.
@@ -140,11 +141,76 @@ pub trait Store: Send + Sync {
             .map(|r| (r.session_id, r.orchestrator_id))
             .collect())
     }
+    /// Keep a work-state change (see [`crate::work`]).
+    fn append_work_log(&self, entry: &crate::work::WorkLogEntry) -> Result<()> {
+        self.save_feature_record(
+            WORK_LOG,
+            &format!(
+                "{:020}:{}:{}",
+                entry.at.timestamp_millis(),
+                entry.session_id,
+                crate::new_id()
+            ),
+            &serde_json::to_string(entry)?,
+        )
+    }
+    /// The work-state changes at or after `since`, oldest first.
+    fn work_log_since(&self, since: DateTime<Utc>) -> Result<Vec<crate::work::WorkLogEntry>> {
+        let mut out: Vec<crate::work::WorkLogEntry> = self
+            .feature_records(WORK_LOG)?
+            .into_iter()
+            .filter_map(|(_, json)| serde_json::from_str(&json).ok())
+            .filter(|e: &crate::work::WorkLogEntry| e.at >= since)
+            .collect();
+        out.sort_by_key(|e| e.at);
+        Ok(out)
+    }
+    /// Forget the work-state changes before `before`.
+    fn prune_work_log(&self, before: DateTime<Utc>) -> Result<()> {
+        for (key, json) in self.feature_records(WORK_LOG)? {
+            let old = serde_json::from_str::<crate::work::WorkLogEntry>(&json)
+                .map(|e| e.at < before)
+                .unwrap_or(true);
+            if old {
+                self.delete_feature_record(WORK_LOG, &key)?;
+            }
+        }
+        Ok(())
+    }
     fn upsert_session(&self, session: &Session) -> Result<()>;
     fn delete_session(&self, id: &str) -> Result<()>;
     fn list_sessions(&self) -> Result<Vec<Session>>;
     fn append_event(&self, session_id: &str, event: &Event) -> Result<u64>;
     fn events(&self, session_id: &str, after_seq: u64, limit: usize) -> Result<Vec<StoredEvent>>;
+    /// The session's latest stored event of `kind` (its `type`, e.g.
+    /// `turn_completed`), before `before_seq` when given. The default reads
+    /// the whole history; a real store looks it up from the end.
+    fn last_event(
+        &self,
+        session_id: &str,
+        kind: &str,
+        before_seq: Option<u64>,
+    ) -> Result<Option<StoredEvent>> {
+        let mut found = None;
+        let mut after = 0;
+        loop {
+            let page = self.events(session_id, after, 5000)?;
+            let Some(last) = page.last().map(|e| e.seq) else {
+                return Ok(found);
+            };
+            for e in page {
+                let fits = before_seq.is_none_or(|b| e.seq < b)
+                    && serde_json::to_value(&e.event)
+                        .ok()
+                        .and_then(|v| v.get("type").and_then(|t| t.as_str()).map(|t| t == kind))
+                        .unwrap_or(false);
+                if fits {
+                    found = Some(e);
+                }
+            }
+            after = last;
+        }
+    }
     fn search(&self, query: &str, limit: usize) -> Result<Vec<SearchHit>>;
     fn get_setting(&self, key: &str) -> Result<Option<String>>;
     fn set_setting(&self, key: &str, value: &str) -> Result<()>;

@@ -7,6 +7,7 @@ import { setPlanView, usePlanViews } from "../state/planView";
 import { closeWorkerThreads, openTeam, openWorkerThread } from "../state/workerThreads";
 import { folderOf, workersUnder } from "../lib/sessionFolder";
 import { openWorkspaceMenu } from "../components/WorkspaceSwitcher";
+import { actedOn, positionOf } from "../state/workQueue";
 import { confirmDeleteWorkspace } from "../components/dialogs/WorkspaceDialogs";
 
 function st() {
@@ -73,7 +74,9 @@ async function respondOldest(option: ApprovalOption) {
     st().openDialog({ kind: "confirm", title: "Edit input", message: "Use the approval card to edit the input (press e on the card).", onConfirm: () => {} });
     return;
   }
+  const from = positionOf(s.id);
   await client().respondApproval(s.id, a.id, { option, updated_input: null, message: null });
+  actedOn(s.id, from);
 }
 
 function visible() {

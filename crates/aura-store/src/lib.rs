@@ -196,6 +196,16 @@ const MIGRATIONS: &[&str] = &[
            + COALESCE(json_extract(t.usage, '$.cached_input_tokens'), 0) > 0
            OR COALESCE(json_extract(t.usage, '$.total_cost_usd'), 0) > 0);
     "#,
+    // v7: work-state changes, kept 30 days for the recap (see aura_core::work).
+    r#"
+    CREATE TABLE IF NOT EXISTS work_log (
+        session_id TEXT NOT NULL,
+        leader_id TEXT NOT NULL,
+        at_ms INTEGER NOT NULL,
+        json TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS work_log_at ON work_log(at_ms);
+    "#,
 ];
 
 pub struct SqliteStore {
@@ -374,6 +384,39 @@ impl Store for SqliteStore {
         )?;
         Ok(())
     }
+    fn append_work_log(&self, entry: &aura_core::work::WorkLogEntry) -> Result<()> {
+        self.conn.lock().execute(
+            "INSERT INTO work_log (session_id, leader_id, at_ms, json) VALUES (?1, ?2, ?3, ?4)",
+            params![
+                entry.session_id,
+                entry.leader_id,
+                entry.at.timestamp_millis(),
+                serde_json::to_string(entry)?
+            ],
+        )?;
+        Ok(())
+    }
+    fn work_log_since(&self, since: DateTime<Utc>) -> Result<Vec<aura_core::work::WorkLogEntry>> {
+        let conn = self.conn.lock();
+        let mut stmt = conn
+            .prepare_cached("SELECT json FROM work_log WHERE at_ms >= ?1 ORDER BY at_ms, rowid")?;
+        let rows = stmt.query_map(params![since.timestamp_millis()], |r| r.get::<_, String>(0))?;
+        let mut out = Vec::new();
+        for json in rows {
+            match serde_json::from_str(&json?) {
+                Ok(e) => out.push(e),
+                Err(e) => tracing::warn!("skipping unreadable work log entry: {e}"),
+            }
+        }
+        Ok(out)
+    }
+    fn prune_work_log(&self, before: DateTime<Utc>) -> Result<()> {
+        self.conn.lock().execute(
+            "DELETE FROM work_log WHERE at_ms < ?1",
+            params![before.timestamp_millis()],
+        )?;
+        Ok(())
+    }
     fn add_usage_record(&self, record: &UsageRecord) -> Result<()> {
         self.conn.lock().execute(
             "INSERT INTO usage_records (session_id, turn_id, at_ms, orchestrator_id, json) VALUES (?1, ?2, ?3, ?4, ?5)
@@ -532,6 +575,32 @@ impl Store for SqliteStore {
         Ok(seq as u64)
     }
 
+    fn last_event(
+        &self,
+        session_id: &str,
+        kind: &str,
+        before_seq: Option<u64>,
+    ) -> Result<Option<StoredEvent>> {
+        // From the end, through the (session_id, seq) key.
+        let before = before_seq.map_or(i64::MAX, |b| b as i64);
+        let conn = self.conn.lock();
+        let row = conn
+            .query_row(
+                "SELECT seq, ts, json FROM events WHERE session_id = ?1 AND seq < ?2 AND kind = ?3 ORDER BY seq DESC LIMIT 1",
+                params![session_id, before, kind],
+                |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?)),
+            )
+            .optional()?;
+        Ok(row.and_then(|(seq, ts, json)| {
+            serde_json::from_str::<Event>(&json)
+                .ok()
+                .map(|event| StoredEvent {
+                    seq: seq as u64,
+                    ts: parse_ts(&ts),
+                    event,
+                })
+        }))
+    }
     fn events(&self, session_id: &str, after_seq: u64, limit: usize) -> Result<Vec<StoredEvent>> {
         let conn = self.conn.lock();
         let mut stmt = conn.prepare(
@@ -648,6 +717,82 @@ mod tests {
     use super::*;
     use aura_core::{CreateSessionOpts, Item, ItemKind, ProviderKind, Turn, TurnStatus};
 
+    #[test]
+    fn the_last_event_of_a_kind_is_found_from_the_end() {
+        let store = SqliteStore::open_in_memory().unwrap();
+        let turn = |id: &str, status| Turn {
+            id: id.into(),
+            session_id: "s".into(),
+            status,
+            started_at: aura_core::now(),
+            ended_at: None,
+            usage: None,
+            error: None,
+            stop_reason: None,
+            iteration: None,
+        };
+        let mut seqs = vec![];
+        for id in ["t1", "t2", "t3"] {
+            for (status, started) in [(TurnStatus::Running, true), (TurnStatus::Completed, false)] {
+                let ev = if started {
+                    Event::TurnStarted {
+                        session_id: "s".into(),
+                        turn: turn(id, status),
+                    }
+                } else {
+                    Event::TurnCompleted {
+                        session_id: "s".into(),
+                        turn: turn(id, status),
+                    }
+                };
+                seqs.push(store.append_event("s", &ev).unwrap());
+            }
+        }
+        let last = store
+            .last_event("s", "turn_completed", None)
+            .unwrap()
+            .unwrap();
+        assert!(matches!(&last.event, Event::TurnCompleted { turn, .. } if turn.id == "t3"));
+        let start = store
+            .last_event("s", "turn_started", Some(last.seq))
+            .unwrap()
+            .unwrap();
+        assert_eq!(start.seq, seqs[4]);
+        assert!(store
+            .last_event("s", "turn_started", Some(seqs[0]))
+            .unwrap()
+            .is_none());
+        // The trait's own (scanning) answer is the same.
+        let mem = aura_core::MemoryStore::default();
+        for e in store.events("s", 0, 100).unwrap() {
+            mem.append_event("s", &e.event).unwrap();
+        }
+        let scanned = aura_core::Store::last_event(&mem, "s", "turn_completed", None)
+            .unwrap()
+            .unwrap();
+        assert!(matches!(&scanned.event, Event::TurnCompleted { turn, .. } if turn.id == "t3"));
+        // A history of exactly one page (5000 events), the turn the last of it.
+        let full = aura_core::MemoryStore::default();
+        for _ in 0..4999 {
+            full.append_event(
+                "s",
+                &Event::NoticesCleared {
+                    session_id: "s".into(),
+                },
+            )
+            .unwrap();
+        }
+        let last_turn = Event::TurnCompleted {
+            session_id: "s".into(),
+            turn: turn("last", TurnStatus::Completed),
+        };
+        full.append_event("s", &last_turn).unwrap();
+        let found = aura_core::Store::last_event(&full, "s", "turn_completed", None)
+            .unwrap()
+            .unwrap();
+        assert!(matches!(&found.event, Event::TurnCompleted { turn, .. } if turn.id == "last"));
+    }
+
     fn session(cwd: &str) -> Session {
         Session::new(&CreateSessionOpts {
             provider: ProviderKind::Terminal,
@@ -706,6 +851,8 @@ mod tests {
                 ended_at: None,
                 usage: None,
                 error: None,
+                stop_reason: None,
+                iteration: None,
             },
         };
         assert_eq!(s.append_event("a", &turn("a")).unwrap(), 1);
@@ -1154,6 +1301,8 @@ mod tests {
                 ended_at: Some(ended.parse().unwrap()),
                 usage,
                 error: None,
+                stop_reason: None,
+                iteration: None,
             },
         }
     }

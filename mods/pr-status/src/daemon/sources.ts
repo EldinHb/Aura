@@ -160,6 +160,12 @@ export class Sources {
     return [...doc.linked, ...doc.opened].filter((u, i, all) => !has(doc.hidden, u) && all.findIndex((x) => prKey(x) === prKey(u)) === i);
   }
 
+  /** The PRs the session's agent opened or added, minus the unlinked. */
+  openedOf(id: string): string[] {
+    const doc = this.doc(id);
+    return doc.opened.filter((u) => !has(doc.hidden, u));
+  }
+
   /** The PRs the user unlinked from the session. */
   hiddenOf(id: string): string[] {
     return [...this.doc(id).hidden];

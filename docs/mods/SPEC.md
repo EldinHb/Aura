@@ -154,7 +154,8 @@ mods/github/
     "git": true,                        // core local-git API
     "agents": false,                    // headless one-shot agent runs
     "orchestratorTools": false,         // contribute MCP tools to agents (orchestrators; every session with audience "all")
-    "mods": []                          // other mods it may call
+    "mods": [],                         // other mods it may call
+    "work": []                          // work-state facts it reports: "pr" (aura.sessions.reportPr/clearPr)
   },
   "settings": [                         // optional; rendered by core in Settings → Mods → <name>
     { "key": "host", "type": "string", "default": "github.com", "label": "GitHub host" }
@@ -201,6 +202,7 @@ export default function activate(aura: DaemonApi): void | (() => void | Promise<
 | `aura.sessions.send(id, text, {whenFree})` | `sessions: write` | `whenFree` maps to `Manager::send_when_free` and resolves with its answer (false: not free, nothing sent) |
 | `aura.sessions.note(id, text, {title})` | `sessions: write` | `Manager::post_note`: a `system` item (`data.note: true`, `data.mod: {id, label}`; title `<mod name>: <title>`, the label from the manifest, not the mod) in the chat, no turn |
 | `aura.sessions.stop/interrupt(id)` | `sessions: write` | |
+| `aura.sessions.reportPr(id, pr)` / `clearPr(id, url)` | `work: ["pr"]` | A pull request's state (`PrFact`) for the session that owns it; keyed by (session, url), an older `checked_at` is ignored, `source` is set to the mod's id. Drives the work state: a merged PR counts as accepted |
 | `aura.git.*` | `git` | Core local-git operations: `repoRoot`, `status`, `branchStatus`, `diff`, `log`, `remotes`, `worktrees`, `worktree.create/remove` (paths limited to session cwds and the mod's `dataDir`) |
 | `aura.process.run(bin, args, {cwd, env, stdin, timeoutMs})` | `process: [bin]` | `bin` must be listed. Resolved with `find_binary`, spawned with the hidden-window flags, killed on timeout. Returns `{code, stdout, stderr}` |
 | `aura.http.fetch(url, init)` | `net: [hosts]` | `fetch`-like, Rust `reqwest` + rustls. Host checked against the list. Optional `cache: "etag"` gives an ETag/LRU cache in Rust (what `aura-github` does today) |

@@ -7,8 +7,11 @@
 
 pub mod acp_policy;
 pub mod agent_files;
+pub mod airlock;
 pub mod autonomy;
+pub mod collisions;
 pub mod css;
+pub mod envelopes;
 pub mod event;
 pub mod features;
 pub mod load_balancer;
@@ -31,8 +34,16 @@ pub mod types;
 pub mod usage;
 pub mod usage_limits;
 pub mod which;
+pub mod work;
 
+pub use airlock::{
+    AirlockAction, AirlockFilter, AirlockKind, AirlockPayload, AirlockReceipt, AirlockSource,
+    AirlockStageRequest, AirlockStageResult, AirlockStageStatus, AirlockStageTool, AirlockStatus,
+    AirlockWarning, CommitLine, PushRef,
+};
 pub use autonomy::{Autonomy, AutonomyLevel, Checkpoint};
+pub use collisions::{Collision, CollisionFile, CollisionSeverity, LineRange};
+pub use envelopes::{CapChange, EnvelopeRaise};
 pub use event::*;
 pub use features::*;
 pub use load_balancer::{LoadBalancer, LoadBalancerUpdate};
@@ -54,6 +65,7 @@ pub use suggestions::{SuggestionEvidence, SuggestionSettings};
 pub use templates::{SessionTemplate, TemplateInput, TemplateKind};
 pub use types::*;
 pub use usage::{UsageGroup, UsageGroupBy, UsageQuery, UsageRecord, UsageSummary, UsageTotals};
+pub use work::WorkError;
 
 pub fn new_id() -> String {
     uuid::Uuid::new_v4().to_string()

@@ -14,6 +14,8 @@ import { auraMessage } from "../lib/auraMessage";
 import { orchestratorMessages, sentTexts } from "../lib/orchestration";
 import { durationMs, fmtDuration, isCardKind, lastBoundaryIndex } from "./transcript/format";
 import { TurnUsageLine, useSessionTurnUsage } from "../features/usage/TurnUsageLine";
+import { ResultCard } from "./work/ResultCard";
+import { BlockerBanner } from "./work/BlockerBanner";
 
 let commandsRegistered: (() => void) | null = null;
 let mounted = 0;
@@ -27,6 +29,12 @@ type Row =
   | { kind: "approval"; id: string; key: string }
   | { kind: "input"; id: string; key: string }
   | { kind: "notice"; key: string; level: string; message: string }
+  /** The Result card, under the turn that set the session's latest result. */
+  | { kind: "result"; key: string }
+  /** What stopped the agent and needs the user. */
+  | { kind: "blocker"; key: string }
+  /** "Iteration 2 · 3h after the last result": the user followed up on a result. */
+  | { kind: "iteration"; key: string; n: number; after: string }
   | { kind: "notices-clear"; key: string };
 
 function TurnDivider({ turn }: { turn: Turn }) {
@@ -35,7 +43,7 @@ function TurnDivider({ turn }: { turn: Turn }) {
   return (
     <div className={clsx("turn-divider", turn.status)}>
       <span className={clsx("dot", running ? "info pulse" : turn.status === "completed" ? "ok" : turn.status === "failed" ? "err" : "warn")} />
-      <span>{running ? "working…" : turn.status}</span>
+      <span>{running ? "working…" : turn.status === "interrupted" ? "Stopped by you" : turn.status}</span>
       {dur && <span className="dim">{dur}</span>}
       {turn.error && <span className="err-text">{turn.error}</span>}
     </div>
@@ -69,6 +77,11 @@ export function Transcript({ sessionId }: { sessionId: string }) {
   useEffect(() => {
     if (lead && origins?.needsSent) useStore.getState().loadTranscript(lead);
   }, [lead, origins?.needsSent]);
+  // The latest result's card goes under its turn; the next user message after it starts an iteration.
+  const resultTurn = session?.result?.turn_id ?? null;
+  const resultEnded = session?.result?.ended_at ?? null;
+  const iteration = session?.iteration ?? 0;
+  const blocked = !!session?.blocker;
   const [expanded, setExpanded] = useState<Record<string, boolean>>({});
   const [atBottom, setAtBottom] = useState(true);
   const rootRef = useRef<HTMLDivElement>(null);
@@ -123,12 +136,34 @@ export function Transcript({ sessionId }: { sessionId: string }) {
     const pushUsage = (turnId: string | null | undefined) => {
       const turn = turnId ? turnsById.get(turnId) : undefined;
       if (turn && turn.status !== "running") out.push({ kind: "turn-usage", turn, key: `turn-usage:${turn.id}` });
+      if (turnId && turnId === resultTurn) out.push({ kind: "result", key: `result:${turnId}` });
     };
+    // Each turn that starts a new iteration gets a divider, with how long after the last one
+    // it came. A daemon without `Turn.iteration`: only the user's first message after the latest
+    // result, with the session's iteration.
+    const numbered = t.turns.some((x) => x.iteration !== undefined);
+    let lastIteration: number | null = null;
+    let lastEnded: string | null = null;
+    let afterResult = false;
+    let iterated = false;
     for (const [i, it] of top.entries()) {
       if (it.turn_id !== lastTurn) {
         pushUsage(lastTurn);
+        if (lastTurn && lastTurn === resultTurn) afterResult = true;
+        const before = lastTurn ? turnsById.get(lastTurn) : undefined;
+        if (before?.ended_at) lastEnded = before.ended_at;
         lastTurn = it.turn_id;
         const turn = it.turn_id ? turnsById.get(it.turn_id) : undefined;
+        if (numbered) {
+          const n = turn?.iteration;
+          if (n !== undefined && lastIteration !== null && n > lastIteration && n > 0) {
+            out.push({ kind: "iteration", key: `iteration:${turn!.id}`, n, after: lastEnded ? fmtDuration(durationMs(lastEnded, turn!.started_at)) : "" });
+          }
+          if (n !== undefined) lastIteration = n;
+        } else if (afterResult && !iterated && iteration > 0 && it.kind === "user_message" && !auraMessage(it)) {
+          iterated = true;
+          out.push({ kind: "iteration", key: `iteration:${it.id}`, n: iteration, after: resultEnded && it.started_at ? fmtDuration(durationMs(resultEnded, it.started_at)) : "" });
+        }
         // A turn on a message from Aura shows in its group's row, unless it went wrong.
         const byAura = !!groups.get(it.id)?.aura || (i > 0 && !!auraMessage(top[i - 1]));
         if (turn && turn.status !== "running" && !(byAura && turn.status === "completed")) out.push({ kind: "turn", turn, key: `turn:${turn.id}` });
@@ -155,10 +190,11 @@ export function Transcript({ sessionId }: { sessionId: string }) {
     for (const id of looseInputs) out.push({ kind: "input", id, key: `input:${id}` });
     const running = t.turns.find((x) => x.status === "running");
     if (running) out.push({ kind: "turn", turn: running, key: `turn:${running.id}` });
+    if (blocked) out.push({ kind: "blocker", key: "blocker" });
     for (const n of t.notices.slice(-5)) out.push({ kind: "notice", key: `notice:${n.id}`, level: n.level, message: n.message });
     if (t.notices.length > 0) out.push({ kind: "notices-clear", key: "notices-clear" });
     return { rows: out, stepOf };
-  }, [t, showReasoning]);
+  }, [t, showReasoning, resultTurn, resultEnded, iteration, blocked]);
 
   const navigable = useMemo(() => rows.filter((r) => r.kind === "item" || r.kind === "steps" || r.kind === "approval" || r.kind === "input").map((r) => r.key), [rows]);
 
@@ -306,6 +342,17 @@ export function Transcript({ sessionId }: { sessionId: string }) {
               return (
                 <div key={r.key} className={clsx("notice", r.level)}>
                   <span className={clsx("dot", r.level === "error" ? "err" : r.level === "warn" ? "warn" : "info")} /> {r.message}
+                </div>
+              );
+            case "result":
+              return session ? <ResultCard key={r.key} session={session} place="transcript" /> : null;
+            case "blocker":
+              return session ? <BlockerBanner key={r.key} session={session} /> : null;
+            case "iteration":
+              return (
+                <div key={r.key} className="turn-divider iteration">
+                  <span>Iteration {r.n}</span>
+                  {r.after && <span className="dim">{r.after} after the last result</span>}
                 </div>
               );
             case "notices-clear":

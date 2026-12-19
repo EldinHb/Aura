@@ -55,6 +55,14 @@ fn name_arg(args: &Value, key: &str) -> Result<String, ModError> {
     Ok(v)
 }
 
+/// A work error keeps its code (`unknown_session`) for the mod.
+fn unknown_session(e: anyhow::Error) -> ModError {
+    match e.downcast_ref::<aura_core::WorkError>() {
+        Some(w) => ModError::new(w.code, w.message.clone()),
+        None => ModError::failed(e),
+    }
+}
+
 impl ModOps {
     fn host(&self) -> Result<Arc<Inner>, ModError> {
         self.host
@@ -273,7 +281,8 @@ impl ModOps {
                 } else {
                     let input: aura_core::Input =
                         serde_json::from_value(json!({"text": text})).map_err(ModError::failed)?;
-                    host.manager.send(&sid, input).await?;
+                    // A mod's message: its turn is news only if it changes something.
+                    host.manager.send_from_aura(&sid, input).await?;
                     Ok(json!(true))
                 }
             }
@@ -297,6 +306,24 @@ impl ModOps {
             "sessions.stop" => {
                 self.need(p.writes_sessions(), "stop sessions")?;
                 host.manager.stop(&str_arg(&a, "id")?).await?;
+                Ok(Value::Null)
+            }
+            "sessions.reportPr" => {
+                self.need(p.reports_prs(), "report pull request state")?;
+                let sid = str_arg(&a, "id")?;
+                let pr: aura_core::PrFact = arg(&a, "pr")?;
+                host.manager
+                    .report_pr(&sid, pr, id)
+                    .await
+                    .map_err(unknown_session)?;
+                Ok(Value::Null)
+            }
+            "sessions.clearPr" => {
+                self.need(p.reports_prs(), "report pull request state")?;
+                let sid = str_arg(&a, "id")?;
+                host.manager
+                    .clear_pr(&sid, &str_arg(&a, "url")?)
+                    .map_err(unknown_session)?;
                 Ok(Value::Null)
             }
             "sessionData.get" => {
