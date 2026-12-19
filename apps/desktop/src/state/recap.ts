@@ -73,12 +73,12 @@ export function mergeRecaps(parts: { computer: string; recap: Recap }[], since: 
 /**
  * Whether a recap has nothing worth showing: the strip needs a count (a
  * session that went idle says nothing); the Handover screen also shows what
- * still runs, what is staged, and what was spent.
+ * still runs, what is staged, envelopes near their cap, and what was spent.
  */
 export function recapEmpty(r: Recap, kind: "strip" | "handover"): boolean {
   const counts = r.needs_you + r.review + r.done + r.failed > 0;
   if (kind === "strip") return !counts;
-  return !counts && !r.airlock_staged && !r.running?.length && !r.spend_by_session?.length;
+  return !counts && !r.airlock_staged && !r.envelopes_warned?.length && !r.running?.length && !r.spend_by_session?.length;
 }
 
 /** Strip, Handover screen or nothing, after `awayMs` away (`handoverHours` 0: never the screen). */

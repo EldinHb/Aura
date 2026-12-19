@@ -12,9 +12,8 @@ import { fmtUsd } from "../transcript/format";
 import { dismissComeback, useRecap } from "../../state/recap";
 import { useStore } from "../../state/store";
 import { isFailure, middleTruncate, reasonText, sinceText, whenText } from "../../state/work";
-import { envelopeOf, useWorkViews } from "../../state/workViews";
 import { openDesk } from "./Desk";
-import { EnvelopeMeter, envelopeShare } from "./WorkContext";
+import { EnvelopeMeter } from "./WorkContext";
 
 /** "Since Tue 17:40 · 15 h away". */
 export function handoverTitle(since: string, now = Date.now()): string {
@@ -93,7 +92,6 @@ export function Handover() {
   const shown = useRecap((s) => s.shown);
   const sessions = useStore((s) => s.sessions);
   const others = useComputers((s) => s.sessions);
-  const envelopes = useWorkViews((s) => s.envelopes);
   const root = useRef<HTMLDivElement>(null);
   useEffect(() => {
     if (shown?.kind === "handover") root.current?.querySelector<HTMLElement>("[data-primary]")?.focus();
@@ -105,7 +103,10 @@ export function Handover() {
     dismissComeback();
     openDesk();
   };
-  const warned = (r.envelopes_warned ?? []).map((scope) => envelopeOf(envelopes, scope)).filter((e) => e && envelopeShare(e) >= 0.8);
+  // The daemon lists envelopes at their wrap-up (80 %) or reached, on every
+  // computer; this window's own list need not have them (another computer's,
+  // or not loaded yet).
+  const warned = r.envelopes_warned ?? [];
   return (
     <div
       className="handover"
