@@ -276,6 +276,8 @@ struct Inner {
     /// Serialises changes to the evidence kept per session (branch tips,
     /// PRs created, merges verified).
     work_evidence: Mutex<()>,
+    /// Serialises claims of the critic's one review per turn.
+    critic_claims: Mutex<()>,
 }
 
 #[derive(Clone)]
@@ -324,6 +326,7 @@ impl Manager {
             envelopes: Mutex::default(),
             collisions: Mutex::default(),
             work_evidence: Mutex::new(()),
+            critic_claims: Mutex::new(()),
         });
         let m = Self { inner };
         m.spawn_event_loop(sink_rx);

@@ -633,7 +633,20 @@ impl Manager {
             .get(owner)
             .and_then(|rt| rt.current_turn.as_ref().map(|t| t.id.clone()))
             .unwrap_or_else(|| format!("delivery:{}", report.delivered_at.timestamp_millis()));
-        let _ = self.change_session(owner, false, |s| {
+        let (turn, start_seq, head_before) = {
+            let rts = self.inner.runtimes.lock();
+            let rt = rts.get(owner);
+            let turn = rt.and_then(|rt| rt.current_turn.clone());
+            let start = rt
+                .and_then(|rt| rt.turn_start_seq)
+                .filter(|_| turn.is_some());
+            let head = rt
+                .and_then(|rt| rt.turn_head.clone())
+                .filter(|(t, _)| *t == turn_id)
+                .and_then(|(_, h)| h);
+            (turn, start, head)
+        };
+        let Ok(s) = self.change_session(owner, false, |s| {
             s.review = Some(ReviewPending {
                 turn_id: turn_id.clone(),
                 since: crate::now(),
@@ -654,8 +667,29 @@ impl Manager {
                 gaps: vec![],
             });
             true
-        });
+        }) else {
+            return;
+        };
         self.refresh_work(owner, Cause::Event);
+        // The Proof of what the feature changed, with the delivery's words.
+        let turn = turn.unwrap_or_else(|| Turn {
+            id: turn_id.clone(),
+            session_id: owner.to_string(),
+            status: TurnStatus::Completed,
+            started_at: report.delivered_at,
+            ended_at: Some(report.delivered_at),
+            usage: None,
+            error: None,
+            stop_reason: None,
+            iteration: Some(s.iteration),
+        });
+        self.record_result_with(
+            &s,
+            turn,
+            head_before,
+            start_seq,
+            Some(wk::clip(&wk::first_line(&report.what), 140)),
+        );
     }
 
     // ------------------------------------------------------------ results
@@ -669,6 +703,19 @@ impl Manager {
         head_before: Option<String>,
         start_seq: Option<u64>,
     ) {
+        self.record_result_with(s, turn, head_before, start_seq, None);
+    }
+
+    /// [`Manager::record_result`]; `outcome`, when given, is the row's
+    /// outcome line (a feature owner's delivery).
+    fn record_result_with(
+        &self,
+        s: &Session,
+        turn: Turn,
+        head_before: Option<String>,
+        start_seq: Option<u64>,
+        outcome: Option<String>,
+    ) {
         let me = self.clone();
         let id = s.id.clone();
         let iteration = turn.iteration.unwrap_or(s.iteration);
@@ -676,19 +723,39 @@ impl Manager {
             let me2 = me.clone();
             let id2 = id.clone();
             let turn2 = turn.clone();
-            let Ok(Ok((summary, record))) = tokio::task::spawn_blocking(move || {
+            let Ok(Ok((mut summary, mut record))) = tokio::task::spawn_blocking(move || {
                 me2.compute_result(&id2, &turn2, head_before, iteration, start_seq)
             })
             .await
             else {
                 return;
             };
+            if let Some(line) = outcome {
+                summary.outcome_line = line;
+            }
+            // The same turn reviewed again keeps the user's ticks and the
+            // critic's review; the critic reviews a turn at most once.
+            let earlier = me.turn_record(&id, &turn.id).and_then(|r| r.proof);
+            let mut critic = false;
+            if let Some(proof) = record.proof.as_mut() {
+                let carried = earlier
+                    .as_ref()
+                    .is_some_and(|o| o.critic.status != CriticStatus::Off);
+                if let Some(old) = &earlier {
+                    me.carry_over(old, proof);
+                }
+                // A review carried over (done, failed or under way) stands.
+                if proof.critic.status == CriticStatus::Running && !carried {
+                    if me.claim_critic(&id, &turn.id) {
+                        critic = true;
+                    } else {
+                        proof.critic.status = CriticStatus::Off;
+                    }
+                }
+                summary.gaps = proof.gaps.iter().map(|g| g.kind().to_string()).collect();
+            }
             me.keep_turn_record(&id, &turn.id, &record);
-            if record
-                .proof
-                .as_ref()
-                .is_some_and(|p| p.critic.status == CriticStatus::Running)
-            {
+            if critic {
                 me.run_critic(&id, &turn.id);
             }
             let _ = me.change_session(&id, false, |s| {
@@ -1102,6 +1169,21 @@ impl Manager {
             {
                 return Err(stale_error());
             }
+            // The result's deterministic Proof first: its gaps decide.
+            if let Some(r) = &s.review {
+                let ready = s.result.as_ref().is_some_and(|x| x.turn_id == r.turn_id)
+                    && self
+                        .turn_record(id, &r.turn_id)
+                        .is_some_and(|t| t.proof.is_some());
+                if !ready {
+                    return Err(WorkError::new(
+                        "proof_pending",
+                        "the result's checks are still being worked out; try again in a moment",
+                    )
+                    .into());
+                }
+            }
+            let gaps_seen = s.result.as_ref().map(|r| r.gaps.clone());
             if s.work_state == WorkState::Done
                 && s.acceptance
                     .as_ref()
@@ -1138,6 +1220,7 @@ impl Manager {
             self.change_session_stored(id, false, |x| {
                 if x.archived
                     || x.review != s.review
+                    || x.result.as_ref().map(|r| r.gaps.clone()) != gaps_seen
                     || x.acceptance != s.acceptance
                     || x.blocker != s.blocker
                     || x.pending_count > 0
@@ -1647,7 +1730,7 @@ impl Manager {
     }
 
     /// Add `new` to a session's evidence list `ns` (once each), keeping the latest `keep`.
-    fn note_evidence<T>(&self, ns: &str, id: &str, keep: usize, new: Vec<T>)
+    pub(super) fn note_evidence<T>(&self, ns: &str, id: &str, keep: usize, new: Vec<T>)
     where
         T: serde::Serialize + serde::de::DeserializeOwned + PartialEq,
     {
@@ -1677,7 +1760,7 @@ impl Manager {
     }
 
     /// A session's evidence list `ns`.
-    fn evidence<T: serde::de::DeserializeOwned>(&self, ns: &str, id: &str) -> Vec<T> {
+    pub(super) fn evidence<T: serde::de::DeserializeOwned>(&self, ns: &str, id: &str) -> Vec<T> {
         self.inner
             .store
             .feature_records(&format!("{ns}:{id}"))

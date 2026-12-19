@@ -844,6 +844,8 @@ pub enum EvidenceKind {
     FailedThenPassed,
     Passes,
     Fails,
+    /// The last run reported no exit code: neither passing nor failing.
+    Unknown,
 }
 
 /// One line of test evidence on the Result card.

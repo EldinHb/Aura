@@ -94,7 +94,8 @@ fn list_item(line: &str) -> Option<(usize, String)> {
 fn criteria_heading(line: &str) -> bool {
     let t = line.trim();
     let text = if let Some(h) = t.strip_prefix('#') {
-        h.trim_start_matches('#').trim()
+        let h = h.trim_start_matches('#').trim();
+        h.strip_suffix(':').unwrap_or(h).trim()
     } else if let Some(l) = t.strip_suffix(':') {
         l.trim()
     } else {
@@ -230,12 +231,14 @@ pub fn evidence(earlier: &[TestRun], now: &[TestRun]) -> Vec<Evidence> {
                 .iter()
                 .rev()
                 .find(|t| t.exit_code.is_some_and(|e| e != 0));
+            // Only an exit of 0 passes; no exit code is its own outcome.
             let (kind, before) = match last.exit_code {
-                Some(e) if e != 0 => (EvidenceKind::Fails, None),
-                _ => match failed_before {
+                Some(0) => match failed_before {
                     Some(f) => (EvidenceKind::FailedThenPassed, Some(f.item_id.clone())),
                     None => (EvidenceKind::Passes, None),
                 },
+                Some(_) => (EvidenceKind::Fails, None),
+                None => (EvidenceKind::Unknown, None),
             };
             Some(Evidence {
                 kind,
@@ -452,6 +455,8 @@ mod tests {
                 "a test for it"
             ]
         );
+        let colon = "## Requirements:\n- one\n- two";
+        assert_eq!(extract_criteria(colon), vec!["one", "two"]);
         let labelled = "Done when:\n* it builds\n* docs updated";
         assert_eq!(
             extract_criteria(labelled),
@@ -491,6 +496,15 @@ mod tests {
         assert_eq!(
             (ev[1].kind, ev[1].command.as_str()),
             (EvidenceKind::Fails, "pnpm test")
+        );
+        // No exit code after a failure is not "passes now".
+        let unknown = TestRun {
+            exit_code: None,
+            ..run("cargo test", 0, "d")
+        };
+        assert_eq!(
+            evidence(&earlier, &[unknown])[0].kind,
+            EvidenceKind::Unknown
         );
         let stat = |p: &str| FileStat {
             path: p.into(),
