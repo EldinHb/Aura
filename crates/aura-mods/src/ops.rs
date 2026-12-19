@@ -314,6 +314,7 @@ impl ModOps {
                 let pr: aura_core::PrFact = arg(&a, "pr")?;
                 host.manager
                     .report_pr(&sid, pr, id)
+                    .await
                     .map_err(unknown_session)?;
                 Ok(Value::Null)
             }

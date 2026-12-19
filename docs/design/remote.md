@@ -220,7 +220,8 @@ snake_case field names unless noted.
 | `work.bring_back` | `{id}` | `Session`; `not_later` |
 | `work.dismiss` | `{id}` | `Session` — the blocker cleared; `no_blocker` |
 | `work.result` | `{id, turn_id?}` | `TurnResult` — the Result card of the latest result (or `turn_id`); `no_result` |
-| `work.recap` | `{since}` | `Recap` — leaders' latest work change each since `since` (the work log keeps 30 days) |
+| `work.result_from_last_turn` | `{id}` | `Session` — the last turn becomes the result ("Review what's there"), Ready; its blocker dismissed. `working`, `no_turn`, `pending_open`, `archived` |
+| `work.recap` | `{since}` | `Recap` — leaders' latest work change each since `since` (the work log keeps 30 days), and `spend_by_session`: the 10 sessions that spent most since then |
 | `session.create` | see below | `Session` |
 | `session.git_status` | `{id}` | `SafeStatus` — `{files: FileStatus[], truncated}` for the session's own folder (its worktree when it has one); `{files: [], truncated: false}` when it is no repository |
 | `session.git_diff_stat` | `{id, base?}` | `SafeDiffStat` — `{files: DiffStat[], truncated}`, each `{path, added, deleted}` against HEAD (or `base`) |

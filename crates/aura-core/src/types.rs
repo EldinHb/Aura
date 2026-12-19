@@ -491,6 +491,14 @@ pub struct Acceptance {
     #[serde(default)]
     #[ts(as = "Option<Vec<u32>>", optional)]
     pub checked_criteria: Vec<u32>,
+    /// What `work.unaccept` puts back: the review pending before the
+    /// acceptance, and the review baseline it replaced.
+    #[serde(default)]
+    #[ts(optional = nullable)]
+    pub previous_review: Option<ReviewPending>,
+    #[serde(default)]
+    #[ts(optional = nullable)]
+    pub previous_review_base: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
@@ -586,6 +594,11 @@ pub struct PrFact {
     pub merge_queued: bool,
     #[serde(default)]
     pub head_sha: Option<String>,
+    /// The pull request's head branch: with the repository, whether it is
+    /// a session's own.
+    #[serde(default)]
+    #[ts(optional = nullable)]
+    pub head_ref: Option<String>,
     #[serde(default)]
     pub merge_commit: Option<String>,
     /// The id of the mod that reported it, e.g. `pr-status`. Set by the host.
@@ -731,6 +744,22 @@ pub struct Recap {
     #[serde(default)]
     #[ts(as = "Option<Vec<EnvelopeScope>>", optional)]
     pub envelopes_warned: Vec<EnvelopeScope>,
+    /// The sessions that spent the most since `since`, most first (at most
+    /// 10), priced as the feature cost is.
+    #[serde(default)]
+    #[ts(as = "Option<Vec<SessionSpend>>", optional)]
+    pub spend_by_session: Vec<SessionSpend>,
+}
+
+/// What one session spent in a period (`Recap::spend_by_session`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct SessionSpend {
+    pub session_id: SessionId,
+    pub title: String,
+    pub cost_usd: f64,
+    /// Part of it is estimated from token counts and model prices.
+    pub estimated: bool,
 }
 
 /// Which card a notification opens the session at.
@@ -1068,6 +1097,11 @@ pub struct Turn {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub stop_reason: Option<String>,
+    /// The session's iteration this turn belongs to (`Session::iteration`
+    /// when it started). Set by the daemon; None in turns from before.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub iteration: Option<u32>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]

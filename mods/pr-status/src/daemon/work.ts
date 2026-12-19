@@ -20,7 +20,9 @@ export function toPrFact(status: PrStatus, readAt: number): PrFact {
         : decision === "REVIEW_REQUIRED" || status.reviewers.pending.length > 0
           ? "required"
           : "none";
-  const mergeable = status.merge.mergeable === "MERGEABLE" ? true : status.merge.mergeable === "CONFLICTING" ? false : null;
+  // Positively ready only: blocked, behind or still being worked out by GitHub is not.
+  const conflicts = status.merge.mergeable === "CONFLICTING" || status.merge.mergeStateStatus === "DIRTY";
+  const mergeable = conflicts ? false : status.readiness?.ready === true ? true : null;
   return {
     url: status.url,
     repo: status.repo,
@@ -32,8 +34,9 @@ export function toPrFact(status: PrStatus, readAt: number): PrFact {
     checks_total: status.checks.total,
     review,
     mergeable,
-    merge_queued: false,
+    merge_queued: status.mergeQueued === true,
     head_sha: status.merge.headSha || null,
+    head_ref: status.merge.headRef || null,
     merge_commit: status.mergeCommit ?? null,
     // Set by Aura to this mod's id.
     source: "",
@@ -58,7 +61,9 @@ export class WorkReporter {
     for (const { sessionId } of ref.sources) {
       const key = `${sessionId}\n${prKey(ref.url)}`;
       const before = this.sent.get(key);
-      if (before && before.fact === text && this.now() - before.at < RESEND_MS) continue;
+      // A merged or closed PR does not change: told once.
+      const final = fact.state === "merged" || fact.state === "closed";
+      if (before && before.fact === text && (final || this.now() - before.at < RESEND_MS)) continue;
       try {
         await this.aura.sessions.reportPr(sessionId, fact);
         this.sent.set(key, { fact: text, at: this.now() });

@@ -6,8 +6,15 @@ use super::*;
 use crate::work::{self as wk, Cause, Inputs, Origin, TreePr, WorkError, WorkerView};
 use chrono::{DateTime, Duration, Utc};
 
-/// Feature-record namespace of what a turn did in git, by `session:turn`.
+/// Feature-record namespace prefix of what a session's turns did in git,
+/// `work_turns:<session>`, by turn id.
 const WORK_TURNS: &str = "work_turns";
+/// Turn records kept per session, the latest.
+const KEEP_TURNS: usize = 50;
+/// Events read for one turn's items, at most.
+const TURN_EVENTS: usize = 20_000;
+/// Events read looking for the `gh pr create` that opened a PR, at most.
+const SCAN_EVENTS: usize = 100_000;
 /// Most files a turn's record keeps, by churn.
 const RECORD_FILES: usize = 200;
 /// How deep a session tree is followed.
@@ -16,6 +23,11 @@ const MAX_DEPTH: usize = 16;
 /// What a qualifying turn did in git, kept for `work.result`.
 #[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
 struct TurnRecord {
+    /// Where the turn starts in the stored history.
+    #[serde(default)]
+    start_seq: Option<u64>,
+    #[serde(default)]
+    ended_at: Option<DateTime<Utc>>,
     head_before: Option<String>,
     head_after: Option<String>,
     branch: Option<String>,
@@ -32,15 +44,42 @@ impl Manager {
 
     /// Work out the work state of `id` again, then of each session above it.
     pub(super) fn refresh_work(&self, id: &str, cause: Cause) {
-        let _work = self.inner.work.lock();
-        let mut cur = Some(id.to_string());
         let mut seen = HashSet::new();
-        while let Some(c) = cur.filter(|c| seen.insert(c.clone()) && seen.len() <= MAX_DEPTH) {
-            self.derive_one(&c, cause);
-            cur = self
-                .get_session(&c)
-                .ok()
-                .and_then(|s| s.orchestrator_id.clone());
+        {
+            let _work = self.inner.work.lock();
+            let mut cur = Some(id.to_string());
+            while let Some(c) = cur.filter(|c| seen.insert(c.clone()) && seen.len() <= MAX_DEPTH) {
+                self.derive_one(&c, cause);
+                cur = self
+                    .get_session(&c)
+                    .ok()
+                    .and_then(|s| s.orchestrator_id.clone());
+            }
+        }
+        self.review_deferred(seen);
+    }
+
+    /// Orchestrators whose result waited for their tree: reviewed now if it
+    /// settled and no newer turn began.
+    fn review_deferred(&self, ids: impl IntoIterator<Item = String>) {
+        for id in ids {
+            let due = {
+                let rts = self.inner.runtimes.lock();
+                rts.get(&id)
+                    .and_then(|rt| rt.deferred_review.clone())
+                    .filter(|(_, seq)| rts.get(&id).is_some_and(|rt| rt.turn_seq == *seq))
+            };
+            let Some((turn, seq)) = due else { continue };
+            let Ok(s) = self.get_session(&id) else {
+                continue;
+            };
+            if !self.turn_is_latest(&id, seq) || !self.tree_settled(&s) {
+                continue;
+            }
+            if let Some(rt) = self.inner.runtimes.lock().get_mut(&id) {
+                rt.deferred_review = None;
+            }
+            self.set_review(&id, &turn, seq);
         }
     }
 
@@ -60,9 +99,11 @@ impl Manager {
         };
         let mut order: Vec<(usize, &Session)> = all.iter().map(|s| (depth(s), s)).collect();
         order.sort_by_key(|o| std::cmp::Reverse(o.0));
-        for (_, s) in order {
+        for (_, s) in &order {
             self.derive_one(&s.id, cause);
         }
+        drop(_work);
+        self.review_deferred(all.iter().filter(|s| s.orchestrator).map(|s| s.id.clone()));
     }
 
     /// Derive one session's work state from its facts and the runtime;
@@ -72,17 +113,20 @@ impl Manager {
         let inputs = self.work_inputs(&s);
         let under = wk::derive(&s, &inputs);
         // Later wakes early for a new reason to need the user (§2.3).
+        // Facts are told apart by identity: a second approval of the same
+        // kind wakes it, one that was there when it was parked does not.
+        let keys = wk::needs_keys(&s, &inputs);
         let woke = {
             let mut rts = self.inner.runtimes.lock();
             let rt = rts.entry(id.to_string()).or_default();
-            let kind = under.1.kind();
             let woke = s.later.is_some()
                 && cause != Cause::Restore
                 && under.0 == WorkState::NeedsYou
-                && rt.work_basis.is_some_and(|(state, k, pending)| {
-                    state != WorkState::NeedsYou || k != kind || s.pending_count > pending
-                });
-            rt.work_basis = Some((under.0, kind, s.pending_count));
+                && rt
+                    .work_basis
+                    .as_ref()
+                    .is_some_and(|before| keys.iter().any(|k| !before.contains(k)));
+            rt.work_basis = Some(keys);
             woke
         };
         let now = crate::now();
@@ -196,10 +240,13 @@ impl Manager {
 
     /// What the derivation of `s` reads besides its own facts.
     fn work_inputs(&self, s: &Session) -> Inputs {
+        let mut open_ids: Vec<String> = vec![];
         let (pending, live) = {
             let rts = self.inner.runtimes.lock();
             match rts.get(&s.id) {
                 Some(rt) => {
+                    open_ids.extend(rt.pending_approvals.keys().map(|k| format!("approval:{k}")));
+                    open_ids.extend(rt.pending_inputs.keys().map(|k| format!("input:{k}")));
                     let approval = rt
                         .pending_approvals
                         .values()
@@ -229,10 +276,7 @@ impl Manager {
                         .flatten()
                         .min_by_key(|(at, _)| *at)
                         .map(|(_, r)| r);
-                    let live = rt.current_turn.is_some()
-                        || rt
-                            .awaiting_turn
-                            .is_some_and(|t| t.elapsed() < idle::AWAITING_TURN_LIMIT);
+                    let live = rt.current_turn.is_some() || rt.awaiting();
                     (pending, live)
                 }
                 None => (None, false),
@@ -240,24 +284,29 @@ impl Manager {
         };
         let running = s.mode == SessionMode::Structured
             && (s.status == SessionStatus::Running || live || self.aura_in_flight(&s.id));
-        let feature_ask = s
-            .feature_owner
-            .then(|| self.feature(&s.id).ok())
-            .flatten()
-            .and_then(|f| {
+        let feature = s.feature_owner.then(|| self.feature(&s.id).ok()).flatten();
+        if let Some(f) = &feature {
+            open_ids.extend(
                 f.questions
                     .iter()
                     .filter(|q| q.open())
-                    .min_by_key(|q| q.asked_at)
-                    .map(|q| {
-                        let title = wk::clip(&wk::first_line(&q.question), 120);
-                        if q.kind == crate::features::QuestionKind::Checkpoint {
-                            WorkReason::Checkpoint { title }
-                        } else {
-                            WorkReason::Decision { title }
-                        }
-                    })
-            });
+                    .map(|q| format!("question:{}", q.id)),
+            );
+        }
+        let feature_ask = feature.and_then(|f| {
+            f.questions
+                .iter()
+                .filter(|q| q.open())
+                .min_by_key(|q| q.asked_at)
+                .map(|q| {
+                    let title = wk::clip(&wk::first_line(&q.question), 120);
+                    if q.kind == crate::features::QuestionKind::Checkpoint {
+                        WorkReason::Checkpoint { title }
+                    } else {
+                        WorkReason::Decision { title }
+                    }
+                })
+        });
         let workers = self
             .workers_of(&s.id)
             .into_iter()
@@ -267,6 +316,7 @@ impl Manager {
                 title: w.title,
                 state: w.work_state,
                 reason: w.work_reason,
+                since: w.work_since,
             })
             .collect();
         let prs = self
@@ -283,6 +333,7 @@ impl Manager {
             running,
             workers,
             prs,
+            open_ids,
         }
     }
 
@@ -309,9 +360,12 @@ impl Manager {
     /// message is on its way and no report waits (§2.2).
     fn tree_settled(&self, s: &Session) -> bool {
         self.tree(&s.id).iter().all(|m| {
-            let live = self.inner.runtimes.lock().get(&m.id).is_some_and(|rt| {
-                (m.id != s.id && rt.current_turn.is_some()) || rt.awaiting_turn.is_some()
-            });
+            let live = self
+                .inner
+                .runtimes
+                .lock()
+                .get(&m.id)
+                .is_some_and(|rt| (m.id != s.id && rt.current_turn.is_some()) || rt.awaiting());
             !live
                 && (m.id == s.id || m.status != SessionStatus::Running)
                 && !self.aura_in_flight(&m.id)
@@ -418,8 +472,15 @@ impl Manager {
         }
         let settled = !s.orchestrator || self.tree_settled(&s);
         let user = origin == Origin::User;
-        let qualifies = settled && (user || changed || (s.orchestrator && report_turn));
-        if qualifies {
+        let worth = user || changed || (s.orchestrator && report_turn);
+        if worth && !settled {
+            // Reviewed once the tree settles (see `review_deferred`).
+            if let Some(rt) = self.inner.runtimes.lock().get_mut(id) {
+                rt.deferred_review = Some((turn.clone(), seq));
+            }
+            return;
+        }
+        if worth {
             self.set_review(id, turn, seq);
             return;
         }
@@ -465,6 +526,12 @@ impl Manager {
             return;
         }
         let head_before = self.head_before(id, &turn.id);
+        let start_seq = self
+            .inner
+            .runtimes
+            .lock()
+            .get(id)
+            .and_then(|rt| rt.turn_start_seq);
         let Ok(s) = self.change_session(id, false, |s| {
             s.review = Some(ReviewPending {
                 turn_id: turn.id.clone(),
@@ -481,7 +548,7 @@ impl Manager {
             return;
         };
         self.refresh_work(id, Cause::Event);
-        self.record_result(&s, turn.clone(), head_before);
+        self.record_result(&s, turn.clone(), head_before, start_seq);
     }
 
     /// A scheduled run that changed nothing is done on its own.
@@ -498,6 +565,8 @@ impl Manager {
                 at: crate::now(),
                 head: None,
                 turn_id: Some(turn.id.clone()),
+                previous_review: None,
+                previous_review_base: s.review_base.clone(),
                 acknowledged_gaps: vec![],
                 checked_criteria: vec![],
             });
@@ -544,7 +613,13 @@ impl Manager {
 
     /// Work out the result of a turn that waits for review, off the event
     /// loop, and keep it on the session (`result`) and in the turn record.
-    fn record_result(&self, s: &Session, turn: Turn, head_before: Option<String>) {
+    fn record_result(
+        &self,
+        s: &Session,
+        turn: Turn,
+        head_before: Option<String>,
+        start_seq: Option<u64>,
+    ) {
         let me = self.clone();
         let id = s.id.clone();
         let iteration = s.iteration;
@@ -553,18 +628,13 @@ impl Manager {
             let id2 = id.clone();
             let turn2 = turn.clone();
             let Ok(Ok((summary, record))) = tokio::task::spawn_blocking(move || {
-                me2.compute_result(&id2, &turn2, head_before, iteration)
+                me2.compute_result(&id2, &turn2, head_before, iteration, start_seq)
             })
             .await
             else {
                 return;
             };
-            let key = format!("{id}:{}", turn.id);
-            if let Ok(json) = serde_json::to_string(&record) {
-                if let Err(e) = me.inner.store.save_feature_record(WORK_TURNS, &key, &json) {
-                    tracing::warn!("keep the result of turn {key}: {e:#}");
-                }
-            }
+            me.keep_turn_record(&id, &turn.id, &record);
             let _ = me.change_session(&id, false, |s| {
                 let newer = s
                     .result
@@ -579,18 +649,105 @@ impl Manager {
         });
     }
 
-    /// The completed top-level items of one turn, and the turn as it ended.
-    fn turn_items(&self, id: &str, turn_id: &str) -> Result<(Vec<Item>, Option<Turn>)> {
+    /// Keep what a turn did, and only the latest [`KEEP_TURNS`] of the session's.
+    fn keep_turn_record(&self, id: &str, turn_id: &str, record: &TurnRecord) {
+        let ns = format!("{WORK_TURNS}:{id}");
+        let saved = serde_json::to_string(record)
+            .map_err(anyhow::Error::from)
+            .and_then(|json| self.inner.store.save_feature_record(&ns, turn_id, &json));
+        if let Err(e) = saved {
+            tracing::warn!("keep the result of turn {id}:{turn_id}: {e:#}");
+            return;
+        }
+        let Ok(all) = self.inner.store.feature_records(&ns) else {
+            return;
+        };
+        if all.len() <= KEEP_TURNS {
+            return;
+        }
+        let mut dated: Vec<(Option<DateTime<Utc>>, String)> = all
+            .into_iter()
+            .map(|(k, json)| {
+                let at = serde_json::from_str::<TurnRecord>(&json)
+                    .ok()
+                    .and_then(|r| r.ended_at);
+                (at, k)
+            })
+            .collect();
+        dated.sort();
+        for (_, k) in dated.iter().take(dated.len() - KEEP_TURNS) {
+            let _ = self.inner.store.delete_feature_record(&ns, k);
+        }
+    }
+
+    /// What was kept of a turn, if anything.
+    fn turn_record(&self, id: &str, turn_id: &str) -> Option<TurnRecord> {
+        self.inner
+            .store
+            .feature_records(&format!("{WORK_TURNS}:{id}"))
+            .ok()?
+            .into_iter()
+            .find(|(k, _)| k == turn_id)
+            .and_then(|(_, json)| serde_json::from_str(&json).ok())
+    }
+
+    /// Whether any completed item among the session's latest
+    /// [`SCAN_EVENTS`] events (read a page at a time) satisfies `f`.
+    fn any_item(&self, id: &str, mut f: impl FnMut(&Item) -> bool) -> bool {
+        const PAGE: usize = 2000;
+        let mut after = 0;
+        let mut read = 0;
+        while read < SCAN_EVENTS {
+            let Ok(page) = self.inner.store.events(id, after, PAGE) else {
+                return false;
+            };
+            let Some(last) = page.last().map(|e| e.seq) else {
+                return false;
+            };
+            read += page.len();
+            after = last;
+            let found = page.iter().any(|e| {
+                matches!(&e.event, Event::ItemCompleted { item, .. } if item.parent_id.is_none() && f(item))
+            });
+            if found {
+                return true;
+            }
+            if page.len() < PAGE {
+                return false;
+            }
+        }
+        false
+    }
+
+    /// The completed top-level items of one turn, and the turn as it ended,
+    /// read from where the turn starts (`start_seq`), at most
+    /// [`TURN_EVENTS`] events; nothing without a start.
+    fn turn_items(
+        &self,
+        id: &str,
+        turn_id: &str,
+        start_seq: Option<u64>,
+    ) -> Result<(Vec<Item>, Option<Turn>)> {
         let mut items = vec![];
         let mut ended = None;
-        for e in self.inner.store.events(id, 0, usize::MAX)? {
+        let Some(start) = start_seq else {
+            return Ok((items, ended));
+        };
+        for e in self
+            .inner
+            .store
+            .events(id, start.saturating_sub(1), TURN_EVENTS)?
+        {
             match e.event {
                 Event::ItemCompleted { item, .. }
                     if item.parent_id.is_none() && item.turn_id.as_deref() == Some(turn_id) =>
                 {
                     items.push(item)
                 }
-                Event::TurnCompleted { turn, .. } if turn.id == turn_id => ended = Some(turn),
+                Event::TurnCompleted { turn, .. } if turn.id == turn_id => {
+                    ended = Some(turn);
+                    break;
+                }
                 _ => {}
             }
         }
@@ -604,15 +761,18 @@ impl Manager {
         turn: &Turn,
         head_before: Option<String>,
         iteration: u32,
+        start_seq: Option<u64>,
     ) -> Result<(ResultSummary, TurnRecord)> {
         let s = self.get_session(id)?;
-        let (items, _) = self.turn_items(id, &turn.id)?;
+        let (items, _) = self.turn_items(id, &turn.id, start_seq)?;
         let outcome = items
             .iter()
             .rev()
             .find(|i| i.kind == ItemKind::AgentMessage && !i.text.trim().is_empty());
         let tests = self.tests_of(&items);
         let mut record = TurnRecord {
+            start_seq,
+            ended_at: turn.ended_at,
             head_before: head_before.clone(),
             ..Default::default()
         };
@@ -622,11 +782,15 @@ impl Manager {
             .clone()
             .filter(|_| !s.folderless && s.mode == SessionMode::Structured);
         let mut stats = None;
+        let mut cut = false;
         if let Some(b) = &backend {
             record.head_after = b.head(&s.cwd);
             record.branch = b.branch(&s.cwd);
             if let Some(before) = &head_before {
-                stats = b.changes_since(&s.cwd, before);
+                if let Some((files, truncated)) = b.changes_since(&s.cwd, before) {
+                    stats = Some(files);
+                    cut = truncated;
+                }
                 if let Some(after) = &record.head_after {
                     record.commits = b.commits_between(&s.cwd, before, after).unwrap_or(0);
                 }
@@ -637,7 +801,7 @@ impl Manager {
         record.files = stats.len() as u32;
         record.added = stats.iter().map(|f| u64::from(f.added)).sum();
         record.deleted = stats.iter().map(|f| u64::from(f.deleted)).sum();
-        record.files_truncated = stats.len() > RECORD_FILES;
+        record.files_truncated = cut || stats.len() > RECORD_FILES;
         stats.truncate(RECORD_FILES);
         record.file_stats = stats;
         let summary = ResultSummary {
@@ -712,34 +876,32 @@ impl Manager {
 
     /// `work.result`, blocking.
     fn build_result(&self, s: &Session, turn_id: &str) -> Result<TurnResult> {
-        let (items, turn) = self.turn_items(&s.id, turn_id)?;
+        let kept = self.turn_record(&s.id, turn_id);
+        let start_seq = kept.as_ref().and_then(|r| r.start_seq);
+        let (items, turn) = self.turn_items(&s.id, turn_id, start_seq)?;
         let delivery = s
             .feature_owner
             .then(|| self.feature(&s.id).ok().and_then(|f| f.report))
             .flatten();
         let summary = match (&s.result, &turn) {
             (Some(r), _) if r.turn_id == turn_id => r.clone(),
-            (_, Some(t)) => self.compute_result(&s.id, t, None, s.iteration)?.0,
+            (_, Some(t)) => {
+                self.compute_result(&s.id, t, None, s.iteration, start_seq)?
+                    .0
+            }
             _ => return Err(no_result()),
         };
-        let record: TurnRecord = self
-            .inner
-            .store
-            .feature_records(WORK_TURNS)?
-            .into_iter()
-            .find(|(k, _)| *k == format!("{}:{turn_id}", s.id))
-            .and_then(|(_, json)| serde_json::from_str(&json).ok())
-            .unwrap_or_else(|| TurnRecord {
-                file_stats: file_changes(&items),
-                ..Default::default()
-            });
+        let record = kept.unwrap_or_else(|| TurnRecord {
+            file_stats: file_changes(&items),
+            ..Default::default()
+        });
         let outcome = items
             .iter()
             .rev()
             .find(|i| i.kind == ItemKind::AgentMessage && !i.text.trim().is_empty());
         let since_review = match (&s.review_base, &self.inner.worktrees) {
             (Some(base), Some(b)) if !s.folderless => {
-                b.changes_since(&s.cwd, base).map(|stats| DiffTotals {
+                b.changes_since(&s.cwd, base).map(|(stats, _)| DiffTotals {
                     files: stats.len() as u32,
                     added: stats.iter().map(|f| u64::from(f.added)).sum(),
                     deleted: stats.iter().map(|f| u64::from(f.deleted)).sum(),
@@ -826,43 +988,6 @@ impl Manager {
         if s.archived {
             return Err(archived());
         }
-        match (&s.work_state, &s.work_reason) {
-            (WorkState::NeedsYou, r) => match r {
-                WorkReason::Failed { .. }
-                | WorkReason::Crashed { .. }
-                | WorkReason::UsageLimit { .. }
-                | WorkReason::AgentStopped { .. }
-                | WorkReason::StoppedOnRestart
-                | WorkReason::EnvelopeReached { .. } => {
-                    if !force {
-                        return Err(WorkError::new(
-                            "needs_force",
-                            "the last turn did not finish; accept with force to accept anyway",
-                        )
-                        .into());
-                    }
-                }
-                WorkReason::PrChangesRequested { .. }
-                | WorkReason::PrChecksFailing { .. }
-                | WorkReason::PrConflict { .. }
-                | WorkReason::PrClosed { .. }
-                | WorkReason::PrReadyToMerge { .. } => {}
-                other => {
-                    return Err(WorkError::new(
-                        "pending_open",
-                        format!("answer what is open first ({})", other.kind()),
-                    )
-                    .into())
-                }
-            },
-            (WorkState::Working, _) => {
-                return Err(
-                    WorkError::new("working", "it is still working; accept once it stops").into(),
-                )
-            }
-            (WorkState::Done, _) if s.acceptance.is_some() => return Ok(s),
-            _ => {}
-        }
         let head = match (&self.inner.worktrees, s.folderless) {
             (Some(b), false) => {
                 let (b, cwd) = (b.clone(), s.cwd.clone());
@@ -873,36 +998,68 @@ impl Manager {
             }
             _ => None,
         };
-        let stash = (s.review.clone(), s.review_base.clone());
-        let s = self.change_session_stored(id, false, |x| {
-            let turn_id = x
-                .review
-                .as_ref()
-                .map(|r| r.turn_id.clone())
-                .or_else(|| x.result.as_ref().map(|r| r.turn_id.clone()));
-            x.acceptance = Some(Acceptance {
-                by: AcceptedBy::User,
-                at: crate::now(),
-                head: head.clone(),
-                turn_id,
-                acknowledged_gaps: acknowledged_gaps.clone(),
-                checked_criteria: checked_criteria.clone(),
-            });
-            if head.is_some() {
-                x.review_base = head.clone();
+        // Checked and made under the session's gate (no message starts a
+        // turn meanwhile) and the derivation lock; the row is checked again
+        // as it is changed, so an event in between makes it stale.
+        let _gate = self.gate(id).await;
+        {
+            let _work = self.inner.work.lock();
+            let s = self.known(id)?;
+            if s.archived {
+                return Err(archived());
             }
-            x.review = None;
-            x.later = None;
-            if force {
-                x.blocker = None;
+            if s.work_state == WorkState::Done
+                && s.acceptance
+                    .as_ref()
+                    .is_some_and(|a| a.by == AcceptedBy::User)
+            {
+                return Ok(s);
             }
-            true
-        })?;
-        if let Some(rt) = self.inner.runtimes.lock().get_mut(id) {
-            rt.unaccept = Some(stash);
+            let inputs = self.work_inputs(&s);
+            accept_allowed(&s, &inputs, force)?;
+            let mut stale = false;
+            self.change_session_stored(id, false, |x| {
+                if x.archived
+                    || x.review != s.review
+                    || x.acceptance != s.acceptance
+                    || x.blocker != s.blocker
+                    || x.pending_count > 0
+                    || x.status == SessionStatus::Running
+                {
+                    stale = true;
+                    return false;
+                }
+                let turn_id = x
+                    .review
+                    .as_ref()
+                    .map(|r| r.turn_id.clone())
+                    .or_else(|| x.result.as_ref().map(|r| r.turn_id.clone()));
+                x.acceptance = Some(Acceptance {
+                    by: AcceptedBy::User,
+                    at: crate::now(),
+                    head: head.clone(),
+                    turn_id,
+                    previous_review: x.review.clone(),
+                    previous_review_base: x.review_base.clone(),
+                    acknowledged_gaps: acknowledged_gaps.clone(),
+                    checked_criteria: checked_criteria.clone(),
+                });
+                if head.is_some() {
+                    x.review_base = head.clone();
+                }
+                x.review = None;
+                x.later = None;
+                if force {
+                    x.blocker = None;
+                }
+                true
+            })?;
+            if stale {
+                return Err(stale_error());
+            }
         }
         self.refresh_work(id, Cause::User);
-        self.get_session(&s.id)
+        self.get_session(id)
     }
 
     /// Tick or untick a criterion of a turn's result (`work.set_criterion`).
@@ -930,34 +1087,37 @@ impl Manager {
         self.known(id)
     }
 
-    /// Undo the user's Accept (`work.unaccept`): back to Ready for review.
-    pub fn work_unaccept(&self, id: &str) -> Result<Session> {
-        let s = self.known(id)?;
-        let Some(a) = s.acceptance.clone().filter(|a| a.by == AcceptedBy::User) else {
-            return Err(WorkError::new("not_accepted", "the user has not accepted it").into());
-        };
-        let stash = self
-            .inner
-            .runtimes
-            .lock()
-            .get_mut(id)
-            .and_then(|rt| rt.unaccept.take());
-        self.change_session_stored(id, false, |x| {
-            match &stash {
-                Some((review, base)) => {
-                    x.review = review.clone();
-                    x.review_base = base.clone();
+    /// Undo the user's Accept (`work.unaccept`): back to Ready for review,
+    /// with the review and baseline the acceptance kept (also after a restart).
+    pub async fn work_unaccept(&self, id: &str) -> Result<Session> {
+        self.known(id)?;
+        let _gate = self.gate(id).await;
+        {
+            let _work = self.inner.work.lock();
+            let s = self.known(id)?;
+            let Some(a) = s.acceptance.clone().filter(|a| a.by == AcceptedBy::User) else {
+                return Err(WorkError::new("not_accepted", "the user has not accepted it").into());
+            };
+            let mut stale = false;
+            self.change_session_stored(id, false, |x| {
+                if x.acceptance.as_ref() != Some(&a) {
+                    stale = true;
+                    return false;
                 }
-                None => {
-                    x.review = a.turn_id.clone().map(|turn_id| ReviewPending {
+                x.review = a.previous_review.clone().or_else(|| {
+                    a.turn_id.clone().map(|turn_id| ReviewPending {
                         turn_id,
                         since: a.at,
-                    });
-                }
+                    })
+                });
+                x.review_base = a.previous_review_base.clone();
+                x.acceptance = None;
+                true
+            })?;
+            if stale {
+                return Err(stale_error());
             }
-            x.acceptance = None;
-            true
-        })?;
+        }
         self.refresh_work(id, Cause::User);
         self.get_session(id)
     }
@@ -1007,9 +1167,165 @@ impl Manager {
     /// What happened since `since`: leaders only, the latest change per session.
     pub fn work_recap(&self, since: DateTime<Utc>) -> Result<Recap> {
         let entries = self.inner.store.work_log_since(since)?;
-        Ok(wk::recap(since, entries, |id| {
+        let mut recap = wk::recap(since, entries, |id| {
             self.get_session(id).ok().map(|s| s.title)
-        }))
+        });
+        recap.spend_by_session = self.spend_by_session(since)?;
+        Ok(recap)
+    }
+
+    /// The sessions that spent the most since `since`, priced as the
+    /// feature cost is (the agent's own cost, else an estimate from tokens).
+    fn spend_by_session(&self, since: DateTime<Utc>) -> Result<Vec<SessionSpend>> {
+        let mut by: HashMap<String, SessionSpend> = HashMap::new();
+        for r in self.inner.store.usage_records(Some(since), None, None)? {
+            let Some((cost, estimated)) = r.cost() else {
+                continue;
+            };
+            let e = by
+                .entry(r.session_id.clone())
+                .or_insert_with(|| SessionSpend {
+                    title: self
+                        .get_session(&r.session_id)
+                        .map(|s| s.title)
+                        .unwrap_or_else(|_| r.session_title.clone()),
+                    session_id: r.session_id.clone(),
+                    cost_usd: 0.0,
+                    estimated: false,
+                });
+            e.cost_usd += cost;
+            e.estimated |= estimated;
+        }
+        let mut out: Vec<SessionSpend> = by.into_values().filter(|s| s.cost_usd > 0.0).collect();
+        out.sort_by(|a, b| b.cost_usd.total_cmp(&a.cost_usd));
+        out.truncate(10);
+        Ok(out)
+    }
+
+    /// Give a turn the iteration it belongs to: a user's turn after a
+    /// review or an Accept starts the next one (as `work::event_facts`
+    /// counts it); a turn that ends keeps its start's.
+    pub(super) fn number_iteration(&self, id: &str, ev: &mut Event) {
+        match ev {
+            Event::TurnStarted { turn, .. } => {
+                let Ok(s) = self.get_session(id) else { return };
+                let user = self
+                    .inner
+                    .runtimes
+                    .lock()
+                    .get(id)
+                    .and_then(|rt| rt.next_origin)
+                    .unwrap_or(Origin::User)
+                    == Origin::User
+                    && !self.delivering_to(id);
+                let next = user && (s.review.is_some() || s.acceptance.is_some());
+                turn.iteration = Some(s.iteration + u32::from(next));
+            }
+            Event::TurnCompleted { turn, .. } if turn.iteration.is_none() => {
+                turn.iteration = self.inner.runtimes.lock().get(id).and_then(|rt| {
+                    rt.current_turn
+                        .as_ref()
+                        .filter(|t| t.id == turn.id)
+                        .and_then(|t| t.iteration)
+                });
+            }
+            _ => {}
+        }
+    }
+
+    /// Make the session's last turn its result, as it is (`work.result_from_last_turn`):
+    /// "Review what's there", e.g. after an envelope stopped it. The session
+    /// becomes Ready; what stopped it is dismissed.
+    pub async fn work_result_from_last_turn(&self, id: &str) -> Result<Session> {
+        let s = self.known(id)?;
+        if s.archived {
+            return Err(archived());
+        }
+        let _gate = self.gate(id).await;
+        let (busy, last, head) = {
+            let rts = self.inner.runtimes.lock();
+            match rts.get(id) {
+                Some(rt) => (
+                    rt.current_turn.is_some() || rt.awaiting(),
+                    rt.last_turn.clone(),
+                    rt.turn_head.clone(),
+                ),
+                None => (false, None, None),
+            }
+        };
+        if busy {
+            return Err(
+                WorkError::new("working", "it is still working; review it once it stops").into(),
+            );
+        }
+        let (turn, start_seq) = match last {
+            Some(t) => t,
+            None => self.find_last_turn(id).ok_or_else(|| {
+                anyhow::Error::from(WorkError::new("no_turn", "it has no turn to review yet"))
+            })?,
+        };
+        let head_before = head.filter(|(t, _)| *t == turn.id).and_then(|(_, h)| h);
+        let mut open = false;
+        let s = self.change_session_stored(id, false, |x| {
+            if x.pending_count > 0 {
+                open = true;
+                return false;
+            }
+            x.review = Some(ReviewPending {
+                turn_id: turn.id.clone(),
+                since: crate::now(),
+            });
+            x.blocker = None;
+            x.later = None;
+            if x.acceptance
+                .as_ref()
+                .is_some_and(|a| a.by == AcceptedBy::Auto)
+            {
+                x.acceptance = None;
+            }
+            true
+        })?;
+        if open {
+            return Err(WorkError::new(
+                "pending_open",
+                "answer the open approval or question first",
+            )
+            .into());
+        }
+        self.refresh_work(id, Cause::User);
+        self.record_result(&s, turn, head_before, start_seq);
+        self.get_session(id)
+    }
+
+    /// The latest turn that ended, from the stored history (after a restart),
+    /// reading at most [`SCAN_EVENTS`] events a page at a time.
+    fn find_last_turn(&self, id: &str) -> Option<(Turn, Option<u64>)> {
+        const PAGE: usize = 2000;
+        let mut after = 0;
+        let mut read = 0;
+        let mut found: Option<(Turn, Option<u64>)> = None;
+        let mut starts: HashMap<String, u64> = HashMap::new();
+        while read < SCAN_EVENTS {
+            let page = self.inner.store.events(id, after, PAGE).ok()?;
+            let last = page.last().map(|e| e.seq)?;
+            read += page.len();
+            after = last;
+            for e in &page {
+                match &e.event {
+                    Event::TurnStarted { turn, .. } => {
+                        starts.insert(turn.id.clone(), e.seq);
+                    }
+                    Event::TurnCompleted { turn, .. } => {
+                        found = Some((turn.clone(), starts.get(&turn.id).copied()));
+                    }
+                    _ => {}
+                }
+            }
+            if page.len() < PAGE {
+                break;
+            }
+        }
+        found
     }
 
     // ------------------------------------------------------------ PRs
@@ -1017,13 +1333,22 @@ impl Manager {
     /// A mod reports a pull request's state for a session. `source` is the
     /// mod's id; it replaces whatever the fact says. An older report than
     /// the one kept (by `checked_at`) is ignored. A merge counts as Accept.
-    pub fn report_pr(&self, id: &str, mut pr: PrFact, source: &str) -> Result<Session> {
-        self.known(id)?;
+    pub async fn report_pr(&self, id: &str, mut pr: PrFact, source: &str) -> Result<Session> {
+        let s = self.known(id)?;
         if pr.url.trim().is_empty() {
             bail!("a pull request needs its url");
         }
         pr.source = source.to_string();
-        let merged = pr.state == PrState::Merged;
+        // A merge counts as Accept only when it is news (not a report of a
+        // merge already known, which comes again after a new turn) and the
+        // pull request is the session's own: from its branch, or opened by
+        // its agent. Never for the sessions above it: they have their own.
+        let newly_merged = pr.state == PrState::Merged
+            && !s
+                .prs
+                .iter()
+                .any(|p| p.url.eq_ignore_ascii_case(&pr.url) && p.state == PrState::Merged);
+        let owned = newly_merged && self.owns_pr(&s, &pr).await;
         let merge_commit = pr.merge_commit.clone();
         self.change_session(id, false, |s| {
             if let Some(old) = s.prs.iter().find(|p| p.url == pr.url) {
@@ -1033,29 +1358,48 @@ impl Manager {
             }
             s.prs.retain(|p| p.url != pr.url);
             s.prs.push(pr.clone());
-            if merged {
+            if owned {
                 merge_accept(s, merge_commit.clone());
             }
             true
         })?;
-        // A leader whose every pull request is merged or closed, one merged, is accepted too.
-        if merged {
-            let mut cur = self.get_session(id)?.orchestrator_id;
-            for _ in 0..MAX_DEPTH {
-                let Some(o) = cur else { break };
-                let prs: Vec<PrFact> = self.tree(&o).into_iter().flat_map(|m| m.prs).collect();
-                let all_landed = prs
-                    .iter()
-                    .all(|p| matches!(p.state, PrState::Merged | PrState::Closed))
-                    && prs.iter().any(|p| p.state == PrState::Merged);
-                if all_landed {
-                    let _ = self.change_session(&o, false, |s| merge_accept(s, None));
-                }
-                cur = self.get_session(&o).ok().and_then(|s| s.orchestrator_id);
-            }
-        }
         self.refresh_work(id, Cause::Event);
         self.get_session(id)
+    }
+
+    /// Whether `pr` is the session's own: its repository and head branch are
+    /// the session's folder's, or the session's agent opened it (`gh pr
+    /// create` printed its URL). A URL an agent merely added is not.
+    async fn owns_pr(&self, s: &Session, pr: &PrFact) -> bool {
+        let me = self.clone();
+        let (s, pr) = (s.clone(), pr.clone());
+        tokio::task::spawn_blocking(move || {
+            if let (Some(b), false) = (&me.inner.worktrees, s.folderless) {
+                let branch = s
+                    .worktree
+                    .as_ref()
+                    .map(|w| w.branch.clone())
+                    .or_else(|| b.branch(&s.cwd));
+                let same_repo = b
+                    .github_repo(&s.cwd)
+                    .is_some_and(|r| r.eq_ignore_ascii_case(&pr.repo));
+                if same_repo && branch.is_some() && branch == pr.head_ref {
+                    return true;
+                }
+            }
+            let url = pr.url.to_ascii_lowercase();
+            me.any_item(&s.id, |i| {
+                i.kind == ItemKind::CommandExec
+                    && wk::exit_code_of(i) == Some(0)
+                    && wk::command_of(i).is_some_and(|c| wk::runs_command(&c, "gh pr create"))
+                    && i.data
+                        .get("output")
+                        .and_then(|o| o.as_str())
+                        .is_some_and(|o| o.to_ascii_lowercase().contains(&url))
+            })
+        })
+        .await
+        .unwrap_or(false)
     }
 
     /// A mod forgets a pull request of a session (Unlink).
@@ -1082,12 +1426,23 @@ impl Manager {
                 .as_ref()
                 .is_some_and(|l| l.until.is_some_and(|u| u <= now))
             {
+                // The deadline as it is now: parked again meanwhile for
+                // longer, or brought back, it stays as it is.
+                let mut cleared = false;
                 let _ = self.change_session(&s.id, false, |x| {
-                    x.later
-                        .take()
-                        .is_some_and(|l| l.until.is_some_and(|u| u <= now))
+                    let due = x
+                        .later
+                        .as_ref()
+                        .is_some_and(|l| l.until.is_some_and(|u| u <= now));
+                    if due {
+                        x.later = None;
+                        cleared = true;
+                    }
+                    due
                 });
-                self.refresh_work(&s.id, Cause::Timer);
+                if cleared {
+                    self.refresh_work(&s.id, Cause::Timer);
+                }
             }
         }
         self.refresh_all_work(Cause::Event);
@@ -1119,32 +1474,61 @@ impl Manager {
         }
     }
 
-    /// Archive leaders done for `work.done_archive_days`, unless pinned,
-    /// with their workers.
+    /// Archive leaders done for `work.done_archive_days`, with their
+    /// workers: not a tree with a pinned session, a live agent or terminal,
+    /// a turn running or on its way, or something waiting on the user.
+    /// Checked for the whole tree, then again for each session under its
+    /// gate right before it is archived.
     async fn archive_done(&self, now: DateTime<Utc>) {
         let days = self.done_archive_days();
         if days == 0 {
             return;
         }
-        let due: Vec<Session> = self
-            .list_sessions()
-            .into_iter()
-            .filter(|s| {
-                s.orchestrator_id.is_none()
-                    && !s.archived
-                    && !s.pinned
-                    && s.work_state == WorkState::Done
-                    && s.done_at
-                        .is_some_and(|d| d + Duration::days(i64::from(days)) <= now)
-            })
-            .collect();
-        for s in due {
-            for m in self.tree(&s.id).into_iter().rev() {
-                if let Err(e) = self.set_archived(&m.id, true).await {
+        let old_done = |s: &Session| {
+            s.orchestrator_id.is_none()
+                && !s.archived
+                && !s.pinned
+                && s.work_state == WorkState::Done
+                && s.done_at
+                    .is_some_and(|d| d + Duration::days(i64::from(days)) <= now)
+        };
+        let due: Vec<Session> = self.list_sessions().into_iter().filter(old_done).collect();
+        'tree: for leader in due {
+            let tree = self.tree(&leader.id);
+            if !tree.iter().all(|m| self.may_archive(m)) {
+                continue;
+            }
+            // Workers first, the leader last.
+            for m in tree.iter().rev() {
+                let _gate = self.gate(&m.id).await;
+                let still = self.get_session(&leader.id).is_ok_and(|l| old_done(&l))
+                    && self.get_session(&m.id).is_ok_and(|s| self.may_archive(&s));
+                if !still {
+                    continue 'tree;
+                }
+                if let Err(e) = self.set_archived_gated(&m.id, true).await {
                     tracing::warn!("archive done session {}: {e:#}", m.id);
+                    continue 'tree;
                 }
             }
         }
+    }
+
+    /// Nothing about `s` is going on or open: it may be archived on its own.
+    fn may_archive(&self, s: &Session) -> bool {
+        let quiet = self.inner.runtimes.lock().get(&s.id).is_none_or(|rt| {
+            rt.driver.is_none()
+                && rt.pty.is_none()
+                && rt.current_turn.is_none()
+                && rt.awaiting_turn.is_none()
+                && rt.pending_approvals.is_empty()
+                && rt.pending_inputs.is_empty()
+        });
+        quiet
+            && !s.pinned
+            && s.pending_count == 0
+            && s.status != SessionStatus::Running
+            && !self.aura_in_flight(&s.id)
     }
 
     // ------------------------------------------------------------ follows
@@ -1205,6 +1589,8 @@ fn merge_accept(s: &mut Session, merge_commit: Option<String>) -> bool {
         at: crate::now(),
         head: merge_commit,
         turn_id: s.review.as_ref().map(|r| r.turn_id.clone()),
+        previous_review: s.review.clone(),
+        previous_review_base: s.review_base.clone(),
         acknowledged_gaps: vec![],
         checked_criteria: vec![],
     });
@@ -1269,6 +1655,65 @@ fn fix_branch(title: &str) -> String {
     } else {
         format!("fix/{slug}-{tag}")
     }
+}
+
+/// Whether Accept may go ahead (target-flow-spec §3.2): never with
+/// something open for the user, even while parked; a blocker or a pull
+/// request that needs the user only with `force`; not while it works.
+fn accept_allowed(s: &Session, inputs: &Inputs, force: bool) -> Result<()> {
+    let (state, reason) = wk::derive(s, inputs);
+    if s.pending_count > 0 || inputs.pending.is_some() {
+        return Err(
+            WorkError::new("pending_open", "answer the open approval or question first").into(),
+        );
+    }
+    match (state, &reason) {
+        (
+            WorkState::NeedsYou,
+            WorkReason::Failed { .. }
+            | WorkReason::Crashed { .. }
+            | WorkReason::UsageLimit { .. }
+            | WorkReason::AgentStopped { .. }
+            | WorkReason::StoppedOnRestart
+            | WorkReason::EnvelopeReached { .. },
+        ) if !force => Err(WorkError::new(
+            "needs_force",
+            "the last turn did not finish; accept with force to accept anyway",
+        )
+        .into()),
+        (
+            WorkState::NeedsYou,
+            WorkReason::PrChangesRequested { .. }
+            | WorkReason::PrChecksFailing { .. }
+            | WorkReason::PrConflict { .. }
+            | WorkReason::PrClosed { .. }
+            | WorkReason::PrReadyToMerge { .. },
+        ) if !force => Err(WorkError::new(
+            "needs_force",
+            "its pull request needs you; accept with force to accept anyway",
+        )
+        .into()),
+        (
+            WorkState::NeedsYou,
+            WorkReason::Approval { .. }
+            | WorkReason::Question { .. }
+            | WorkReason::Decision { .. }
+            | WorkReason::Checkpoint { .. }
+            | WorkReason::WorkerNeedsYou { .. },
+        ) => Err(WorkError::new(
+            "pending_open",
+            format!("answer what is open first ({})", reason.kind()),
+        )
+        .into()),
+        (WorkState::Working, _) => {
+            Err(WorkError::new("working", "it is still working; accept once it stops").into())
+        }
+        _ => Ok(()),
+    }
+}
+
+fn stale_error() -> anyhow::Error {
+    WorkError::new("stale", "it changed meanwhile; look again before accepting").into()
 }
 
 fn no_result() -> anyhow::Error {

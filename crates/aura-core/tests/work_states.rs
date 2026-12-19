@@ -52,6 +52,8 @@ impl Provider for Agents {
             binary: None,
             capabilities: CapabilitySet {
                 structured: true,
+                // Like Codex: a message may steer the running turn.
+                steer: true,
                 ..Default::default()
             },
             agents: vec![],
@@ -150,6 +152,7 @@ impl World {
             usage: None,
             error: None,
             stop_reason: None,
+            iteration: None,
         };
         self.emit(
             id,
@@ -234,6 +237,7 @@ fn pr(state: PrState, checks: ChecksState) -> PrFact {
         mergeable: Some(true),
         merge_queued: false,
         head_sha: None,
+        head_ref: None,
         merge_commit: (state == PrState::Merged).then(|| "abc".into()),
         source: String::new(),
         checked_at: now(),
@@ -292,6 +296,22 @@ async fn turns_end_in_review_idle_or_needs_you_by_how_they_finished() {
             message: "overloaded".into()
         }
     );
+    // "Review what's there": the last turn becomes the result, ready.
+    let there = w.m.work_result_from_last_turn(&s.id).await.unwrap();
+    assert_eq!((there.work_state, there.blocker), (WorkState::Review, None));
+    // Each turn carries its iteration: 0 for the first, 1 for the
+    // interrupted one after its review, still 1 for the failed one (no
+    // review in between).
+    let iterations: Vec<Option<u32>> =
+        w.m.history(&s.id, 0, 1000)
+            .unwrap()
+            .into_iter()
+            .filter_map(|e| match e.event {
+                Event::TurnStarted { turn, .. } => Some(turn.iteration),
+                _ => None,
+            })
+            .collect();
+    assert_eq!(iterations, vec![Some(0), Some(1), Some(1)]);
 
     // An ACP agent that hit its token limit stopped without finishing.
     w.m.send(&s.id, Input::default()).await.unwrap();
@@ -406,6 +426,7 @@ async fn an_orchestrator_works_until_its_workers_settle_and_a_workers_question_r
                 usage: None,
                 error: None,
                 stop_reason: None,
+                iteration: None,
             },
         },
     );
@@ -430,11 +451,102 @@ async fn an_orchestrator_works_until_its_workers_settle_and_a_workers_question_r
 }
 
 #[tokio::test]
+async fn steering_reserves_no_turn_and_a_deferred_review_comes_once_the_tree_settles() {
+    let w = world();
+    let o = w
+        .session(CreateSessionOpts {
+            orchestrator: true,
+            ..Default::default()
+        })
+        .await;
+    // A message steered into the running turn starts no turn of its own: once
+    // that turn ends, nothing is in flight and the result is ready.
+    w.turn(&o.id, false, vec![], TurnStatus::Running).await;
+    w.until_with(&o.id, |s| s.status == SessionStatus::Running)
+        .await;
+    w.m.send(
+        &o.id,
+        Input {
+            text: "also this".into(),
+            steer: true,
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+    let running = w.sinks.lock().get(&o.id).cloned().unwrap();
+    let turn_id = {
+        // The test's turn: the one it started above.
+        let ev = w.m.history(&o.id, 0, 1000).unwrap();
+        ev.iter()
+            .rev()
+            .find_map(|e| match &e.event {
+                Event::TurnStarted { turn, .. } => Some(turn.id.clone()),
+                _ => None,
+            })
+            .unwrap()
+    };
+    running
+        .send(Event::TurnCompleted {
+            session_id: o.id.clone(),
+            turn: Turn {
+                id: turn_id,
+                session_id: o.id.clone(),
+                status: TurnStatus::Completed,
+                started_at: now(),
+                ended_at: Some(now()),
+                usage: None,
+                error: None,
+                stop_reason: None,
+                iteration: None,
+            },
+        })
+        .unwrap();
+    w.until(&o.id, WorkState::Review).await;
+
+    // Its next turn ends while a worker runs: the review waits, and comes
+    // when the tree settles, here by archiving the worker (no report turn).
+    let worker = w
+        .session(CreateSessionOpts {
+            orchestrator_id: Some(o.id.clone()),
+            ..Default::default()
+        })
+        .await;
+    w.turn(&worker.id, false, vec![], TurnStatus::Running).await;
+    w.turn(
+        &o.id,
+        false,
+        vec![reply("Dispatched.")],
+        TurnStatus::Completed,
+    )
+    .await;
+    w.until_with(&o.id, |s| {
+        s.work_reason == WorkReason::WorkersRunning { count: 1 }
+    })
+    .await;
+    w.m.set_archived(&worker.id, true).await.unwrap();
+    w.until(&o.id, WorkState::Review).await;
+}
+
+#[tokio::test]
 async fn accept_and_merge_close_the_loop_and_viewing_changes_nothing() {
     let w = world();
     let s = w.session(Default::default()).await;
-    w.turn(&s.id, false, vec![reply("Ready.")], TurnStatus::Completed)
-        .await;
+    // Its agent opened the PR: `gh pr create` printed its URL.
+    let opened = Item::new("x", None, ItemKind::CommandExec)
+        .with_data(serde_json::json!({
+            "command": "bash -lc 'gh pr create --fill'",
+            "output": "https://github.com/o/r/pull/7\n",
+            "exit_code": 0
+        }))
+        .completed();
+    w.turn(
+        &s.id,
+        false,
+        vec![opened, reply("Ready.")],
+        TurnStatus::Completed,
+    )
+    .await;
     w.until(&s.id, WorkState::Review).await;
 
     // Opening it is not reviewing it.
@@ -457,15 +569,36 @@ async fn accept_and_merge_close_the_loop_and_viewing_changes_nothing() {
         WorkState::Done
     );
     assert_eq!(
-        w.m.work_unaccept(&s.id).unwrap().work_state,
+        w.m.work_unaccept(&s.id).await.unwrap().work_state,
         WorkState::Review
     );
     let err = w.m.work_bring_back(&s.id).unwrap_err();
     assert_eq!(err.downcast_ref::<WorkError>().unwrap().code, "not_later");
 
+    // A merged PR an agent only added (not its branch, not opened by it)
+    // accepts nothing.
+    let other = w.session(Default::default()).await;
+    w.turn(
+        &other.id,
+        false,
+        vec![reply("Ready.")],
+        TurnStatus::Completed,
+    )
+    .await;
+    w.until(&other.id, WorkState::Review).await;
+    w.m.report_pr(
+        &other.id,
+        pr(PrState::Merged, ChecksState::Passing),
+        "pr-status",
+    )
+    .await
+    .unwrap();
+    assert_eq!(w.m.get_session(&other.id).unwrap().acceptance, None);
+
     // A merge of a never-accepted result counts as Accept, and is news.
     let mut rx = w.m.subscribe();
     w.m.report_pr(&s.id, pr(PrState::Open, ChecksState::Pending), "pr-status")
+        .await
         .unwrap();
     assert_eq!(
         w.m.get_session(&s.id).unwrap().work_state,
@@ -476,6 +609,7 @@ async fn accept_and_merge_close_the_loop_and_viewing_changes_nothing() {
         pr(PrState::Merged, ChecksState::Passing),
         "pr-status",
     )
+    .await
     .unwrap();
     let done = w.m.get_session(&s.id).unwrap();
     assert_eq!(done.work_state, WorkState::Done);
@@ -496,13 +630,88 @@ async fn accept_and_merge_close_the_loop_and_viewing_changes_nothing() {
     // An older report than the one kept is ignored.
     let mut stale = pr(PrState::Open, ChecksState::Failing);
     stale.checked_at = now() - chrono::Duration::hours(1);
-    w.m.report_pr(&s.id, stale, "pr-status").unwrap();
+    w.m.report_pr(&s.id, stale, "pr-status").await.unwrap();
     assert_eq!(w.m.get_session(&s.id).unwrap().work_state, WorkState::Done);
-    // The recap has it, once.
+    // The recap has it, once, and the other one still ready.
     let recap =
         w.m.work_recap(now() - chrono::Duration::minutes(5))
             .unwrap();
-    assert_eq!((recap.done, recap.merged, recap.entries.len()), (1, 1, 1));
+    assert_eq!((recap.done, recap.merged, recap.review), (1, 1, 1));
+}
+
+#[tokio::test]
+async fn accept_refuses_what_is_open_and_its_undo_survives_a_restart() {
+    let w = world();
+    let code = |e: anyhow::Error| e.downcast_ref::<WorkError>().unwrap().code;
+
+    // An open approval blocks Accept, also while the session is parked.
+    let asking = w.session(Default::default()).await;
+    let t = w.turn(&asking.id, false, vec![], TurnStatus::Running).await;
+    w.emit(
+        &asking.id,
+        Event::ApprovalRequested {
+            session_id: asking.id.clone(),
+            approval: Approval {
+                id: "ap".into(),
+                session_id: asking.id.clone(),
+                turn_id: Some(t.id),
+                item_id: None,
+                kind: ApprovalKind::Command,
+                title: "ls".into(),
+                description: None,
+                payload: serde_json::json!({}),
+                options: vec![ApprovalOption::Accept],
+                created_at: now(),
+            },
+        },
+    );
+    w.until(&asking.id, WorkState::NeedsYou).await;
+    assert_eq!(
+        w.m.work_later(&asking.id, None).unwrap().work_state,
+        WorkState::Later
+    );
+    assert_eq!(
+        code(
+            w.m.work_accept(&asking.id, true, vec![], vec![])
+                .await
+                .unwrap_err()
+        ),
+        "pending_open"
+    );
+
+    // A pull request that needs the user: Accept only with force.
+    let s = w.session(Default::default()).await;
+    w.turn(&s.id, false, vec![reply("Ready.")], TurnStatus::Completed)
+        .await;
+    w.until(&s.id, WorkState::Review).await;
+    let since = w.m.get_session(&s.id).unwrap().review.unwrap().since;
+    let mut ready = pr(PrState::Open, ChecksState::Passing);
+    ready.review = ReviewState::Approved;
+    w.m.report_pr(&s.id, ready, "pr-status").await.unwrap();
+    assert!(matches!(
+        w.m.get_session(&s.id).unwrap().work_reason,
+        WorkReason::PrReadyToMerge { .. }
+    ));
+    assert_eq!(
+        code(
+            w.m.work_accept(&s.id, false, vec![], vec![])
+                .await
+                .unwrap_err()
+        ),
+        "needs_force"
+    );
+    let accepted = w.m.work_accept(&s.id, true, vec![], vec![]).await.unwrap();
+    assert_eq!(
+        accepted.acceptance.unwrap().previous_review.unwrap().since,
+        since
+    );
+
+    // Undo works the same after a restart: the review comes back as it was.
+    let again = world_with(w.store.clone());
+    again.m.restore().unwrap();
+    let back = again.m.work_unaccept(&s.id).await.unwrap();
+    assert_eq!(back.review.unwrap().since, since);
+    assert_eq!(back.acceptance, None);
 }
 
 #[tokio::test]

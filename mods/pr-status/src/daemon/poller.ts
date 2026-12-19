@@ -350,8 +350,22 @@ export class PrPoller {
 
     // Without a PR on screen no PR is read, and no notification or gh check asked for; only a
     // watched session's branch may still be looked up (its PR is what would show).
+    // A PR shared by several trees comes from the sessions of all of them.
     const visible = new Map<string, PrRef>();
-    for (const refs of trees.values()) for (const ref of refs) visible.set(prKey(ref.url), ref);
+    for (const refs of trees.values()) {
+      for (const ref of refs) {
+        const key = prKey(ref.url);
+        const known = visible.get(key);
+        if (!known) visible.set(key, { ...ref, sources: [...ref.sources] });
+        else for (const src of ref.sources) if (!known.sources.some((x) => x.sessionId === src.sessionId)) known.sources.push(src);
+      }
+    }
+    // What is known already goes to every session it comes from now, merged PRs (never read
+    // again) included: a session that just took the PR up, or Aura after a restart, has it.
+    for (const [key, ref] of visible) {
+      const e = this.entries.get(key);
+      if (e?.status && e.readAt) await this.work.report(ref, e.status, e.readAt);
+    }
     if (visible.size === 0) {
       // A branch lookup is waiting: whether gh works is asked again first, so an earlier block
       // that has passed does not keep discovery off for good.

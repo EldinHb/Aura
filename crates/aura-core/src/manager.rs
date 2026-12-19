@@ -65,12 +65,18 @@ pub trait WorktreeBackend: Send + Sync {
         None
     }
     /// What changed in `cwd` (its working tree, untracked files included)
-    /// since commit `base`, per file. Blocking.
-    fn changes_since(&self, _cwd: &str, _base: &str) -> Option<Vec<FileStat>> {
+    /// since commit `base`, per file, read within bounds (and without
+    /// running anything the repository's config names); true when cut.
+    /// Blocking.
+    fn changes_since(&self, _cwd: &str, _base: &str) -> Option<(Vec<FileStat>, bool)> {
         None
     }
     /// How many commits `to` has that `from` has not. Blocking.
     fn commits_between(&self, _cwd: &str, _from: &str, _to: &str) -> Option<u32> {
+        None
+    }
+    /// The GitHub repository (`owner/name`) of `cwd`'s remotes. Blocking.
+    fn github_repo(&self, _cwd: &str) -> Option<String> {
         None
     }
 }
@@ -128,11 +134,26 @@ struct Runtime {
     /// Counts turns started: work finished after a turn ended checks that no
     /// newer turn began meanwhile.
     turn_seq: u64,
-    /// The work state under Later at the last derivation, with its reason
-    /// kind and the pending count, to tell a new reason to need the user.
-    work_basis: Option<(WorkState, &'static str, u32)>,
-    /// What `work.unaccept` puts back: the review and baseline before Accept.
-    unaccept: Option<(Option<ReviewPending>, Option<String>)>,
+    /// Where the latest turn starts in the stored history, so its items are
+    /// read from there rather than from the session's first event.
+    turn_start_seq: Option<u64>,
+    /// The latest turn that ended, and where it starts in the history.
+    last_turn: Option<(Turn, Option<u64>)>,
+    /// What made the session need the user at the last derivation, by
+    /// identity (see `work::needs_keys`): a parked session wakes for a new one.
+    work_basis: Option<std::collections::BTreeSet<String>>,
+    /// An orchestrator turn whose result waits for its tree to settle: the
+    /// turn and its `turn_seq`; reviewed once nothing runs under it.
+    deferred_review: Option<(Turn, u64)>,
+}
+
+impl Runtime {
+    /// A message is on its way to the agent and its turn has not started,
+    /// within the time a turn may take to start.
+    fn awaiting(&self) -> bool {
+        self.awaiting_turn
+            .is_some_and(|t| t.elapsed() < idle::AWAITING_TURN_LIMIT)
+    }
 }
 
 /// An event on its way to the manager, with the driver it came from; none
@@ -1295,6 +1316,18 @@ impl Manager {
                 self.pty_input(id, &data)
             }
             SessionMode::Structured => {
+                // Steered into the running turn (Codex): no new turn starts,
+                // so nothing is reserved for one.
+                let steers = input.steer
+                    && self
+                        .provider(s.provider)
+                        .is_ok_and(|p| p.capabilities().steer)
+                    && self
+                        .inner
+                        .runtimes
+                        .lock()
+                        .get(id)
+                        .is_some_and(|rt| rt.current_turn.is_some());
                 let driver = {
                     // Until the message is on its way, the agent is not
                     // stopped under it: once `awaiting_turn` is set the
@@ -1303,13 +1336,26 @@ impl Manager {
                     self.forget_limit(id)?;
                     let driver = self.prepare_send(id).await?;
                     if let Some(rt) = self.inner.runtimes.lock().get_mut(id) {
-                        rt.next_origin = Some(origin);
+                        if !steers {
+                            rt.next_origin = Some(origin);
+                        }
                     }
                     driver
                 };
                 // On its way: the session works now.
                 self.refresh_work(id, work::Cause::Event);
-                self.dispatch_input(id, driver, input).await
+                let sent = self.dispatch_input(id, driver, input).await;
+                if steers && sent.is_ok() {
+                    // The running turn took it; if that turn ended meanwhile
+                    // and a new one started, its start cleared this anyway.
+                    if let Some(rt) = self.inner.runtimes.lock().get_mut(id) {
+                        if rt.current_turn.is_some() {
+                            rt.awaiting_turn = None;
+                        }
+                    }
+                    self.refresh_work(id, work::Cause::Event);
+                }
+                sent
             }
         }
     }
@@ -1603,6 +1649,11 @@ impl Manager {
 
     pub async fn set_archived(&self, id: &str, archived: bool) -> Result<Session> {
         let _gate = self.gate(id).await;
+        self.set_archived_gated(id, archived).await
+    }
+
+    /// [`Manager::set_archived`], with the session's gate held by the caller.
+    pub(super) async fn set_archived_gated(&self, id: &str, archived: bool) -> Result<Session> {
         if archived {
             self.forget_limit(id)?;
             self.stop_gated(id).await?;
@@ -1611,7 +1662,9 @@ impl Manager {
         if archived {
             self.unavailable(&s, "was archived", true);
         }
-        Ok(s)
+        // An archived worker no longer counts in its leader's state.
+        self.refresh_work(id, work::Cause::Event);
+        self.get_session(id)
     }
 
     /// Stop a session because the user (or its orchestrator) asked to: as
@@ -2042,7 +2095,10 @@ impl Manager {
             x.status = SessionStatus::Running;
             x.exit_code = None;
             x.last_error = None;
+            // Running again: an earlier exit's failure is over.
+            x.blocker = None;
         })?;
+        self.refresh_work(id, work::Cause::Event);
         let me = self.clone();
         let sid = id.to_string();
         tokio::spawn(async move {
@@ -2405,6 +2461,7 @@ impl Manager {
             self.keep_conversation_prompt(&sid, native_id);
         }
         self.attach_staged(&mut ev);
+        self.number_iteration(&sid, &mut ev);
         // Bookkeeping only: it must not touch the session row, which would
         // bump `last_activity` and reorder the sidebar.
         if matches!(ev, Event::NoticesCleared { .. }) {
@@ -2442,9 +2499,11 @@ impl Manager {
                     | Event::ItemCompleted { .. }
                     | Event::TurnCompleted { .. }
             );
+        let mut stored_seq = None;
         if ev.is_persistent() && !skip_persist {
-            if let Err(e) = self.inner.store.append_event(&sid, &ev) {
-                tracing::warn!("persist event failed: {e}");
+            match self.inner.store.append_event(&sid, &ev) {
+                Ok(seq) => stored_seq = Some(seq),
+                Err(e) => tracing::warn!("persist event failed: {e}"),
             }
         }
         // A resumed session replays turns that were kept when they ran.
@@ -2462,11 +2521,17 @@ impl Manager {
                     rt.turn_origin = Some(rt.next_origin.take().unwrap_or(work::Origin::User));
                     rt.turn_changed = false;
                     rt.turn_head = None;
+                    rt.turn_start_seq = stored_seq;
                     rt.turn_seq += 1;
+                    // This turn decides now, not one before it.
+                    rt.deferred_review = None;
                 }
-                Event::TurnCompleted { .. } => {
+                Event::TurnCompleted { turn, .. } => {
                     rt.current_turn = None;
                     rt.live_items.clear();
+                    if !replaying {
+                        rt.last_turn = Some((turn.clone(), rt.turn_start_seq));
+                    }
                 }
                 Event::ItemStarted { item, .. } => {
                     rt.live_items.insert(item.id.clone(), item.clone());
