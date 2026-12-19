@@ -490,6 +490,36 @@ impl Manager {
         }
     }
 
+    /// A new session gets the default caps, when they are set: an agent
+    /// session, a worker an orchestrator starts too. A dollar default with
+    /// the session's price unknown is left out; a time default still holds.
+    pub(super) async fn apply_envelope_defaults(&self, s: &Session) {
+        if s.mode != SessionMode::Structured {
+            return;
+        }
+        let cap = |key: &str| {
+            self.get_setting(key)
+                .ok()
+                .flatten()
+                .and_then(|v| v.trim().parse::<f64>().ok())
+                .filter(|v| v.is_finite() && *v > 0.0)
+        };
+        let usd = cap(en::DEFAULT_USD_KEY).filter(|_| Self::priced(s));
+        let minutes = cap(en::DEFAULT_MINUTES_KEY);
+        if usd.is_none() && minutes.is_none() {
+            return;
+        }
+        let scope = EnvelopeScope::Session {
+            session_id: s.id.clone(),
+        };
+        if let Err(e) = self
+            .envelope_set(scope, usd.map(Some), minutes.map(Some))
+            .await
+        {
+            tracing::warn!("could not give {} its default envelope: {e:#}", s.id);
+        }
+    }
+
     // ------------------------------------------------------------ measuring
 
     /// A session's turn started or ended, or its usage changed (live):

@@ -1077,6 +1077,8 @@ impl Manager {
             session: session.clone(),
         });
         self.remember_group(&session);
+        // Its default envelope (`envelope.default_usd` / `_minutes`), workers too.
+        self.apply_envelope_defaults(&session).await;
 
         match session.mode {
             SessionMode::Terminal => {

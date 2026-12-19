@@ -517,7 +517,9 @@ pub enum Blocker {
     },
     StoppedOnRestart,
     /// An envelope reached its cap; Aura interrupted the sessions in its
-    /// scope. `envelope.raise` clears it and resumes them.
+    /// scope. The user's options: `envelope.raise` clears it and resumes
+    /// them (`+`); `work.result_from_last_turn` reviews what is there (`r`);
+    /// `work.dismiss` stops here (`d`). Accept needs `force`.
     Envelope {
         envelope_id: String,
         measure: EnvelopeMeasure,

@@ -152,3 +152,35 @@ async fn wrap_up_at_80_then_stop_and_block_at_100_then_raise_and_resume() {
     assert_eq!(m.get_session(&s.id).unwrap().blocker, None);
     assert!(seen.lock().sent.iter().any(|t| t == "Continue."));
 }
+
+#[tokio::test]
+async fn new_sessions_get_the_default_caps() {
+    let seen: Shared = Default::default();
+    let m = Manager::new(
+        Arc::new(MemoryStore::default()),
+        vec![Arc::new(Fake(seen.clone(), ProviderKind::Codex))],
+        None,
+    );
+    m.set_setting(envelopes::DEFAULT_USD_KEY, "5").unwrap();
+    m.set_setting(envelopes::DEFAULT_MINUTES_KEY, "60").unwrap();
+    let opts = |model: &str| CreateSessionOpts {
+        provider: ProviderKind::Codex,
+        model: Some(model.into()),
+        cwd: std::env::temp_dir().display().to_string(),
+        ..Default::default()
+    };
+    let get = |s: &Session| {
+        m.envelope_get(&EnvelopeScope::Session {
+            session_id: s.id.clone(),
+        })
+        .unwrap()
+        .unwrap()
+    };
+    let priced = m.create_session(opts("gpt-5")).await.unwrap();
+    let e = get(&priced);
+    assert_eq!((e.cap_usd, e.cap_minutes), (Some(5.0), Some(60.0)));
+    // A model without a known price: the time cap only.
+    let unpriced = m.create_session(opts("some-local-model")).await.unwrap();
+    let e = get(&unpriced);
+    assert_eq!((e.cap_usd, e.cap_minutes), (None, Some(60.0)));
+}

@@ -31,6 +31,12 @@ pub struct EnvelopeRaise {
 /// A cap in `envelope.set`: left out, it stays; null removes it.
 pub type CapChange = Option<Option<f64>>;
 
+/// What the envelope blocker's "Review what's there" (`r`) calls:
+/// `{id}` → Session; the last turn becomes the result. Built by the
+/// work-states track. Accepting a session blocked by an envelope needs
+/// `work.accept {force: true}`.
+pub const REVIEW_METHOD: &str = "work.result_from_last_turn";
+
 /// Setting: the dollar cap a new session gets; empty: none.
 pub const DEFAULT_USD_KEY: &str = "envelope.default_usd";
 /// Setting: the minutes cap a new session gets; empty: none.
