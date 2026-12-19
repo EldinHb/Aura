@@ -248,6 +248,8 @@ impl Manager {
             session_id: f.owner_id.clone(),
             feature: f.clone(),
         });
+        // A decision or checkpoint opened or answered.
+        self.refresh_work(&f.owner_id, crate::work::Cause::Event);
         Ok(())
     }
 
@@ -706,6 +708,9 @@ impl Manager {
             Ok(())
         })?;
         self.post_card(owner, FeatureCardKind::Report, "report", "Delivery report");
+        if let Some(report) = &f.report {
+            self.work_delivered(owner, report);
+        }
         // A good moment to look back at the roles the team kept improvising.
         self.suggest_in_background(owner);
         Ok(f)

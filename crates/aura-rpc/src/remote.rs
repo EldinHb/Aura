@@ -58,6 +58,7 @@ pub const REMOTE_ALLOWED_METHODS: &[&str] = &[
     "session.respond_approval",
     "session.respond_input",
     "session.mark_seen",
+    "session.mark_unread",
     "session.create",
     // Work states: the user's review actions and the recap. Reporting PR
     // state is the mods' (and refused to everyone over RPC).
@@ -67,6 +68,7 @@ pub const REMOTE_ALLOWED_METHODS: &[&str] = &[
     "work.bring_back",
     "work.dismiss",
     "work.result",
+    "work.result_from_last_turn",
     "work.recap",
     "work.set_criterion",
     "work.set_critic",

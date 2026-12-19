@@ -196,6 +196,16 @@ const MIGRATIONS: &[&str] = &[
            + COALESCE(json_extract(t.usage, '$.cached_input_tokens'), 0) > 0
            OR COALESCE(json_extract(t.usage, '$.total_cost_usd'), 0) > 0);
     "#,
+    // v7: work-state changes, kept 30 days for the recap (see aura_core::work).
+    r#"
+    CREATE TABLE IF NOT EXISTS work_log (
+        session_id TEXT NOT NULL,
+        leader_id TEXT NOT NULL,
+        at_ms INTEGER NOT NULL,
+        json TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS work_log_at ON work_log(at_ms);
+    "#,
 ];
 
 pub struct SqliteStore {
@@ -371,6 +381,39 @@ impl Store for SqliteStore {
         self.conn.lock().execute(
             "DELETE FROM feature_records WHERE namespace = ?1 AND id = ?2",
             params![namespace, id],
+        )?;
+        Ok(())
+    }
+    fn append_work_log(&self, entry: &aura_core::work::WorkLogEntry) -> Result<()> {
+        self.conn.lock().execute(
+            "INSERT INTO work_log (session_id, leader_id, at_ms, json) VALUES (?1, ?2, ?3, ?4)",
+            params![
+                entry.session_id,
+                entry.leader_id,
+                entry.at.timestamp_millis(),
+                serde_json::to_string(entry)?
+            ],
+        )?;
+        Ok(())
+    }
+    fn work_log_since(&self, since: DateTime<Utc>) -> Result<Vec<aura_core::work::WorkLogEntry>> {
+        let conn = self.conn.lock();
+        let mut stmt = conn
+            .prepare_cached("SELECT json FROM work_log WHERE at_ms >= ?1 ORDER BY at_ms, rowid")?;
+        let rows = stmt.query_map(params![since.timestamp_millis()], |r| r.get::<_, String>(0))?;
+        let mut out = Vec::new();
+        for json in rows {
+            match serde_json::from_str(&json?) {
+                Ok(e) => out.push(e),
+                Err(e) => tracing::warn!("skipping unreadable work log entry: {e}"),
+            }
+        }
+        Ok(out)
+    }
+    fn prune_work_log(&self, before: DateTime<Utc>) -> Result<()> {
+        self.conn.lock().execute(
+            "DELETE FROM work_log WHERE at_ms < ?1",
+            params![before.timestamp_millis()],
         )?;
         Ok(())
     }
@@ -707,6 +750,7 @@ mod tests {
                 usage: None,
                 error: None,
                 stop_reason: None,
+                iteration: None,
             },
         };
         assert_eq!(s.append_event("a", &turn("a")).unwrap(), 1);
@@ -1156,6 +1200,7 @@ mod tests {
                 usage,
                 error: None,
                 stop_reason: None,
+                iteration: None,
             },
         }
     }

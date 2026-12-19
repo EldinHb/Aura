@@ -26,7 +26,7 @@ pub const IDLE_STOP_KEY: &str = "agents.idle_stop_hours";
 pub const IDLE_STOP_DEFAULT_HOURS: u32 = 6;
 /// How long a message may take to start the agent's turn before the session
 /// counts as quiet anyway.
-const AWAITING_TURN_LIMIT: std::time::Duration = std::time::Duration::from_secs(600);
+pub(super) const AWAITING_TURN_LIMIT: std::time::Duration = std::time::Duration::from_secs(600);
 /// How often the daemon looks.
 pub const SWEEP_EVERY: std::time::Duration = std::time::Duration::from_secs(15);
 
@@ -50,6 +50,7 @@ impl Manager {
                 if me.is_shutting_down() {
                     break;
                 }
+                me.work_tick(Utc::now()).await;
                 let stopped = me.stop_idle_agents(Utc::now()).await;
                 if !stopped.is_empty() {
                     tracing::info!("stopped {} idle agent process(es)", stopped.len());

@@ -8,6 +8,7 @@ import { branchPull, branchQuestion, readBranch, readRemotes, type BranchQuestio
 import { collectPulls, prKey, sessionTree, type SessionPrs } from "./collect";
 import type { Sources } from "./sources";
 import { readStatuses } from "./status";
+import { WorkReporter, workTrees } from "./work";
 
 export const TICK_MS = 5_000;
 /** A viewer that has not renewed its watch for this long has gone away. */
@@ -113,6 +114,8 @@ export class PrPoller {
   private readonly gh: Github;
   private readonly sources: Sources;
   private readonly now: () => number;
+  /** Tells Aura each PR's state, for the sessions' work states. */
+  readonly work: WorkReporter;
   /** Branch PRs and PR statuses read back from storage: rounds and views wait for it. */
   private readonly ready: Promise<void>;
   private readonly storedBranches;
@@ -150,6 +153,7 @@ export class PrPoller {
     this.gh = deps.gh;
     this.sources = deps.sources;
     this.now = deps.now ?? Date.now;
+    this.work = new WorkReporter(this.aura, this.now);
     this.storedBranches = this.aura.storage.collection<BranchFound>("branches");
     this.storedPulls = this.aura.storage.collection<StoredPull>("pulls");
     this.ready = this.restore().catch((e) => console.warn(`PR status: could not read what was kept: ${messageOf(e)}`));
@@ -277,6 +281,16 @@ export class PrPoller {
     };
   }
 
+  /** Leaders whose PRs are read for their work state (see `workTrees`). */
+  private async workWatched(): Promise<string[]> {
+    try {
+      await this.sources.ready;
+      return workTrees(await this.aura.sessions.list(), (id) => this.sources.openedOf(id));
+    } catch (e) {
+      return warn("the sessions waiting on a PR", e, []);
+    }
+  }
+
   /** How many PRs, branch lookups and folders are remembered; for tests. */
   cached() {
     return {
@@ -299,8 +313,11 @@ export class PrPoller {
       for (const [viewer, w] of this.viewers) if (w.until <= now) this.unwatch(viewer);
       const revision = this.watchRevision;
       const viewers = [...this.viewers.values()];
-      watched = [...new Set(viewers.filter((w) => !w.background).map((w) => w.sessionId))];
-      kept = new Set(viewers.map((w) => w.sessionId));
+      // Besides what is on screen: the trees whose work waits on a PR, so their state moves on
+      // (checks pass, a merge) without anyone looking.
+      const working = await this.workWatched();
+      watched = [...new Set([...viewers.filter((w) => !w.background).map((w) => w.sessionId), ...working])];
+      kept = new Set([...viewers.map((w) => w.sessionId), ...working]);
       for (const id of this.trees.keys()) if (!kept.has(id)) this.trees.delete(id);
       changed = new Set<string>();
       trees = new Map<string, PrRef[]>();
@@ -333,8 +350,22 @@ export class PrPoller {
 
     // Without a PR on screen no PR is read, and no notification or gh check asked for; only a
     // watched session's branch may still be looked up (its PR is what would show).
+    // A PR shared by several trees comes from the sessions of all of them.
     const visible = new Map<string, PrRef>();
-    for (const refs of trees.values()) for (const ref of refs) visible.set(prKey(ref.url), ref);
+    for (const refs of trees.values()) {
+      for (const ref of refs) {
+        const key = prKey(ref.url);
+        const known = visible.get(key);
+        if (!known) visible.set(key, { ...ref, sources: [...ref.sources] });
+        else for (const src of ref.sources) if (!known.sources.some((x) => x.sessionId === src.sessionId)) known.sources.push(src);
+      }
+    }
+    // What is known already goes to every session it comes from now, merged PRs (never read
+    // again) included: a session that just took the PR up, or Aura after a restart, has it.
+    for (const [key, ref] of visible) {
+      const e = this.entries.get(key);
+      if (e?.status && e.readAt) await this.work.report(ref, e.status, e.readAt);
+    }
     if (visible.size === 0) {
       // A branch lookup is waiting: whether gh works is asked again first, so an earlier block
       // that has passed does not keep discovery off for good.
@@ -396,6 +427,7 @@ export class PrPoller {
         if (entry.status && entry.readAt === at) {
           this.storedSeen.set(key, at);
           await this.storedPulls.put(key, { ref, status: entry.status, readAt: at, seen: at });
+          await this.work.report(ref, entry.status, at);
         }
       }
       await this.trimStored();

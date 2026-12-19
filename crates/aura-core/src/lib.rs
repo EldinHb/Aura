@@ -64,8 +64,8 @@ pub use store::*;
 pub use suggestions::{SuggestionEvidence, SuggestionSettings};
 pub use templates::{SessionTemplate, TemplateInput, TemplateKind};
 pub use types::*;
-pub use work::WorkError;
 pub use usage::{UsageGroup, UsageGroupBy, UsageQuery, UsageRecord, UsageSummary, UsageTotals};
+pub use work::WorkError;
 
 pub fn new_id() -> String {
     uuid::Uuid::new_v4().to_string()

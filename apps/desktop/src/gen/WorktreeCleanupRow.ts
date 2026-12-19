@@ -2,8 +2,9 @@
 
 export type WorktreeCleanupRow = { path: string, branch: string | null, head: string | null, merged: boolean | null, 
 /**
- * Merged without its commits reaching the base: its pull request was
- * squash-merged (Aura was told so), or its upstream branch is gone.
- * `merged` is then true; shown as "merged (squash)".
+ * Merged without its commits reaching the base, proven for the exact
+ * HEAD: its pull request merged at this very head commit (as pr-status
+ * reported it), or every commit of it is patch-equivalent to one in the
+ * base (`git cherry`). `merged` is then true; shown as "merged (squash)".
  */
 squash_merged?: boolean, can_delete_branch: boolean, changed: number | null, untracked: number | null, ignored: number | null, unpushed: number | null, last_commit: string | null, blocker: string | null, };

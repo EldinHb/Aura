@@ -281,7 +281,8 @@ impl ModOps {
                 } else {
                     let input: aura_core::Input =
                         serde_json::from_value(json!({"text": text})).map_err(ModError::failed)?;
-                    host.manager.send(&sid, input).await?;
+                    // A mod's message: its turn is news only if it changes something.
+                    host.manager.send_from_aura(&sid, input).await?;
                     Ok(json!(true))
                 }
             }
@@ -311,7 +312,10 @@ impl ModOps {
                 self.need(p.reports_prs(), "report pull request state")?;
                 let sid = str_arg(&a, "id")?;
                 let pr: aura_core::PrFact = arg(&a, "pr")?;
-                host.manager.report_pr(&sid, pr, id).map_err(unknown_session)?;
+                host.manager
+                    .report_pr(&sid, pr, id)
+                    .await
+                    .map_err(unknown_session)?;
                 Ok(Value::Null)
             }
             "sessions.clearPr" => {

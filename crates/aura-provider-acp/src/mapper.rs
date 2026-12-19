@@ -107,6 +107,7 @@ impl SessionMapper {
             usage: None,
             error: None,
             stop_reason: None,
+            iteration: None,
         };
         self.turn = Some(turn.clone());
         self.turn_start_usage = self.usage.clone();
@@ -188,6 +189,15 @@ impl SessionMapper {
             turn.ended_at = Some(now());
             turn.error = error;
             turn.usage = Some(self.usage.since(&self.turn_start_usage));
+            // A stop that is not a plain end of turn: the agent did not finish.
+            if let TurnOutcome::Stopped(reason) = &outcome {
+                if matches!(
+                    reason.as_str(),
+                    "max_tokens" | "max_turn_requests" | "refusal"
+                ) {
+                    turn.stop_reason = Some(reason.clone());
+                }
+            }
             out.push(Event::TurnCompleted {
                 session_id: self.sid(),
                 turn,

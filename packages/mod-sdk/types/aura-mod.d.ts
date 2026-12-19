@@ -27,7 +27,12 @@ declare namespace Aura {
   /**
    * The criteria the user ticked, by index.
    */
-  checked_criteria?: Array<number>, };
+  checked_criteria?: Array<number>, 
+  /**
+   * What `work.unaccept` puts back: the review pending before the
+   * acceptance, and the review baseline it replaced.
+   */
+  previous_review?: ReviewPending | null, previous_review_base?: string | null, };
 
   export type AcceptedBy = "user" | "merge" | "auto";
 
@@ -620,7 +625,12 @@ declare namespace Aura {
   /**
    * None while GitHub has not worked it out.
    */
-  mergeable: boolean | null, merge_queued: boolean, head_sha: string | null, merge_commit: string | null, 
+  mergeable: boolean | null, merge_queued: boolean, head_sha: string | null, 
+  /**
+   * The pull request's head branch: with the repository, whether it is
+   * a session's own.
+   */
+  head_ref?: string | null, merge_commit: string | null, 
   /**
    * The id of the mod that reported it, e.g. `pr-status`. Set by the host.
    */
@@ -978,7 +988,12 @@ declare namespace Aura {
    * Why the agent stopped, when the provider says and it is not a plain
    * end of turn: `max_tokens`, `refusal` or `max_turn_requests` (ACP).
    */
-  stop_reason?: string, };
+  stop_reason?: string, 
+  /**
+   * The session's iteration this turn belongs to (`Session::iteration`
+   * when it started). Set by the daemon; None in turns from before.
+   */
+  iteration?: number, };
 
   export type TurnStatus = "running" | "completed" | "interrupted" | "failed";
 

@@ -746,6 +746,26 @@ async fn remote_dispatch(
         }
         // A paired device is the user's own: it may confirm, as the window may.
         "airlock.confirm" => airlock_confirm(&state.manager, &req.params).await,
+        // A result card reads the session's changes: the same limits as the
+        // other change reads of a paired device.
+        "work.result" => {
+            let busy = || {
+                DispatchError {
+                code: ERR_INTERNAL,
+                message: format!(
+                    "at most {REMOTE_GIT_READS_PER_CONNECTION} change reads at a time: try again when one has finished"
+                ),
+                data: Some(json!({"code": "busy"})),
+            }
+            };
+            let _mine = conn
+                .git_reads
+                .clone()
+                .try_acquire_owned()
+                .map_err(|_| busy())?;
+            let _all = REMOTE_GIT_READS.try_acquire().map_err(|_| busy())?;
+            dispatch(state, attached, req, None, window).await
+        }
         m if crate::remote::REMOTE_MOD_METHODS.contains(&m)
             || m.starts_with(crate::remote::REMOTE_MOD_PREFIX) =>
         {
@@ -2418,6 +2438,10 @@ async fn dispatch(
             let P { id } = params(p)?;
             ok(m.mark_seen(&id)?)
         }
+        "session.mark_unread" => {
+            let IdParams { id } = params(p)?;
+            ok(m.mark_unread(&id)?)
+        }
         "work.accept" => {
             #[derive(Deserialize)]
             struct P {
@@ -2440,7 +2464,7 @@ async fn dispatch(
         }
         "work.unaccept" => {
             let IdParams { id } = params(p)?;
-            ok(m.work_unaccept(&id)?)
+            ok(m.work_unaccept(&id).await?)
         }
         "work.later" => {
             #[derive(Deserialize)]
@@ -2468,6 +2492,10 @@ async fn dispatch(
             }
             let P { id, turn_id } = params(p)?;
             ok(m.work_result(&id, turn_id.as_deref()).await?)
+        }
+        "work.result_from_last_turn" => {
+            let IdParams { id } = params(p)?;
+            ok(m.work_result_from_last_turn(&id).await?)
         }
         "work.recap" => {
             #[derive(Deserialize)]

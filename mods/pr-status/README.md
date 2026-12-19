@@ -4,8 +4,18 @@ A card per pull request in the Inspector (the selected session's and all its wor
 with state, reviewers, checks and merge readiness; its title opens a GitHub-style PR page
 in a main-area tab (`pr` view: conversation, commits, checks, files; `page.*` RPCs).
 Self-contained: GitHub through the GitHub CLI (`gh api -i`, `gh pr list`) and git, run with
-`aura.process` (permissions `process: [gh, git]`, `sessions: read`, `orchestratorTools`). Its one write: "Squash
+`aura.process` (permissions `process: [gh, git]`, `sessions: read`, `orchestratorTools`,
+`work: [pr]`). Its one write: "Squash
 and merge" on approved PRs (`PUT …/merge` with the shown head `sha`, after checking gh's login).
+
+**Work states.** pr-status is the one reporter of pull request state to Aura's work states
+(`src/daemon/work.ts`): every fresh read of a PR is reported with `aura.sessions.reportPr`
+for each session it came from (the worker that opened it; Aura rolls it up), once per change
+and again every 5 minutes; Unlink calls `clearPr`. So a session's state moves without anyone
+looking, the PRs of a tree are also read in the background while Aura knows one of them open
+or a draft, or an agent there opened one Aura has not heard of yet. A merged PR is reported
+once more, with its merge commit, and not read again: Aura counts the merge as accepting the
+work.
 
 ## Layout (Inspector section `status`, order -10: above "Issues & PRs")
 ```
