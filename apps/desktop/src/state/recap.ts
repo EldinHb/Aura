@@ -11,6 +11,7 @@ import { create } from "zustand";
 import type { Recap } from "../gen";
 import { useStore } from "./store";
 import { useWorkSettings } from "./workSettings";
+import { connectedComputers } from "./computers";
 
 export const RECAP_KEY = "aura.recap.since";
 /** Away at least this long before the strip shows. */
@@ -18,7 +19,8 @@ export const STRIP_AFTER_MS = 30 * 60_000;
 /** The marker moves this often while the window is in use. */
 const TICK_MS = 60_000;
 
-export type Comeback = { kind: "strip" | "handover"; recap: Recap; shownAt: string };
+/** `computerOf`: the computer each entry's session is on, for those not on the computer shown. */
+export type Comeback = { kind: "strip" | "handover"; recap: Recap; shownAt: string; computerOf: Record<string, string> };
 
 export const useRecap = create<{ shown: Comeback | null }>(() => ({ shown: null }));
 
@@ -36,6 +38,35 @@ function writeMarker(iso: string) {
   } catch {
     /* ignore */
   }
+}
+
+/**
+ * One recap from every connected computer's: counts and spend added up,
+ * entries and running leaders together. A spend unknown on one is unknown in
+ * the sum.
+ */
+export function mergeRecaps(parts: { computer: string; recap: Recap }[], since: string): { recap: Recap; computerOf: Record<string, string> } {
+  const computerOf: Record<string, string> = {};
+  const sum = (f: (r: Recap) => number | undefined) => parts.reduce((n, p) => n + (f(p.recap) ?? 0), 0);
+  const unknownSpend = parts.some((p) => p.recap.spend_usd === null || p.recap.spend_usd === undefined);
+  for (const p of parts) for (const e of p.recap.entries) computerOf[e.session_id] = p.computer;
+  return {
+    computerOf,
+    recap: {
+      since,
+      needs_you: sum((r) => r.needs_you),
+      review: sum((r) => r.review),
+      done: sum((r) => r.done),
+      merged: sum((r) => r.merged),
+      failed: sum((r) => r.failed),
+      entries: parts.flatMap((p) => p.recap.entries).sort((a, b) => b.at.localeCompare(a.at)),
+      spend_usd: unknownSpend ? null : sum((r) => r.spend_usd ?? 0),
+      active_minutes: sum((r) => r.active_minutes),
+      running: parts.flatMap((p) => p.recap.running ?? []),
+      airlock_staged: sum((r) => r.airlock_staged),
+      envelopes_warned: parts.flatMap((p) => p.recap.envelopes_warned ?? []),
+    },
+  };
 }
 
 /** Whether a recap has anything to say. */
@@ -57,14 +88,15 @@ export async function checkComeback(now = Date.now()): Promise<void> {
     return;
   }
   const kind = comebackKind(now - Date.parse(since), useWorkSettings.getState()["handover.after_hours"]);
-  const client = useStore.getState().client;
-  if (!kind || !client || useRecap.getState().shown) return;
-  try {
-    const recap = await client.workRecap(since);
-    if (!recapEmpty(recap)) useRecap.setState({ shown: { kind, recap, shownAt: new Date(now).toISOString() } });
-  } catch {
-    // An old daemon has no recap: nothing to show.
-  }
+  if (!kind || useRecap.getState().shown) return;
+  // Every connected computer's, the one shown among them; an old daemon has no recap and is left out.
+  const shown = useStore.getState().computer;
+  const clients = connectedComputers().map((c) => (c.id === shown && useStore.getState().client ? { ...c, client: useStore.getState().client! } : c));
+  const parts = (await Promise.all(clients.filter((c) => c.client.state === "open").map((c) => c.client.workRecap(since).then((recap) => ({ computer: c.id, recap }), () => null)))).filter((p): p is { computer: string; recap: Recap } => p !== null);
+  if (!parts.length || useRecap.getState().shown) return;
+  const { recap, computerOf } = mergeRecaps(parts, since);
+  for (const id of Object.keys(computerOf)) if (computerOf[id] === shown) delete computerOf[id];
+  if (!recapEmpty(recap)) useRecap.setState({ shown: { kind, recap, shownAt: new Date(now).toISOString(), computerOf } });
 }
 
 /** Dismiss the strip or the Handover screen: the marker moves to now. */

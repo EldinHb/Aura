@@ -55,6 +55,14 @@ const staged: AirlockAction = {
   payload: { kind: "push", remote: "origin", remote_url: "https://github.com/acme/api.git", refs: [{ local_ref: "refs/heads/feat/rate-limit", remote_ref: "refs/heads/feat/rate-limit", old_sha: "a1b2c3d4e5", new_sha: "9f8e7d6c5b", force: true, commits: [{ sha: "9f8e7d6c5b", subject: "Add limiter" }, { sha: "8e7d6c5b4a", subject: "Config for limits" }], diff: { files: 3, added: 120, deleted: 8 } }] },
 };
 
+/** The billing session's open approval: in its history, and among the daemon's open requests. */
+const approval = { id: "appr-1", session_id: id(3), turn_id: "turn-3", item_id: null, kind: "command" as const, title: "pnpm prisma migrate deploy", description: "Apply 2 pending migrations to the staging database",
+  payload: { command: "pnpm prisma migrate deploy", cwd: "/Users/sam/code/acme-api" }, options: ["accept" as const, "accept_for_session" as const, "decline" as const], created_at: at(3) };
+const history = (sid: string) => (sid === id(3) ? [
+  { seq: 1, ts: at(5), event: { type: "turn_started", session_id: sid, turn: { id: "turn-3", session_id: sid, status: "running", started_at: at(5), ended_at: null, error: null, usage: null } } },
+  { seq: 2, ts: at(3), event: { type: "approval_requested", session_id: sid, approval } },
+] : []);
+
 const recap = (since: string): Recap => ({
   since, needs_you: 2, review: 2, done: 1, merged: 1, failed: 1, spend_usd: 7.42, active_minutes: 184, running: [id(5)], airlock_staged: 1, envelopes_warned: [],
   entries: [
@@ -77,7 +85,8 @@ async function mockDaemon(page: Page, opts: { recapSince?: string } = {}) {
         case "provider.list": result = []; break;
         case "session.list": result = sessions; break;
         case "session.get": result = sessions.find((s) => s.id === params.id); break;
-        case "session.pending": result = { approvals: [], inputs: [] }; break;
+        case "session.pending": result = { approvals: [approval], inputs: [] }; break;
+        case "session.history": result = history(params.id); break;
         case "work.result": result = params.id === RATE ? full : { ...full, summary: sessions.find((s) => s.id === params.id)?.result, proof: { ...full.proof!, criteria: [], evidence: [], gaps: [{ kind: "no_tests_ran" }] }, file_stats: [], since_review: null, commits: 0, branch: null }; break;
         case "work.recap": result = opts.recapSince ? recap(opts.recapSince) : recap(params.since); break;
         case "airlock.list": result = [staged]; break;
@@ -115,7 +124,10 @@ for (const theme of ["dark", "light"] as const) {
     await page.goto(`/?port=19998&token=shots`);
     const desk = page.getByRole("region", { name: "Desk" });
     await expect(desk).toBeVisible();
-    await page.waitForTimeout(400);
+    // The approval's exact command and its buttons, not a loading line.
+    await expect(page.locator(".desk-card [data-approval-id='appr-1']")).toBeVisible();
+    await expect(page.locator(".desk-card")).not.toContainText("Loading what it asks");
+    await page.waitForTimeout(300);
     await page.screenshot({ path: `${OUT}/${theme}-desk-needs-you.png` });
     await desk.press("j");
     await desk.press("j");

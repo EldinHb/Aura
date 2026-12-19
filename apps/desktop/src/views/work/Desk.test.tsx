@@ -32,6 +32,12 @@ describe("the Desk's queue", () => {
     expect(nextAfter(items.filter((i) => i.group !== "needs_you"), "needs_you", 1)?.key).toBe("s:r1");
   });
 
+  it("takes in other computers' items after the shown computer's, in each group, with their computer", () => {
+    const far = failed("far", "2026-12-18T06:00:00Z");
+    const items = deskItems({ needs_you: [n1], review: [r1] }, [], { n1, r1 }, [{ computer: "mini", queues: { needs_you: [far], review: [] }, staged: [push("a9", { session_id: "far", leader_id: "far" })], sessions: { far } }]);
+    expect(items.map((i) => [i.key, i.computer])).toEqual([["s:n1", undefined], ["c:mini:s:far", "mini"], ["s:r1", undefined], ["c:mini:a:a9", "mini"]]);
+  });
+
   describe("on screen", () => {
     const markSeen = vi.fn(async (id: string) => session(id));
     beforeEach(() => {
@@ -66,6 +72,22 @@ describe("the Desk's queue", () => {
       expect(screen.getByRole("status").textContent).toContain("Done ✓");
       act(() => { vi.advanceTimersByTime(DESK_NEXT_MS); });
       expect(document.querySelector(".desk-row.on")?.getAttribute("data-desk-key")).toBe("s:n2");
+    });
+
+    it("shows the open approval from the daemon when the history has none", async () => {
+      const asks = session("q", { work_state: "needs_you", work_reason: { kind: "approval", title: "git push" }, pending_count: 1, status: "waiting_approval" });
+      const approval = { id: "ap", session_id: "q", turn_id: null, item_id: null, kind: "command" as const, title: "git push", description: null, payload: { command: "git push origin main" }, options: ["accept" as const, "decline" as const], created_at: "" };
+      const pending = vi.fn(async () => ({ approvals: [approval], inputs: [] }));
+      useStore.setState({
+        client: { markSeen, pending } as unknown as RpcClient,
+        sessions: { q: asks },
+        transcripts: { q: { loaded: true, loading: false, lastSeq: 0, turns: [], order: [], items: {}, approvals: {}, inputs: {}, notices: [], providerInfo: {} } },
+      });
+      render(<Desk />);
+      await act(async () => { await Promise.resolve(); });
+      expect(pending).toHaveBeenCalled();
+      expect(document.querySelector(".desk-card [data-approval-id='ap']")).not.toBeNull();
+      expect(screen.queryByText("Loading what it asks…")).toBeNull();
     });
 
     it("says when it is clear, with what is coming", () => {

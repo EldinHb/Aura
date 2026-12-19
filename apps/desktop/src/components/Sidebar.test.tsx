@@ -691,6 +691,15 @@ it("a mod's tab that fails shows its error; another tab chosen after it shows th
   }
 });
 
+it("gives the reason the second line, with the agent, folder and model in its tooltip", () => {
+  useStore.setState({ sessions: { w: session("w", "Deps", { work_state: "waiting", work_reason: { kind: "checks_pending", pr: { number: 311, checks_passed: 2, checks_total: 5, checked_at: new Date().toISOString() } as never }, model: "opus" }) }, sessionOrder: ["w"] });
+  render(<Sidebar />);
+  const sub = document.querySelector<HTMLElement>('[data-session-id="w"] .sub')!;
+  expect(sub.querySelector(".reason")?.textContent).toBe("#311 · CI 2/5");
+  expect(sub.querySelector(".agent, .where")).toBeNull();
+  expect(sub.title).toBe("claude · w · opus");
+});
+
 it("moves only the cursor with j/k, leaving rows unread, and opens with Enter; the setting brings back opening on move", () => {
   orchestras();
   useStore.setState({ sessions: { ...useStore.getState().sessions, q: { ...useStore.getState().sessions.q, attention: "done", work_state: "idle", work_reason: { kind: "none" } } } });

@@ -81,14 +81,14 @@ function SessionRowDetails({ session: s, selected, workers, reason }: { session:
   const branch = (git && branchName(git)) ?? s.worktree?.branch;
   const agent = s.agent ?? s.provider;
   const runs = s.model ? [s.model, s.effort].filter(Boolean).join(" · ") : s.effort ? `effort ${s.effort}` : "";
+  // A row with a reason gives it the line: agent, folder, branch and model go to the tooltip.
+  const where = [agent, !s.worktree && folderOf(s) !== null ? basename(s.cwd) : null, branch && `⎇ ${branch}`, s.group, runs].filter(Boolean).join(" · ");
   return (
     <>
-      <div className="sub">
+      <div className={clsx("sub", reason && "has-reason")} title={reason ? where : undefined}>
         {reason}
         {s.follows && <FollowsChip id={s.follows} />}
-        <StagedChip leaderId={s.id} />
-        <CollisionChip sessionId={s.id} />
-        <span className={clsx("agent", s.provider)} title={`Agent: ${agent}`}>{agent}</span>
+        {!reason && <span className={clsx("agent", s.provider)} title={`Agent: ${agent}`}>{agent}</span>}
         {s.feature_owner ? (
           <span className="feature-owner-mark" role="img" aria-label="Feature owner" title="Feature owner: owns a feature and directs the specialists under it" />
         ) : (
@@ -97,17 +97,23 @@ function SessionRowDetails({ session: s, selected, workers, reason }: { session:
         {s.feature_owner && <FeatureChip ownerId={s.id} />}
         {s.specialist_name && s.specialist_name !== s.title && <span className="chip specialist" title={`Hired as ${s.specialist_name}`}>{s.specialist_name}</span>}
         {workers}
-        {s.group && <span className="chip group" title={`Group: ${s.group}`}>{s.group}</span>}
-        <span className="where">
-          {!s.worktree && folderOf(s) !== null && basename(s.cwd)}
-          {branch && `${s.worktree || folderOf(s) === null ? "" : " · "}⎇ ${branch}`}
-          {git && <GitCounts git={git} />}
-          {s.mode === "terminal" && s.provider !== "terminal" ? " · tui" : ""}
-          {runs ? `${folderOf(s) === null && !branch ? "" : " · "}${runs}` : ""}
-        </span>
+        {!reason && s.group && <span className="chip group" title={`Group: ${s.group}`}>{s.group}</span>}
+        {!reason && (
+          <span className="where">
+            {!s.worktree && folderOf(s) !== null && basename(s.cwd)}
+            {branch && `${s.worktree || folderOf(s) === null ? "" : " · "}⎇ ${branch}`}
+            {git && <GitCounts git={git} />}
+            {s.mode === "terminal" && s.provider !== "terminal" ? " · tui" : ""}
+            {runs ? `${folderOf(s) === null && !branch ? "" : " · "}${runs}` : ""}
+          </span>
+        )}
       </div>
-      {/* Mods' chips: the branch's pull request, linked issues, … */}
-      <div className="links"><SessionRowModChips session={s} selected={selected} /></div>
+      {/* Staged actions, overlaps, and mods' chips: the branch's pull request, linked issues, … */}
+      <div className="links">
+        <StagedChip leaderId={s.id} />
+        <CollisionChip sessionId={s.id} />
+        <SessionRowModChips session={s} selected={selected} />
+      </div>
     </>
   );
 }
@@ -810,7 +816,7 @@ export function Sidebar() {
                           <SessionRowDetails
                             session={s}
                             selected={s.id === selectedId}
-                            reason={<RowReason session={s} state={work} workers={workers} id={`reason-${s.id}`} />}
+                            reason={reasonText(s, { workers }) ? <RowReason session={s} state={work} workers={workers} id={`reason-${s.id}`} /> : undefined}
                             workers={tree.length > 0 && <WorkersChip leader={s} tree={shownTree} expanded={expanded} onToggle={toggle} />}
                           />
                         </div>

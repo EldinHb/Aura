@@ -21,6 +21,12 @@ export function recapCounts(r: Recap): Count[] {
   ].filter((c) => c.n > 0);
 }
 
+/** "2 on other computers: on the Desk", when some of a count's sessions are not on the computer shown. */
+function elsewhereNote(ids: string[], computerOf: Record<string, string>): string {
+  const n = ids.filter((id) => computerOf[id]).length;
+  return n ? `${n} on ${n === 1 ? "another computer" : "other computers"}: on the Desk` : "";
+}
+
 /**
  * "Since 08:15 · 2 need you · 3 ready · 1 merged · 1 failed [Review ⌘J] [×]"
  * at the top of the session list after 30 minutes away (spec §4.6). Its counts
@@ -61,8 +67,8 @@ export function RecapStrip() {
             className="chip linkish"
             data-hint
             aria-pressed={on}
-            title={c.title ? `Merged: ${c.title}` : `Show only these ${c.n} in the list`}
-            onClick={() => useStore.getState().setSidebarOnly(on ? null : { label: c.key, ids: c.ids })}
+            title={[c.title ? `Merged: ${c.title}` : `Show only these in the list`, elsewhereNote(c.ids, shown.computerOf)].filter(Boolean).join(" · ")}
+            onClick={() => useStore.getState().setSidebarOnly(on ? null : { label: c.key, ids: c.ids.filter((id) => !shown.computerOf[id]) })}
           >
             {c.n} {c.word}
           </button>

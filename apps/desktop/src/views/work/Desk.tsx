@@ -9,7 +9,7 @@
 import clsx from "clsx";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { create } from "zustand";
-import type { AirlockAction, Session } from "../../gen";
+import type { AirlockAction, Approval, Session, UserInputRequest } from "../../gen";
 import { setFocus } from "../../commands/core";
 import { formatKeys } from "../../lib/keymap";
 import { isMac } from "../../lib/platform";
@@ -25,9 +25,17 @@ import { BlockerBanner } from "./BlockerBanner";
 import { ResultCard } from "./ResultCard";
 import { CollisionList, EnvelopeMeter, EnvelopeOptions, envelopeScopeOf } from "./WorkContext";
 import { startFix } from "./fix";
+import { StagedChip } from "./InspectorWork";
+import { ElsewhereCard, openOn } from "./ElsewhereCard";
+import { computerName, useComputers } from "../../state/computers";
+import { elsewhereQueues, useElsewhereAirlock } from "../../state/elsewhere";
 
 export type DeskGroup = "needs_you" | "review" | "staged";
-export type DeskItem = { key: string; group: DeskGroup; session: Session; action?: AirlockAction };
+/** `computer`: set for an item of a computer that is not shown. */
+export type DeskItem = { key: string; group: DeskGroup; session: Session; action?: AirlockAction; computer?: string };
+
+/** Another computer's part of the queue. */
+export type DeskElsewhere = { computer: string; queues: { needs_you: Session[]; review: Session[] }; staged: AirlockAction[]; sessions: Record<string, Session> };
 
 const GROUP_LABEL: Record<DeskGroup, string> = { needs_you: "Needs you", review: "Ready", staged: "Staged" };
 const GROUPS: DeskGroup[] = ["needs_you", "review", "staged"];
@@ -36,16 +44,34 @@ export const DESK_NEXT_MS = 600;
 /** How long an item shows before it counts as seen. */
 const SEEN_AFTER_MS = 1000;
 
-/** The Desk's queue: Needs you and Ready leaders in their order, then staged actions oldest first. */
-export function deskItems(queues: { needs_you: Session[]; review: Session[] }, staged: AirlockAction[], sessions: Record<string, Session>): DeskItem[] {
+/**
+ * The Desk's queue: Needs you and Ready leaders in their order, then staged
+ * actions oldest first; in each group the computer shown first, then the
+ * others (`elsewhere`), each item with its computer.
+ */
+export function deskItems(queues: { needs_you: Session[]; review: Session[] }, staged: AirlockAction[], sessions: Record<string, Session>, elsewhere: DeskElsewhere[] = []): DeskItem[] {
+  const prefix = (computer?: string) => (computer ? `c:${computer}:` : "");
+  const all = [{ computer: undefined as string | undefined, queues, staged, sessions }, ...elsewhere];
+  const group = (g: "needs_you" | "review") => all.flatMap((c) => c.queues[g].map((s) => ({ key: `${prefix(c.computer)}s:${s.id}`, group: g, session: s, computer: c.computer })));
   return [
-    ...queues.needs_you.map((s) => ({ key: `s:${s.id}`, group: "needs_you" as const, session: s })),
-    ...queues.review.map((s) => ({ key: `s:${s.id}`, group: "review" as const, session: s })),
-    ...staged.flatMap((a) => {
-      const s = sessions[a.session_id] ?? sessions[a.leader_id];
-      return s ? [{ key: `a:${a.id}`, group: "staged" as const, session: s, action: a }] : [];
-    }),
+    ...group("needs_you"),
+    ...group("review"),
+    ...all.flatMap((c) => c.staged.flatMap((a) => {
+      const s = c.sessions[a.session_id] ?? c.sessions[a.leader_id];
+      return s ? [{ key: `${prefix(c.computer)}a:${a.id}`, group: "staged" as const, session: s, action: a, computer: c.computer }] : [];
+    })),
   ];
+}
+
+/** The other computers' part of the Desk, from their tracked sessions and staged actions. */
+function useElsewhere(): DeskElsewhere[] {
+  const shown = useStore((s) => s.computer);
+  const all = useComputers((s) => s.sessions);
+  const airlock = useElsewhereAirlock((s) => s.byComputer);
+  return useMemo(
+    () => elsewhereQueues(all, shown).map((e) => ({ ...e, staged: stagedActions(airlock[e.computer] ?? {}), sessions: all[e.computer] ?? {} })),
+    [all, shown, airlock],
+  );
 }
 
 /** Where the cursor goes when `gone` (at `index`, in `group`) left the queue: the next in its group, else the next group's first. */
@@ -81,21 +107,41 @@ function NeedsYouCard({ session }: { session: Session }) {
   const sessions = useStore((s) => s.sessions);
   const target = asker(session, sessions);
   const t = useStore((s) => s.transcripts[target.id]);
+  const client = useStore((s) => s.client);
+  // What the daemon holds open, when the history has none of it (an approval from before a restart, say).
+  const [open, setOpen] = useState<{ approvals: Approval[]; inputs: UserInputRequest[] } | null>(null);
   useEffect(() => {
     if (target.pending_count > 0) useStore.getState().loadTranscript(target.id);
   }, [target.id, target.pending_count]);
-  const approvals = Object.values(t?.approvals ?? {}).sort((a, b) => a.created_at.localeCompare(b.created_at));
-  const inputs = Object.values(t?.inputs ?? {}).sort((a, b) => a.created_at.localeCompare(b.created_at));
+  const fromHistory = { approvals: Object.values(t?.approvals ?? {}), inputs: Object.values(t?.inputs ?? {}) };
+  const historyHasNone = !!t?.loaded && !fromHistory.approvals.length && !fromHistory.inputs.length;
+  useEffect(() => {
+    setOpen(null);
+    if (!historyHasNone || target.pending_count === 0 || !client) return;
+    let on = true;
+    client.pending().then(
+      (p) => on && setOpen({ approvals: p.approvals.filter((a) => a.session_id === target.id), inputs: p.inputs.filter((q) => q.session_id === target.id) }),
+      () => on && setOpen({ approvals: [], inputs: [] }),
+    );
+    return () => {
+      on = false;
+    };
+  }, [historyHasNone, target.id, target.pending_count, client]);
+  const shown = historyHasNone ? open ?? { approvals: [], inputs: [] } : fromHistory;
+  const approvals = [...shown.approvals].sort((a, b) => a.created_at.localeCompare(b.created_at));
+  const inputs = [...shown.inputs].sort((a, b) => a.created_at.localeCompare(b.created_at));
+  // Still finding out what it asks: the history loads, then the daemon's open requests.
+  const finding = target.pending_count > 0 && !approvals.length && !inputs.length && (!t?.loaded || (historyHasNone && open === null));
   const envelope = session.blocker?.kind === "envelope" ? session.blocker.envelope_id : null;
   return (
     <>
       {target !== session && <div className="dim desk-asker">{target.title} asks:</div>}
       {approvals.map((a) => <ApprovalCard key={a.id} approval={a} sessionId={target.id} cursor={false} />)}
       {inputs.map((q) => <UserInputCard key={q.id} request={q} sessionId={target.id} cursor={false} />)}
-      {target.pending_count > 0 && !approvals.length && !inputs.length && <div className="dim">Loading what it asks…</div>}
+      {finding && <div className="dim">Loading what it asks…</div>}
       {session.blocker && <BlockerBanner session={session} />}
       {envelope && <EnvelopeOptions envelopeId={envelope} sessionId={session.id} />}
-      {!session.blocker && target.pending_count === 0 && (
+      {!session.blocker && !finding && !approvals.length && !inputs.length && (
         <div className="card desk-reason">
           <p>{reasonText(session) || WORK_LABEL.needs_you}</p>
           <button type="button" className="btn small primary" data-command="session.select" data-primary onClick={() => useStore.getState().select(session.id)}>Open the session <kbd>o</kbd></button>
@@ -115,13 +161,16 @@ function Context({ item }: { item: DeskItem }) {
   return (
     <aside className="desk-context" aria-label="Context">
       <h3>{s.title}</h3>
-      {workspace && <div className="dim">in {workspace}</div>}
+      {item.computer && <div><span className="chip computer">{computerName(item.computer)}</span></div>}
+      {workspace && !item.computer && <div className="dim">in {workspace}</div>}
       {!s.folderless && <div className="mono dim" title={s.cwd}>{s.worktree ? s.worktree.repo_root.split("/").pop() : s.cwd.split("/").pop()}</div>}
       {s.worktree && <div>⎇ {s.worktree.branch}</div>}
       <EnvelopeMeter scope={envelopeScopeOf(s, leader)} />
       <CollisionList sessionId={s.id} />
       {pr && <div>PR #{pr.number} · {pr.title}</div>}
-      <button type="button" className="btn small" data-command="session.select" onClick={() => useStore.getState().select(s.id)}>Open session <kbd>o</kbd></button>
+      <button type="button" className="btn small" data-command="session.select" onClick={() => (item.computer ? openOn(item.computer, s.id) : useStore.getState().select(s.id))}>
+        {item.computer ? `Open on ${computerName(item.computer)}` : "Open session"} <kbd>o</kbd>
+      </button>
     </aside>
   );
 }
@@ -130,14 +179,17 @@ function Context({ item }: { item: DeskItem }) {
 function QueueRow({ item, on, onPick }: { item: DeskItem; on: boolean; onPick: () => void }) {
   const s = item.session;
   const icon = item.action ? { glyph: "⇪", label: "Staged", tone: "warn" } : stateIcon(item.group === "review" ? "review" : "needs_you", s.work_reason ?? { kind: "none" });
+  const computer = item.computer ? computerName(item.computer) : null;
   const text = item.action ? item.action.summary : reasonText(s) || s.title;
   return (
     <button type="button" role="option" aria-selected={on} className={clsx("desk-row", on && "on")} data-hint data-desk-key={item.key} tabIndex={on ? 0 : -1} onClick={onPick}
-      aria-label={`${s.title}, ${item.action ? "staged" : WORK_LABEL[item.group === "review" ? "review" : "needs_you"].toLowerCase()}, ${text}`}>
+      aria-label={`${s.title}${computer ? ` on ${computer}` : ""}, ${item.action ? "staged" : WORK_LABEL[item.group === "review" ? "review" : "needs_you"].toLowerCase()}, ${text}`}>
       <span className={clsx("work-icon", icon.tone)} aria-hidden>{icon.glyph}</span>
       <span className="desk-row-text">
         <span className="desk-row-title">{s.title}</span>
         <span className="dim">{middleTruncate(text, 60)}</span>
+        {!item.action && !item.computer && <StagedChip leaderId={s.id} />}
+        {computer && <span className="chip computer">{computer}</span>}
       </span>
     </button>
   );
@@ -149,7 +201,8 @@ export function Desk() {
   const airlock = useWorkViews((s) => s.airlock);
   const collisions = useWorkViews((s) => Object.values(s.collisions).flat().length);
   const client = useStore((s) => s.client);
-  const items = useMemo(() => deskItems(queues, stagedActions(airlock), sessions), [queues, airlock, sessions]);
+  const elsewhere = useElsewhere();
+  const items = useMemo(() => deskItems(queues, stagedActions(airlock), sessions, elsewhere), [queues, airlock, sessions, elsewhere]);
   const leaders = useMemo(() => selectWorkLeaders({ sessions }), [sessions]);
   const coming = useMemo(() => upcoming(leaders), [leaders]);
   const working = leaders.filter((l) => l.state === "working").length;
@@ -191,10 +244,10 @@ export function Desk() {
     return () => clearTimeout(timer);
   }, [current, cursor, items]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  // Seen after a second on screen, not by moving past.
+  // Seen after a second on screen, not by moving past (on the computer shown; another one keeps its own).
   useEffect(() => {
     const s = current?.session;
-    if (!s?.attention || !client) return;
+    if (!s?.attention || !client || current?.computer) return;
     const timer = setTimeout(() => void client.markSeen(s.id).then((x) => useStore.getState().upsertSession(x), () => {}), SEEN_AFTER_MS);
     return () => clearTimeout(timer);
   }, [current?.key, current?.session.attention, client]); // eslint-disable-line react-hooks/exhaustive-deps
@@ -235,10 +288,21 @@ export function Desk() {
     } else if (key === "j" || key === "ArrowDown") move(1);
     else if (key === "k" || key === "ArrowUp") move(-1);
     else if (!current) handled = false;
-    else if (key === "o") useStore.getState().select(current.session.id);
+    else if (key === "o") {
+      if (current.computer) openOn(current.computer, current.session.id);
+      else useStore.getState().select(current.session.id);
+    }
     else if (key === "Enter" && !target.closest(".desk-card")) {
       const primary = card()?.querySelector<HTMLElement>("[data-primary], [data-input-id], .btn.primary, button");
       primary?.focus();
+    } else if (current.computer) {
+      // Another computer's item: its card's own buttons.
+      if (key === "y") press('[data-command="approval.accept"]');
+      else if (key === "Y") press('[data-command="approval.accept_for_session"]');
+      else if (key === "n") press('[data-command="approval.decline"]');
+      else if (key === "V") press('[data-command="work.accept"]');
+      else if (key === "d") press('[data-command="work.dismiss"]');
+      else handled = false;
     } else if (current.group === "staged") {
       if (key === "n") press("[data-airlock-decline-btn]");
       else if (key === "v") press("[data-airlock-payload-btn]");
@@ -317,7 +381,9 @@ export function Desk() {
           </nav>
           <main className="desk-card" aria-live="polite">
             {held && <div className="desk-resolved" role="status">Done ✓ <span className="dim">· <kbd>Esc</kbd> stay</span></div>}
-            {shown?.action ? (
+            {shown?.computer ? (
+              <ElsewhereCard computer={shown.computer} session={shown.session} group={shown.group} action={shown.action} sessions={elsewhere.find((e) => e.computer === shown.computer)?.sessions ?? {}} />
+            ) : shown?.action ? (
               <AirlockCard action={airlock[shown.action.id] ?? shown.action} />
             ) : shown?.group === "needs_you" ? (
               <NeedsYouCard session={sessions[shown.session.id] ?? shown.session} />
@@ -372,9 +438,11 @@ export function openDesk(key: string | null = null) {
   useStore.getState().setDeskOpen(true);
 }
 
-/** Whether the Desk has anything for the user. */
+/** Whether the Desk has anything for the user, on any connected computer. */
 export function deskHasItems(): boolean {
   const st = useStore.getState();
   const q = selectWorkQueues(st);
-  return q.needs_you.length + q.review.length + stagedActions(useWorkViews.getState().airlock).length > 0;
+  if (q.needs_you.length + q.review.length + stagedActions(useWorkViews.getState().airlock).length > 0) return true;
+  const others = elsewhereQueues(useComputers.getState().sessions, st.computer);
+  return others.some((e) => e.queues.needs_you.length + e.queues.review.length > 0) || Object.values(useElsewhereAirlock.getState().byComputer).some((a) => stagedActions(a).length > 0);
 }

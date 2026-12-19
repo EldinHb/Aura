@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Event, Recap, Session } from "../gen";
 import { recapCounts } from "../views/work/RecapStrip";
-import { comebackKind, STRIP_AFTER_MS } from "./recap";
+import { comebackKind, mergeRecaps, STRIP_AFTER_MS } from "./recap";
 import { useStore } from "./store";
 import { handleWorkChanged, resetWorkNotifyForTests, workNotification } from "./workNotify";
 import { parseWorkSetting, useWorkSettings, workSettingsDefaults } from "./workSettings";
@@ -74,6 +74,16 @@ describe("coming back", () => {
     expect(comebackKind(2 * 3_600_000, 3)).toBe("strip");
     expect(comebackKind(4 * 3_600_000, 3)).toBe("handover");
     expect(comebackKind(40 * 3_600_000, 0)).toBe("strip");
+  });
+
+  it("adds up every computer's recap, and knows which computer each entry is on", () => {
+    const one = (n: number, spend: number | null): Recap => ({ since: "", needs_you: n, review: 0, done: 0, merged: 0, failed: 0, spend_usd: spend, active_minutes: 10, running: [], airlock_staged: 1, envelopes_warned: [],
+      entries: [{ session_id: `s${n}`, title: "", to: "needs_you", reason: { kind: "none" }, at: `2026-12-18T0${n}:00:00Z` }] });
+    const { recap, computerOf } = mergeRecaps([{ computer: "local", recap: one(1, 2) }, { computer: "mini", recap: one(2, 3) }], "since");
+    expect([recap.needs_you, recap.spend_usd, recap.active_minutes, recap.airlock_staged]).toEqual([3, 5, 20, 2]);
+    expect(recap.entries.map((e) => e.session_id)).toEqual(["s2", "s1"]);
+    expect(computerOf).toEqual({ s1: "local", s2: "mini" });
+    expect(mergeRecaps([{ computer: "local", recap: one(1, 2) }, { computer: "mini", recap: one(2, null) }], "").recap.spend_usd).toBeNull();
   });
 
   it("counts by state, merged PRs by number", () => {

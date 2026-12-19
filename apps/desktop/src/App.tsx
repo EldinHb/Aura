@@ -49,6 +49,7 @@ import { Desk, deskHasItems, openDesk } from "./views/work/Desk";
 import { Handover } from "./views/work/Handover";
 import { useWorkSettingsSync } from "./state/workSettings";
 import { useWorkViewsSync } from "./state/workViews";
+import { useElsewhereSync } from "./state/elsewhere";
 import { useComeback, useRecap } from "./state/recap";
 import { startWorkNotifications } from "./state/workNotify";
 import { hasWorkState } from "./state/work";
@@ -74,6 +75,8 @@ export default function App() {
   useWorkSettingsSync();
   // Staged actions, envelopes and collisions of the computer shown.
   useWorkViewsSync();
+  // The other connected computers' staged actions, for the Desk.
+  useElsewhereSync();
   // The recap strip or the Handover screen after time away (main window only).
   useComeback(windowMode !== "session");
   const inbox = useInboxCount();

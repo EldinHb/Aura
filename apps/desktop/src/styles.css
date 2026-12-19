@@ -373,13 +373,14 @@ kbd { font-family: var(--mono); font-size: 10.5px; line-height: 1.4; padding: 1p
 .sidebar-tabs .badge { height: 16px; min-width: 16px; padding: 0 5px; font-size: 10px; }
 .sidebar-tabs .dot { width: 6px; height: 6px; }
 /* A section heading folds its section; folded, it shows the count and what the sessions in it need. */
-.section-heading { display: flex; align-items: center; gap: 6px; margin: 8px 0 2px; padding-right: 8px; border-radius: var(--shape-md); }
+.section-heading { position: relative; display: flex; align-items: center; gap: 6px; margin: 8px 0 2px; padding-right: 8px; border-radius: var(--shape-md); }
 .section-heading.cursor { box-shadow: inset 0 0 0 2px color-mix(in srgb, var(--md-primary) 75%, transparent); }
 .section-title.section-toggle { padding: 8px 8px 8px 12px; }
-.section-toggle { flex: 1; min-width: 0; display: flex; align-items: center; gap: 8px; text-align: left; cursor: pointer; border-radius: var(--shape-md); transition: background-color 0.12s, color 0.12s; }
+.section-toggle { flex: 1; min-width: 0; display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; text-align: left; cursor: pointer; border-radius: var(--shape-md); transition: background-color 0.12s, color 0.12s; }
 .section-toggle:hover { background: var(--hover-layer); color: var(--fg); }
 .section-toggle:focus-visible { border-radius: var(--shape-md); }
-.section-toggle .section-label { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* A heading never truncates: a long one wraps, and its count moves to the next line. */
+.section-toggle .section-label { min-width: 0; overflow-wrap: anywhere; }
 .section-chevron { flex: none; width: 9px; height: 6px; margin-left: -1px; background: var(--chevron) no-repeat center / 9px 6px; opacity: 0.8; transition: transform 0.12s; }
 .section-heading.folded .section-chevron { transform: rotate(-90deg); }
 .section-toggle .chip { text-transform: none; letter-spacing: 0; padding: 0 6px; font-size: 10px; line-height: 14px; }
@@ -405,16 +406,15 @@ kbd { font-family: var(--mono); font-size: 10.5px; line-height: 1.4; padding: 1p
 .work-icon.info { color: var(--info); }
 .work-icon.ok { color: var(--ok); }
 .session-row:has(> .work-icon) { grid-template-columns: 12px 1fr; }
-/* The reason says why the row is here: it keeps most of the line, the agent and folder give way first. */
+/* The reason says why the row is here: it has the line to itself (agent, folder and model are in the tooltip). */
 .session-row .sub { overflow: hidden; }
-.session-row .sub .reason { flex: 0 1 auto; min-width: 0; max-width: 78%; overflow: hidden; text-overflow: ellipsis; color: var(--fg-muted); }
-.session-row .sub:has(> .reason) > .agent, .session-row .sub:has(> .reason) > .where { flex-shrink: 2; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.session-row .sub .reason { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--fg-muted); }
 .session-row .sub .reason.needs_you { color: var(--warn); }
-.session-row .sub .reason + .agent::before { content: "· "; color: var(--fg-dim); }
 .session-row .sub .follows { flex-shrink: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
-.section-action { flex: none; padding: 4px 10px; border-radius: var(--shape-full); font-size: var(--fs-label-s); font-weight: 500; color: var(--md-primary); opacity: 0; transition: opacity 0.12s, background-color 0.12s; }
+/* Over the heading's end, so the hidden action takes no room from the label. */
+.section-action { position: absolute; right: 8px; top: 50%; transform: translateY(-50%); background: var(--panel); flex: none; padding: 4px 10px; border-radius: var(--shape-full); font-size: var(--fs-label-s); font-weight: 500; color: var(--md-primary); opacity: 0; transition: opacity 0.12s, background-color 0.12s; }
 .section-heading:hover .section-action, .section-action:focus-visible { opacity: 1; }
-.section-action:hover { background: color-mix(in srgb, var(--md-primary) 8%, transparent); }
+.section-action:hover { background: color-mix(in srgb, var(--md-primary) 8%, var(--panel)); }
 .section-action:focus-visible { border-radius: var(--shape-full); }
 @media (prefers-reduced-motion: reduce) { .section-chevron { transition: none; } .state-section.working > .section-heading .section-label::before { animation: none; } }
 
@@ -1357,3 +1357,11 @@ input[type=checkbox], input[type=radio] { accent-color: var(--md-primary); }
 .envelope-section { display: grid; gap: 6px; }
 .airlock-repos { width: 100%; border-collapse: collapse; font-size: var(--fs-label-m); }
 .airlock-repos th, .airlock-repos td { text-align: left; padding: 4px 6px; border-bottom: 1px solid var(--border); }
+.session-row .links > .chip.collision { flex-shrink: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.desk-row .chip.staged { justify-self: start; margin-top: 2px; font-size: 10px; line-height: 14px; padding: 0 5px; }
+.chip.computer { color: var(--md-tertiary); border-color: var(--md-tertiary); text-transform: none; }
+.desk-row .chip.computer { justify-self: start; margin-top: 2px; font-size: 10px; line-height: 14px; padding: 0 5px; }
+.desk-elsewhere { display: grid; gap: 8px; }
+.desk-elsewhere .card-head, .result-card .card-head .chip.computer { display: flex; gap: 8px; align-items: center; }
+.desk-elsewhere-approval pre { margin: 6px 0; padding: 6px 8px; border-radius: var(--shape-sm, 6px); background: var(--bg-elev); white-space: pre-wrap; }
+.desk-elsewhere-approval .row-controls, .desk-elsewhere .row-controls { display: flex; gap: 6px; }

@@ -5,7 +5,8 @@
  * Enter starts at the Desk; Esc dismisses it; either moves the marker.
  */
 import { useEffect, useRef } from "react";
-import type { Recap, RecapEntry } from "../../gen";
+import type { Recap, RecapEntry, Session } from "../../gen";
+import { computerName, useComputers } from "../../state/computers";
 import { fmtUsd } from "../transcript/format";
 import { dismissComeback, useRecap } from "../../state/recap";
 import { useStore } from "../../state/store";
@@ -32,14 +33,17 @@ export function handoverBlocks(r: Recap) {
   };
 }
 
-function Row({ e }: { e: RecapEntry }) {
+function Row({ e, computer }: { e: RecapEntry; computer?: string }) {
   const s = useStore((st) => st.sessions[e.session_id]);
-  const text = s ? reasonText({ ...s, work_state: e.to, work_reason: e.reason }) : "";
+  const other = useComputers((st) => (computer ? st.sessions[computer]?.[e.session_id] : undefined));
+  const session = s ?? other;
+  const text = session ? reasonText({ ...session, work_state: e.to, work_reason: e.reason }) : "";
   return (
     <li>
-      <button type="button" className="linkish" data-hint onClick={() => { dismissComeback(); openDesk(`s:${e.session_id}`); }}>
+      <button type="button" className="linkish" data-hint onClick={() => { dismissComeback(); openDesk(`${computer ? `c:${computer}:` : ""}s:${e.session_id}`); }}>
         {e.title}
       </button>
+      {computer && <span className="chip computer">{computerName(computer)}</span>}
       {text && <span className="dim"> · {text}</span>}
     </li>
   );
@@ -48,6 +52,7 @@ function Row({ e }: { e: RecapEntry }) {
 export function Handover() {
   const shown = useRecap((s) => s.shown);
   const sessions = useStore((s) => s.sessions);
+  const others = useComputers((s) => s.sessions);
   const envelopes = useWorkViews((s) => s.envelopes);
   const root = useRef<HTMLDivElement>(null);
   useEffect(() => {
@@ -103,16 +108,16 @@ export function Handover() {
         <section aria-labelledby="ho-judgement">
           <h3 id="ho-judgement">Needs your judgement <span className="dim">{b.judgement.length + (r.airlock_staged ?? 0)}</span></h3>
           {(r.airlock_staged ?? 0) > 0 && <p>{r.airlock_staged} staged {r.airlock_staged === 1 ? "action" : "actions"} to confirm</p>}
-          <ul>{b.judgement.slice(0, 5).map((e) => <Row key={e.session_id} e={e} />)}</ul>
+          <ul>{b.judgement.slice(0, 5).map((e) => <Row key={e.session_id} e={e} computer={shown.computerOf[e.session_id]} />)}</ul>
         </section>
         <section aria-labelledby="ho-ready">
           <h3 id="ho-ready">Ready for review <span className="dim">{b.ready.length}</span></h3>
-          <ul>{b.ready.slice(0, 5).map((e) => <Row key={e.session_id} e={e} />)}</ul>
+          <ul>{b.ready.slice(0, 5).map((e) => <Row key={e.session_id} e={e} computer={shown.computerOf[e.session_id]} />)}</ul>
         </section>
         <section aria-labelledby="ho-running">
           <h3 id="ho-running">Still running <span className="dim">{r.running?.length ?? 0}</span></h3>
           <ul>
-            {(r.running ?? []).map((id) => sessions[id]).filter(Boolean).map((s) => (
+            {(r.running ?? []).map((id) => sessions[id] ?? Object.values(others).map((m) => m[id]).find(Boolean)).filter((s): s is Session => !!s).map((s) => (
               <li key={s.id}>
                 {s.title} <span className="dim">· {sinceText(s.work_since ?? s.last_activity)}</span>
                 <EnvelopeMeter scope={s.feature_owner ? { kind: "feature", owner_id: s.id } : { kind: "session", session_id: s.id }} />
