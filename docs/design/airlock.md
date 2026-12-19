@@ -222,6 +222,41 @@ and how:
   turn's cost when it ends, so a Claude dollar cap holds at turn end (its
   time cap holds live).
 
+### After the re-review (2026-12-19)
+
+- **Only modelled gh operations run**: `pr create|edit|ready|close|reopen|merge|comment|review`,
+  `issue create|edit|close|reopen|comment` and `api`. Any other gated gh
+  command, alias or extension is held as "Aura cannot run this": the user
+  declines it or runs it themselves; confirm refuses it (`not_runnable`).
+  `gh secret|variable|auth` cards keep the name, never the value.
+- **Help is not a pass**: the subcommand decides; only `gh`, `gh --version`,
+  `gh help …` or `--help` as a command's one flag count as reads (`-h` is
+  `--homepage` on `gh repo create|edit`).
+- **Reads in the agent's repository reach no network**: `protocol.allow=never`
+  and `GIT_NO_LAZY_FETCH=1` (no promisor fetch); only the shadow's
+  `ls-remote` and push may use https or ssh.
+- **Steering**: a reached envelope refuses a steer too, and a steer needs a
+  running turn (Codex no longer falls back to `turn/start`).
+- **Recorded at creation**: the daemon records each session's canonical
+  folder and, for a worktree, its branch, push remote and push URL when it
+  makes the session, before the agent runs. Confinement is anchored to that
+  folder; an own-branch push runs without confirmation only to that recorded
+  URL, else it is a card.
+- **Leases** force only the ref they name; other refs stay fast-forward.
+- **Credentials in the environment**: every variable whose name looks like a
+  credential (`airlock::is_credential_var`, listed in the settings help) is
+  removed from agents, except the agent CLIs' own sign-in keys
+  (`airlock::AGENT_KEEPS`) and what an ACP agent's own spec sets.
+- **Files**: the shadow folder is 0700, a staged API input 0600; files a
+  command names are opened with `O_NOFOLLOW` and checked as opened (same
+  file, still inside the folder).
+- **Shims** are checked for content, the executable bit and (Windows) the
+  content hash of `aura.exe`; any mismatch fails closed.
+- **`--set-upstream`** is honoured again: after a confirmed push succeeds,
+  Aura writes `branch.<b>.remote` and `branch.<b>.merge` as git would.
+- **Other hosts**: a repository on a host other than github.com is pinned
+  as `host/owner/name`, so gh never mistakes it for a github.com repository.
+
 ## Inherent limits
 
 The Airlock intercepts commands and tool calls; it does not take away what

@@ -299,11 +299,21 @@ fn read_worktree_file(dir: &Path, path: &str) -> Option<String> {
             return None;
         }
     }
-    let meta = std::fs::symlink_metadata(&full).ok()?;
+    let mut opts = std::fs::OpenOptions::new();
+    opts.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.custom_flags(libc::O_NOFOLLOW);
+    }
+    let file = opts.open(&full).ok()?;
+    let meta = file.metadata().ok()?;
     if !meta.is_file() || meta.len() > MAX_READ {
         return None;
     }
-    std::fs::read_to_string(&full).ok()
+    let mut text = String::new();
+    std::io::Read::read_to_string(&mut std::io::Read::take(file, MAX_READ), &mut text).ok()?;
+    Some(text)
 }
 
 /// The lines of `old` that `new` changes, 1-based; a pure insertion marks

@@ -10,9 +10,13 @@ use crate::airlock::{
 };
 use crate::work::WorkError;
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::path::Path;
 
+/// Feature-record namespace of what the daemon recorded about each session
+/// when it was made (see [`Origin`]), by session id.
+const ORIGINS: &str = "airlock_origins";
 /// Feature-record namespace of the Airlock's actions, by id.
 const ACTIONS: &str = "airlock_actions";
 /// Settled actions kept; older ones are forgotten.
@@ -35,8 +39,72 @@ pub(super) struct State {
     passed: std::collections::HashSet<String>,
 }
 
+/// A session as the daemon recorded it when it made it, before its agent
+/// ran: what confinement and the own-branch rule trust, rather than the
+/// repository's config as it is later.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub(super) struct Origin {
+    /// The session's folder, canonical.
+    root: std::path::PathBuf,
+    /// For a worktree: its branch, the remote it pushes to and that
+    /// remote's push URL.
+    branch: Option<String>,
+    remote: Option<String>,
+    url: Option<String>,
+}
+
 impl Manager {
     // ----------------------------------------------------------------- state
+
+    /// Record a new session's folder and push destination (see [`Origin`]).
+    pub(super) async fn airlock_record_origin(&self, s: &Session) {
+        let dir = s
+            .worktree
+            .as_ref()
+            .map(|w| w.path.clone())
+            .unwrap_or_else(|| s.cwd.clone());
+        let Ok(root) = std::fs::canonicalize(&dir) else {
+            return;
+        };
+        let (mut branch, mut remote, mut url) = (None, None, None);
+        if let Some(wt) = &s.worktree {
+            let r = al::git::opt(&root, &["config", &format!("branch.{}.remote", wt.branch)])
+                .await
+                .unwrap_or_else(|| "origin".into());
+            let urls = al::git::opt(&root, &["remote", "get-url", "--push", "--all", &r]).await;
+            if let Some(u) = urls.filter(|u| u.lines().count() == 1) {
+                url = Some(u.trim().to_string());
+                remote = Some(r);
+                branch = Some(wt.branch.clone());
+            }
+        }
+        let origin = Origin {
+            root,
+            branch,
+            remote,
+            url,
+        };
+        if let Err(e) = self.inner.store.save_feature_record(
+            ORIGINS,
+            &s.id,
+            &serde_json::to_string(&origin).unwrap_or_default(),
+        ) {
+            tracing::warn!(
+                "could not record session {}'s folder for the airlock: {e}",
+                s.id
+            );
+        }
+    }
+
+    fn origin_of(&self, id: &str) -> Option<Origin> {
+        self.inner
+            .store
+            .feature_records(ORIGINS)
+            .ok()?
+            .into_iter()
+            .find(|(k, _)| k == id)
+            .and_then(|(_, v)| serde_json::from_str(&v).ok())
+    }
 
     /// Read the stored actions once. An action that was running when the
     /// daemon stopped cannot be known to have finished: it fails.
@@ -273,6 +341,13 @@ impl Manager {
                 if !al::parse::gated_mcp(&tool.server, &tool.name) {
                     return Ok(not_gated());
                 }
+                if al::has_credential(&tool.arguments.to_string()) {
+                    return Err(WorkError::new(
+                        "credential",
+                        "the tool call holds a credential; Aura's airlock does not stage credentials",
+                    )
+                    .into());
+                }
                 let r = resolve::mcp(&tool.server, &tool.name, &tool.arguments);
                 if self.take_allowance(&s.id, &r.fingerprint) {
                     return Ok(not_gated());
@@ -341,7 +416,10 @@ impl Manager {
             cwd,
             kind: resolved.kind,
             source: req.source,
-            argv: req.argv.clone(),
+            argv: resolved
+                .shown_argv
+                .clone()
+                .unwrap_or_else(|| req.argv.clone()),
             summary: resolved.summary.clone(),
             payload: resolved.payload.clone(),
             warnings,
@@ -374,36 +452,42 @@ impl Manager {
     /// at its current commit, to the remote it tracks (else `origin`), and
     /// not to the default branch.
     async fn is_own_branch_push(&self, s: &Session, r: &Resolved) -> bool {
-        let (Some(wt), Some(own)) = (&s.worktree, &r.own) else {
+        let (Some(wt), Some(own), Some(origin)) = (&s.worktree, &r.own, self.origin_of(&s.id))
+        else {
+            return false;
+        };
+        // The destination the daemon recorded when it made the session, not
+        // the repository's config now (which the agent can change).
+        let (Some(branch), Some(remote), Some(url)) = (origin.branch, origin.remote, origin.url)
+        else {
             return false;
         };
         let dir = Path::new(&wt.path);
-        let branch_ref = format!("refs/heads/{}", wt.branch);
-        let remote = al::git::opt(dir, &["config", &format!("branch.{}.remote", wt.branch)])
-            .await
-            .unwrap_or_else(|| "origin".into());
-        let url = al::git::opt(dir, &["remote", "get-url", "--push", &remote]).await;
+        let branch_ref = format!("refs/heads/{branch}");
         let head = al::git::opt(dir, &["rev-parse", "--verify", "--quiet", &branch_ref]).await;
         let default = resolve::default_branch(dir, &remote).await;
-        own.local_ref == branch_ref
+        branch == wt.branch
+            && own.local_ref == branch_ref
             && r.push_refs == [branch_ref.clone()]
             && own.remote.as_deref() == Some(remote.as_str())
-            && url.as_deref() == Some(own.url.as_str())
+            && own.url == url
             && head.as_deref() == Some(own.new_sha.as_str())
-            && default.as_deref() != Some(wt.branch.as_str())
+            && default.as_deref() != Some(branch.as_str())
     }
 
-    /// The session's folder, canonical: its repository's top when it is in one.
+    /// The session's folder, canonical, as the daemon recorded it when it
+    /// made the session (else its worktree or folder now): never what the
+    /// repository says it is.
     pub(super) async fn session_root(&self, s: &Session) -> std::path::PathBuf {
+        if let Some(o) = self.origin_of(&s.id) {
+            return o.root;
+        }
         let dir = s
             .worktree
             .as_ref()
             .map(|w| w.path.clone())
             .unwrap_or_else(|| s.cwd.clone());
-        let top = al::git::opt(Path::new(&dir), &["rev-parse", "--show-toplevel"])
-            .await
-            .unwrap_or(dir);
-        std::fs::canonicalize(&top).unwrap_or_else(|_| top.into())
+        std::fs::canonicalize(&dir).unwrap_or_else(|_| dir.into())
     }
 
     fn take_allowance(&self, session: &str, fingerprint: &str) -> bool {
@@ -466,6 +550,13 @@ impl Manager {
     /// fingerprint is the one the user saw; a change since makes it stale.
     pub async fn airlock_confirm(&self, id: &str, fingerprint: &str) -> Result<AirlockAction> {
         let mut a = self.airlock_get(id)?;
+        if !runnable(&a) {
+            return Err(WorkError::new(
+                "not_runnable",
+                "Aura does not run this kind of command; decline it, or run it yourself",
+            )
+            .into());
+        }
         match a.status {
             AirlockStatus::Staged => {}
             AirlockStatus::Expired => {
@@ -896,19 +987,33 @@ impl Manager {
             ("AURA_SESSION_ID".to_string(), s.id.clone()),
         ];
         env.extend(al::git_config_env(&self.airlock_hosts(), &daemon_env));
+        // Credentials by name, from the daemon's and the login environment:
+        // never in an agent's (the agent CLIs' own sign-in keys excepted).
+        let denied = |k: &str| {
+            (al::TOKEN_VARS.contains(&k) || al::is_credential_var(k))
+                && !al::AGENT_KEEPS.contains(&k)
+        };
+        let mut remove: Vec<String> = al::TOKEN_VARS.iter().map(|v| v.to_string()).collect();
+        for k in daemon_env
+            .iter()
+            .map(|(k, _)| k)
+            .chain(crate::which::login_env().iter().map(|(k, _)| k))
+        {
+            if denied(k) && !remove.contains(k) {
+                remove.push(k.clone());
+            }
+        }
         let shell_env = crate::which::login_env()
             .iter()
             .filter(|(k, _)| {
-                !env.iter().any(|(e, _)| e == k)
-                    && !k.starts_with("GIT_CONFIG_")
-                    && !al::TOKEN_VARS.contains(&k.as_str())
+                !env.iter().any(|(e, _)| e == k) && !k.starts_with("GIT_CONFIG_") && !denied(k)
             })
             .cloned()
             .collect();
         Ok(Some(AgentAirlock {
             env,
             shell_env,
-            remove: al::TOKEN_VARS.iter().map(|v| v.to_string()).collect(),
+            remove,
             hook: format!("{} airlock hook", shell_quote(&aura.display().to_string())),
         }))
     }
@@ -936,11 +1041,21 @@ impl Manager {
     }
 }
 
+/// Whether Aura runs this action on confirm (not an unmodelled command).
+fn runnable(a: &AirlockAction) -> bool {
+    !matches!(&a.payload, AirlockPayload::IssueWrite { fields, .. } if fields["runnable"] == false)
+}
+
 fn staged(a: &AirlockAction) -> AirlockStageResult {
+    let message = if runnable(a) {
+        al::staged_message(&a.id, &a.summary)
+    } else {
+        al::manual_message(&a.id, &a.summary)
+    };
     AirlockStageResult {
         status: AirlockStageStatus::Staged,
         id: Some(a.id.clone()),
-        message: Some(al::staged_message(&a.id, &a.summary)),
+        message: Some(message),
         ok: None,
     }
 }
@@ -1025,25 +1140,63 @@ fn verify_bin(bin: &Path, aura: &Path) -> Result<()> {
         if !meta.is_file() || std::fs::read_to_string(&path)? != body.replace("AURA", &quoted) {
             bail!("{} is not Aura's shim", path.display());
         }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            if meta.permissions().mode() & 0o111 == 0 {
+                bail!("{} is not executable", path.display());
+            }
+        }
     }
     #[cfg(unix)]
     {
+        use std::os::unix::fs::PermissionsExt;
         let helper = bin.join(al::REMOTE_HELPER);
         if std::fs::read_link(&helper)? != aura {
             bail!("{} is not Aura's helper", helper.display());
         }
+        if std::fs::metadata(aura)?.permissions().mode() & 0o111 == 0 {
+            bail!("{} is not executable", aura.display());
+        }
     }
+    // Windows: each is `aura.exe` itself, by its content.
     #[cfg(windows)]
     {
-        let size = std::fs::metadata(aura)?.len();
+        let want = file_hash(aura)?;
         for name in al::EXE_SHIMS.iter().chain([&al::REMOTE_HELPER]) {
-            let meta = std::fs::symlink_metadata(bin.join(name))?;
-            if !meta.is_file() || meta.len() != size {
+            let path = bin.join(name);
+            let meta = std::fs::symlink_metadata(&path)?;
+            if !meta.is_file() || file_hash(&path)? != want {
                 bail!("{name} is not Aura's");
             }
         }
     }
     Ok(())
+}
+
+/// sha256 of a file, remembered by its path, size and time.
+#[cfg(windows)]
+fn file_hash(path: &Path) -> Result<String> {
+    use sha2::{Digest, Sha256};
+    type Key = (std::path::PathBuf, u64, Option<std::time::SystemTime>);
+    static SEEN: std::sync::OnceLock<parking_lot::Mutex<HashMap<Key, String>>> =
+        std::sync::OnceLock::new();
+    let meta = std::fs::metadata(path)?;
+    let key = (path.to_path_buf(), meta.len(), meta.modified().ok());
+    if let Some(h) = SEEN.get_or_init(Default::default).lock().get(&key) {
+        return Ok(h.clone());
+    }
+    let mut hasher = Sha256::new();
+    std::io::copy(&mut std::fs::File::open(path)?, &mut hasher)?;
+    let h: String = hasher
+        .finalize()
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
+    SEEN.get_or_init(Default::default)
+        .lock()
+        .insert(key, h.clone());
+    Ok(h)
 }
 
 /// A hard link of `from` at `to` (a copy across volumes), replacing what
@@ -1081,9 +1234,26 @@ fn shell_quote(s: &str) -> String {
 /// Run what a confirmed action resolved to, with the trusted tools only.
 async fn run_exec(exec: &resolve::Exec, timeout: std::time::Duration) -> Result<al::git::Out> {
     match exec {
-        resolve::Exec::Push { repo, args, .. } => {
+        resolve::Exec::Push {
+            repo,
+            args,
+            upstream,
+            ..
+        } => {
             let shadow = al::git::Shadow::of(repo).await?;
-            shadow.network(args, timeout).await
+            let out = shadow.network(args, timeout).await?;
+            // `--set-upstream`, as git would have recorded it.
+            if out.ok() {
+                for u in upstream {
+                    for (key, value) in [("remote", &u.remote), ("merge", &u.merge)] {
+                        let key = format!("branch.{}.{key}", u.branch);
+                        if let Err(e) = al::git::text(repo, &["config", &key, value]).await {
+                            tracing::warn!("could not set {key} after a confirmed push: {e:#}");
+                        }
+                    }
+                }
+            }
+            Ok(out)
         }
         resolve::Exec::Gh { args, input } => {
             let mut args = args.clone();
@@ -1092,7 +1262,14 @@ async fn run_exec(exec: &resolve::Exec, timeout: std::time::Duration) -> Result<
                 Some(text) => {
                     let shadow = al::git::Shadow::empty().await?;
                     let file = shadow.path().join("input");
-                    std::fs::write(&file, text)?;
+                    let mut opts = std::fs::OpenOptions::new();
+                    opts.write(true).create_new(true);
+                    #[cfg(unix)]
+                    {
+                        use std::os::unix::fs::OpenOptionsExt;
+                        opts.mode(0o600);
+                    }
+                    std::io::Write::write_all(&mut opts.open(&file)?, text.as_bytes())?;
                     args.push(format!("--input={}", file.display()));
                     Some(shadow)
                 }
@@ -1100,7 +1277,7 @@ async fn run_exec(exec: &resolve::Exec, timeout: std::time::Duration) -> Result<
             };
             al::git::gh(&args, timeout).await
         }
-        resolve::Exec::Allow => bail!("nothing to run"),
+        resolve::Exec::Allow | resolve::Exec::Manual => bail!("nothing Aura runs"),
     }
 }
 

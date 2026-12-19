@@ -50,7 +50,8 @@ pub const AGENT_ENV: &[&str] = &[
     "GIT_EXTERNAL_DIFF",
 ];
 
-/// What turns off what a repository's config can make git run.
+/// What turns off what a repository's config can make git run, and every
+/// transport: reads in an agent's repository never reach a network.
 pub const HARDENING: &[&str] = &[
     "-c",
     "core.fsmonitor=",
@@ -64,6 +65,9 @@ pub const HARDENING: &[&str] = &[
     "log.showSignature=false",
     "-c",
     "protocol.allow=never",
+];
+/// The transports a shadow may use for `ls-remote` and confirmed pushes.
+const NETWORK: &[&str] = &[
     "-c",
     "protocol.https.allow=always",
     "-c",
@@ -127,7 +131,9 @@ fn resolve_tools() -> Tools {
         git,
         gh: find("gh"),
         overrides,
-        allow_local_remotes: false,
+        // For checks against a local bare repository only: set in the
+        // daemon's own environment, which agents cannot change.
+        allow_local_remotes: std::env::var("AURA_AIRLOCK_TEST_LOCAL_REMOTES").as_deref() == Ok("1"),
     }
 }
 
@@ -211,6 +217,8 @@ fn command(tool: Tool) -> Result<tokio::process::Command> {
         .env("GIT_TERMINAL_PROMPT", "0")
         .env("GIT_OPTIONAL_LOCKS", "0")
         .env("GIT_NO_REPLACE_OBJECTS", "1")
+        // A partial clone never fetches what it lacks behind Aura's back.
+        .env("GIT_NO_LAZY_FETCH", "1")
         .env("GH_PROMPT_DISABLED", "1")
         .env("GH_NO_UPDATE_NOTIFIER", "1")
         .stdin(Stdio::null())
@@ -309,7 +317,15 @@ impl Shadow {
 
     async fn with_objects(objects: &Path) -> Result<Shadow> {
         let dir = std::env::temp_dir().join(format!("aura-airlock-{}", crate::new_id()));
-        std::fs::create_dir(&dir)?;
+        // Aura's own: only the user may read it (it can hold an API input).
+        #[cfg_attr(not(unix), allow(unused_mut))]
+        let mut builder = std::fs::DirBuilder::new();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::DirBuilderExt;
+            builder.mode(0o700);
+        }
+        builder.create(&dir)?;
         let shadow = Shadow { dir };
         let mut cmd = command(Tool::Git)?;
         cmd.args(["init", "-q", "--bare"])
@@ -337,10 +353,11 @@ impl Shadow {
         cmd.env("GIT_DIR", &self.dir)
             .current_dir(&self.dir)
             .args(HARDENING);
-        if tools().allow_local_remotes {
-            cmd.args(["-c", "protocol.file.allow=always"]);
-        }
         if network {
+            cmd.args(NETWORK);
+            if tools().allow_local_remotes {
+                cmd.args(["-c", "protocol.file.allow=always"]);
+            }
             // The user's credentials and SSH, from their own config.
             cmd.args(["-c", "credential.helper=", "-c", "core.sshCommand=ssh"]);
             for (k, v) in tools().overrides {

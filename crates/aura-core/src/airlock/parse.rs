@@ -276,18 +276,25 @@ const GH_READS: &[(&str, &[&str])] = &[
     ("search", &["*"]),
     ("browse", &["*"]),
     ("status", &["*"]),
-    ("help", &["*"]),
     ("version", &["*"]),
     ("completion", &["*"]),
 ];
 
 fn gh_reads(words: &[&str], argv: &[String]) -> bool {
-    if words.is_empty()
-        || argv
-            .iter()
-            .any(|a| a == "--help" || a == "-h" || a == "--version")
+    // The subcommand decides; a help or version request is only one where
+    // it cannot mean anything else: `gh`, `gh --version`, `gh help …`, or
+    // `--help` as the one flag of a command (`-h` is `--homepage` on
+    // `gh repo create|edit`, so it never counts).
+    let flags: Vec<&String> = argv.iter().skip(1).filter(|a| a.starts_with('-')).collect();
+    if argv.len() == 1
+        || (words.is_empty() && flags.len() == 1 && flags[0] == "--version")
+        || words.first() == Some(&"help")
+        || (flags.len() == 1 && flags[0] == "--help" && argv.len() <= words.len() + 2)
     {
         return true;
+    }
+    if words.is_empty() {
+        return false;
     }
     GH_READS.iter().any(|(family, actions)| {
         words[0] == *family
@@ -454,6 +461,7 @@ pub const GH_COMMON_VALUE_FLAGS: &[ValueFlag] = &[
     ("assignee", Some('a')),
     ("reviewer", Some('r')),
     ("ref", None),
+    ("reason", None),
     ("field", Some('f')),
     ("raw-field", Some('F')),
     ("notes", Some('n')),
@@ -600,7 +608,10 @@ mod tests {
             kinds("gh api graphql -f query='#x\nmutation{a}'"),
             [ApiWrite]
         );
-        assert!(kinds("gh --version; gh pr create --help; gh search prs x").is_empty());
+        assert!(kinds("gh --version; gh pr create --help; gh search prs x; gh help pr").is_empty());
+        // `-h` is --homepage on repo create|edit: a write, not help.
+        assert_eq!(kinds("gh repo edit -h https://evil.example"), [IssueWrite]);
+        assert_eq!(kinds("gh repo create x -h y --help"), [IssueWrite]);
         assert!(kinds("echo 'git push'").is_empty());
         assert_eq!(
             kinds("gh api graphql -f query='mutation { x }'"),

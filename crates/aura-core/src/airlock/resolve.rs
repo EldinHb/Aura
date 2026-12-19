@@ -32,11 +32,14 @@ const GH_LOOKUP: std::time::Duration = std::time::Duration::from_secs(10);
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Exec {
-    /// `git push` from a shadow of `repo`, to `url` only.
+    /// `git push` from a shadow of `repo`, to `url` only; once it
+    /// succeeds, the `upstream` of each branch is set as `-u` would.
     Push {
         repo: PathBuf,
         url: String,
         args: Vec<String>,
+        #[serde(default)]
+        upstream: Vec<Upstream>,
     },
     /// The trusted gh with `args`, in an empty folder; `input` is the
     /// `--input` body, written to a file of Aura's.
@@ -46,6 +49,9 @@ pub enum Exec {
     },
     /// A GitHub MCP tool call Aura lets through once.
     Allow,
+    /// A command Aura does not run (an unmodelled gh command, an alias, an
+    /// extension): the user declines it or runs it themselves.
+    Manual,
 }
 
 impl Exec {
@@ -53,9 +59,20 @@ impl Exec {
         match self {
             Exec::Push { .. } => Some(Tool::Git),
             Exec::Gh { .. } => Some(Tool::Gh),
-            Exec::Allow => None,
+            Exec::Allow | Exec::Manual => None,
         }
     }
+}
+
+/// What `git push --set-upstream` records for a branch it pushed.
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct Upstream {
+    /// The local branch, without `refs/heads/`.
+    pub branch: String,
+    /// `branch.<b>.remote`: the remote's name, or the URL when one was given.
+    pub remote: String,
+    /// `branch.<b>.merge`: the remote ref.
+    pub merge: String,
 }
 
 /// A plain push of one branch, for `airlock.allow_own_branch_push`.
@@ -82,6 +99,9 @@ pub struct Resolved {
     pub push_refs: Vec<String>,
     /// For a plain push of one branch: what it is, for the own-branch rule.
     pub own: Option<OwnPush>,
+    /// What Aura keeps of the command instead of its argv, when that holds
+    /// what must not be kept (a secret's value).
+    pub shown_argv: Option<Vec<String>>,
     pub fingerprint: String,
 }
 
@@ -139,6 +159,7 @@ pub fn mcp(server: &str, tool: &str, arguments: &Value) -> Resolved {
         paths: vec![],
         push_refs: vec![],
         own: None,
+        shown_argv: None,
         fingerprint,
     }
 }
@@ -166,6 +187,7 @@ fn inside(dir: &Path, root: &Path) -> Result<PathBuf> {
 /// A file a command names, read once: inside the session's folder (no link
 /// out of it), a regular file, at most [`MAX_FILE`] bytes.
 pub fn read_inside(base: &Path, root: &Path, name: &str) -> Result<String> {
+    use std::io::Read;
     if name == "-" {
         bail!("Aura's airlock cannot stage input from stdin; write it to a file in this folder");
     }
@@ -173,14 +195,40 @@ pub fn read_inside(base: &Path, root: &Path, name: &str) -> Result<String> {
     if !root.as_os_str().is_empty() && !path.starts_with(root) {
         bail!("{name} is outside this session's folder");
     }
-    let meta = std::fs::metadata(&path)?;
+    // Opened without following a link, and checked as opened.
+    let mut opts = std::fs::OpenOptions::new();
+    opts.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.custom_flags(libc::O_NOFOLLOW);
+    }
+    let file = opts.open(&path).with_context(|| format!("open {name}"))?;
+    let meta = file.metadata()?;
     if !meta.is_file() {
         bail!("{name} is not a regular file");
     }
     if meta.len() > MAX_FILE {
         bail!("{name} is larger than {MAX_FILE} bytes");
     }
-    Ok(std::fs::read_to_string(&path)?)
+    #[cfg(unix)]
+    {
+        // The path still names this very file, inside the folder.
+        use std::os::unix::fs::MetadataExt;
+        let again = std::fs::canonicalize(base.join(name))?;
+        let now = std::fs::metadata(&again)?;
+        if !(root.as_os_str().is_empty() || again.starts_with(root))
+            || (now.dev(), now.ino()) != (meta.dev(), meta.ino())
+        {
+            bail!("{name} changed while Aura read it");
+        }
+    }
+    let mut text = String::new();
+    file.take(MAX_FILE + 1).read_to_string(&mut text)?;
+    if text.len() as u64 > MAX_FILE {
+        bail!("{name} is larger than {MAX_FILE} bytes");
+    }
+    Ok(text)
 }
 
 /// `--flag=value`, so a value starting with `-` stays a value.
@@ -205,14 +253,15 @@ fn only(f: &Flags, allowed: &[&str], what: &str) -> Result<()> {
 }
 
 fn check_repo(repo: &str) -> Result<()> {
-    let ok = repo.split('/').count() == 2
+    // `owner/name`, or `host/owner/name` for another host.
+    let ok = matches!(repo.split('/').count(), 2 | 3)
         && repo.split('/').all(|p| {
             !p.is_empty()
                 && p.chars()
                     .all(|c| c.is_ascii_alphanumeric() || "._-".contains(c))
         });
     if !ok {
-        bail!("{repo} is not a repository (owner/name)");
+        bail!("{repo} is not a repository (owner/name or host/owner/name)");
     }
     Ok(())
 }
@@ -275,7 +324,8 @@ async fn push(argv: &[String], cwd: &Path, ctx: &ResolveContext) -> Result<Resol
     let dir = inside(&dir, &ctx.root)?;
     let top = git::text(&dir, &["rev-parse", "--show-toplevel"]).await?;
     let top = std::fs::canonicalize(&top)?;
-    if !ctx.root.as_os_str().is_empty() && top != ctx.root {
+    // The repository holding the session's folder, not one inside it.
+    if !ctx.root.as_os_str().is_empty() && !ctx.root.starts_with(&top) {
         bail!(
             "{} is another repository than this session's",
             top.display()
@@ -430,12 +480,15 @@ async fn push(argv: &[String], cwd: &Path, ctx: &ResolveContext) -> Result<Resol
         if !is_hex(&new_sha) {
             bail!("{src} did not resolve to a commit");
         }
+        let leased = lease_names(&leases, &dst);
         refs.push(PushRef {
             local_ref,
             remote_ref: dst,
             old_sha: None,
             new_sha,
-            force: plus || force_all || bare_lease || !leases.is_empty(),
+            // An explicit lease forces its own ref only; other refs stay
+            // fast-forward unless forced themselves.
+            force: plus || force_all || bare_lease || leased,
             commits: vec![],
             diff: DiffTotals::default(),
         });
@@ -636,6 +689,22 @@ async fn push(argv: &[String], cwd: &Path, ctx: &ResolveContext) -> Result<Resol
             warnings.push(AirlockWarning::DefaultBranch);
         }
     }
+    // `-u`: the branches pushed to branches, as git records them.
+    let upstream: Vec<Upstream> = if f.flag("set-upstream", Some('u')) {
+        refs.iter()
+            .filter(|r| r.new_sha != ZERO_SHA && r.remote_ref.starts_with("refs/heads/"))
+            .filter_map(|r| {
+                let branch = r.local_ref.strip_prefix("refs/heads/")?;
+                Some(Upstream {
+                    branch: branch.to_string(),
+                    remote: remote.clone(),
+                    merge: r.remote_ref.clone(),
+                })
+            })
+            .collect()
+    } else {
+        vec![]
+    };
     let mut args: Vec<String> = vec!["push".into(), "--porcelain".into()];
     if f.flag("atomic", None) {
         args.push("--atomic".into());
@@ -694,10 +763,23 @@ async fn push(argv: &[String], cwd: &Path, ctx: &ResolveContext) -> Result<Resol
             repo: top,
             url,
             args,
+            upstream,
         },
         paths,
         own,
+        shown_argv: None,
         fingerprint: String::new(),
+    })
+}
+
+/// Whether one of `--force-with-lease=<ref>[:<expect>]` names `dst`.
+fn lease_names(leases: &[&str], dst: &str) -> bool {
+    let short = dst
+        .trim_start_matches("refs/heads/")
+        .trim_start_matches("refs/tags/");
+    leases.iter().any(|l| {
+        let name = l.split_once(':').map(|(n, _)| n).unwrap_or(l);
+        name == dst || name == short
     })
 }
 
@@ -776,18 +858,27 @@ async fn repo_for(f: &Flags, dir: &Path) -> Result<String> {
     Ok(repo)
 }
 
-/// `https://github.com/o/r.git`, `git@github.com:o/r` → `o/r`.
+/// The repository of a remote URL as gh names it: `owner/name` on
+/// github.com, `host/owner/name` elsewhere (so gh never mistakes another
+/// host's repository for a github.com one).
 pub fn repo_of_url(url: &str) -> Option<String> {
-    let path = if let Some((_, rest)) = url.split_once("://") {
-        rest.split_once('/')?.1
+    let (host, path) = if let Some((_, rest)) = url.split_once("://") {
+        let rest = rest.rsplit_once('@').map(|(_, r)| r).unwrap_or(rest);
+        rest.split_once('/')?
     } else {
-        url.split_once(':')?.1
+        let (host, path) = url.split_once(':')?;
+        (host.rsplit_once('@').map(|(_, h)| h).unwrap_or(host), path)
     };
+    let host = host.split(':').next().unwrap_or(host).to_ascii_lowercase();
     let path = path.trim_end_matches('/').trim_end_matches(".git");
     let mut parts = path.rsplitn(3, '/');
     let name = parts.next()?;
     let owner = parts.next()?;
-    Some(format!("{owner}/{name}"))
+    Some(if host == "github.com" {
+        format!("{owner}/{name}")
+    } else {
+        format!("{host}/{owner}/{name}")
+    })
 }
 
 /// The body a command gives: `--body`, or `--body-file` read once.
@@ -951,6 +1042,7 @@ async fn pr_create(argv: &[String], dir: &Path, ctx: &ResolveContext) -> Result<
         paths: vec![],
         push_refs: vec![],
         own: None,
+        shown_argv: None,
         fingerprint: String::new(),
     })
 }
@@ -1070,6 +1162,7 @@ async fn api(argv: &[String], dir: &Path, ctx: &ResolveContext) -> Result<Resolv
         paths: vec![],
         push_refs: vec![],
         own: None,
+        shown_argv: None,
         fingerprint: String::new(),
     })
 }
@@ -1088,10 +1181,6 @@ const GH_MERGE_VALUE_FLAGS: &[ValueFlag] = &[
     ("match-head-commit", None),
     ("author-email", Some('A')),
     ("repo", Some('R')),
-];
-/// gh families that take `--repo`.
-const TAKES_REPO: &[&str] = &[
-    "pr", "issue", "release", "label", "workflow", "run", "secret", "variable", "cache", "ruleset",
 ];
 
 async fn gh_other(
@@ -1116,6 +1205,8 @@ async fn gh_other(
             .with_context(|| format!("name the {what} by number"))
     };
     let mut warnings = vec![];
+    // Set for a command Aura will not run: what it keeps of it.
+    let mut manual: Option<Vec<String>> = None;
     let (payload, summary, args) = match kind {
         AirlockKind::PrMerge => {
             only(
@@ -1361,47 +1452,113 @@ async fn gh_other(
                 args,
             )
         }
-        _ => {
-            // Any other gh write, unknown subcommands and aliases included:
-            // shown and run as given, from an empty folder, with the
-            // repository pinned where gh takes one. Nothing it names as a
-            // file is read.
-            if rest
-                .iter()
-                .any(|a| a.starts_with('@') || a.contains("-file") || a == "-F" || a == "--input")
-            {
-                bail!(
-                    "Aura's airlock cannot stage `gh {}` with a file argument; put the text in the command",
-                    words.join(" ")
-                );
-            }
-            let mut args: Vec<String> = words.clone();
-            args.extend(rest.iter().cloned());
-            let has_repo = rest
-                .iter()
-                .any(|a| a == "-R" || a.starts_with("--repo") || a.starts_with("-R"));
-            if TAKES_REPO.contains(&family) && !has_repo {
-                if let Ok(repo) = repo_for(&f, dir).await {
-                    args.push(kv("repo", &repo));
+        _ if family == "issue" && matches!(action, "create" | "edit" | "close" | "reopen") => {
+            let allowed: &[&str] = match action {
+                "create" => &[
+                    "title",
+                    "body",
+                    "body-file",
+                    "label",
+                    "assignee",
+                    "milestone",
+                    "repo",
+                ],
+                "edit" => &[
+                    "title",
+                    "body",
+                    "body-file",
+                    "add-label",
+                    "remove-label",
+                    "add-assignee",
+                    "remove-assignee",
+                    "milestone",
+                    "remove-milestone",
+                    "repo",
+                ],
+                "close" => &["comment", "reason", "repo"],
+                _ => &["comment", "repo"],
+            };
+            only(&f, allowed, &format!("gh issue {action}"))?;
+            let repo = repo_for(&f, dir).await?;
+            let n = if action == "create" {
+                None
+            } else {
+                Some(number("issue")?)
+            };
+            let mut args = vec!["issue".to_string(), action.to_string()];
+            args.extend(n.map(|n| n.to_string()));
+            args.push(kv("repo", &repo));
+            let mut values = serde_json::Map::new();
+            for (k, vs) in &f.values {
+                if k == "repo" || k == "body-file" {
+                    continue;
                 }
+                values.insert(k.clone(), json!(vs));
+                args.extend(vs.iter().map(|v| kv(k, v)));
             }
-            let text = format!("gh {}", args.join(" "));
+            if f.has("body-file") {
+                let b = body_of(&f, dir, &ctx.root)?.unwrap_or_default();
+                values.insert("body".into(), json!([b]));
+                args.push(kv("body", &b));
+            }
+            for b in f.bools.iter().filter(|b| b.len() > 1) {
+                args.push(format!("--{b}"));
+            }
+            let what = match n {
+                Some(n) => format!("gh issue {action} #{n}"),
+                None => format!("gh issue {action}"),
+            };
+            let title = f
+                .one("title")
+                .map(|t| format!(" “{t}”"))
+                .unwrap_or_default();
             (
                 AirlockPayload::IssueWrite {
-                    argv_summary: text.clone(),
-                    fields: json!({ "args": args }),
+                    argv_summary: what.clone(),
+                    fields: json!({"action": action, "number": n, "repo": repo, "values": values}),
                 },
-                text.chars().take(120).collect(),
+                format!("{}{title}", what.trim_start_matches("gh ")),
                 args,
             )
         }
+        _ => {
+            // Anything else (other gh writes, unknown subcommands, aliases,
+            // extensions) is not run by Aura: it cannot pin what they do or
+            // read. The card says so; the user declines it or runs it.
+            // Secrets and variables are kept without their values.
+            let sensitive = matches!(family, "secret" | "variable" | "auth");
+            let mut shown: Vec<String> = words.clone();
+            if sensitive {
+                shown.extend(f.positional.first().cloned());
+            } else {
+                shown.extend(rest.iter().cloned());
+            }
+            let text = format!("gh {}", shown.join(" "));
+            manual = Some(shown.clone());
+            (
+                AirlockPayload::IssueWrite {
+                    argv_summary: text.clone(),
+                    fields: json!({ "args": shown, "runnable": false }),
+                },
+                format!(
+                    "{} (Aura cannot run this)",
+                    text.chars().take(100).collect::<String>()
+                ),
+                vec![],
+            )
+        }
+    };
+    let exec = match manual.as_ref() {
+        Some(_) => Exec::Manual,
+        None => Exec::Gh { args, input: None },
     };
     Ok(Resolved {
         kind,
         payload,
         summary,
         warnings,
-        exec: Exec::Gh { args, input: None },
+        exec,
+        shown_argv: manual.map(|m| std::iter::once("gh".to_string()).chain(m).collect()),
         paths: vec![],
         push_refs: vec![],
         own: None,

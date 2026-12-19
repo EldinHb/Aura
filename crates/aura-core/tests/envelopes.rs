@@ -151,6 +151,17 @@ async fn wrap_up_at_80_then_stop_and_block_at_100_then_raise_and_resume() {
         .unwrap_or(false));
     tokio::time::sleep(std::time::Duration::from_millis(100)).await;
     assert!(seen.lock().sent.is_empty(), "{:?}", seen.lock().sent);
+    // Not a steer either, whether a turn runs or not.
+    let steer = |text: &str| Input {
+        text: text.into(),
+        steer: true,
+        ..Default::default()
+    };
+    let held = m.send(&s.id, steer("one more thing")).await.unwrap_err();
+    assert_eq!(
+        held.downcast_ref::<WorkError>().unwrap().code,
+        "envelope_reached"
+    );
 
     // A cap below what is used is refused; +50 % resumes the session.
     let err = m
@@ -263,4 +274,30 @@ async fn only_the_window_raises_or_removes_a_cap_or_changes_the_airlock() {
     assert!(refused(m.set_setting("airlock.mode", "off").unwrap_err()));
     m.set_setting_trusted("airlock.mode", "off").unwrap();
     m.envelope_raise(raise, true).await.unwrap();
+}
+
+#[tokio::test]
+async fn a_steer_never_starts_a_turn() {
+    let seen: Shared = Default::default();
+    let m = Manager::new(
+        Arc::new(MemoryStore::default()),
+        vec![Arc::new(Fake(seen.clone(), ProviderKind::Codex))],
+        None,
+    );
+    let s = m
+        .create_session(CreateSessionOpts {
+            provider: ProviderKind::Codex,
+            cwd: std::env::temp_dir().display().to_string(),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    let steer = Input {
+        text: "also this".into(),
+        steer: true,
+        ..Default::default()
+    };
+    let err = m.send(&s.id, steer).await.unwrap_err();
+    assert_eq!(err.downcast_ref::<WorkError>().unwrap().code, "no_turn");
+    assert!(seen.lock().sent.is_empty());
 }

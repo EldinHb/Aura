@@ -667,18 +667,20 @@ impl Driver for CodexDriver {
             .active_turn()
             .map(|s| s.to_string());
         if input.steer {
-            if let Some(turn_id) = active {
-                let mut inputs = vec![json!({ "type": "text", "text": input.text })];
-                for img in &input.images {
-                    if let Some(p) = &img.path {
-                        inputs.push(json!({ "type": "localImage", "path": p }));
-                    }
+            // A steer joins the running turn; it never starts one.
+            let Some(turn_id) = active else {
+                bail!("nothing to steer: no turn is running");
+            };
+            let mut inputs = vec![json!({ "type": "text", "text": input.text })];
+            for img in &input.images {
+                if let Some(p) = &img.path {
+                    inputs.push(json!({ "type": "localImage", "path": p }));
                 }
-                self.client
-                    .request("turn/steer", json!({ "threadId": self.thread_id, "expectedTurnId": turn_id, "input": inputs }))
-                    .await?;
-                return Ok(());
             }
+            self.client
+                .request("turn/steer", json!({ "threadId": self.thread_id, "expectedTurnId": turn_id, "input": inputs }))
+                .await?;
+            return Ok(());
         }
         let params = self.turn_params(&input);
         if let Err(e) = self.client.request("turn/start", params).await {

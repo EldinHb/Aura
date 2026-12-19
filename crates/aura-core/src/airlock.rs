@@ -379,6 +379,15 @@ pub fn staged_message(id: &str, summary: &str) -> String {
     )
 }
 
+/// What the agent is told about a command Aura holds but will not run.
+pub fn manual_message(id: &str, summary: &str) -> String {
+    format!(
+        "Aura's airlock held this as action {id}: {summary}. Aura does not run this kind of \
+         command; the user decides and may run it themselves. Do not retry it or work around it. \
+         Continue with other work or end your turn."
+    )
+}
+
 /// The receipt the agent gets after Aura ran a confirmed action.
 pub fn receipt_message(action: &AirlockAction) -> String {
     let head = crate::prompts::aura_header("Airlock receipt");
@@ -591,6 +600,60 @@ pub const TOKEN_VARS: &[&str] = &[
     "GH_ENTERPRISE_TOKEN",
     "GITHUB_ENTERPRISE_TOKEN",
 ];
+/// Whether an environment variable's name says it holds a credential: such
+/// variables are taken out of every agent's environment while the Airlock
+/// is on (see [`AGENT_KEEPS`] for the exceptions).
+pub fn is_credential_var(name: &str) -> bool {
+    let n = name.to_ascii_uppercase();
+    const EXACT: &[&str] = &[
+        "AWS_ACCESS_KEY_ID",
+        "AWS_SECRET_ACCESS_KEY",
+        "AWS_SESSION_TOKEN",
+        "AZURE_CLIENT_SECRET",
+        "AZURE_CLIENT_CERTIFICATE_PASSWORD",
+        "GOOGLE_APPLICATION_CREDENTIALS",
+        "NPM_TOKEN",
+        "NODE_AUTH_TOKEN",
+        "DOCKER_AUTH_CONFIG",
+        "HF_TOKEN",
+        "PGPASSWORD",
+    ];
+    EXACT.contains(&n.as_str())
+        || [
+            "TOKEN",
+            "SECRET",
+            "PASSWORD",
+            "PASSWD",
+            "APIKEY",
+            "API_KEY",
+            "CREDENTIAL",
+            "PRIVATE_KEY",
+        ]
+        .iter()
+        .any(|w| n.contains(w))
+        || n.ends_with("_KEY")
+        || n.starts_with("AWS_SECRET")
+}
+
+/// Credentials the agent CLIs themselves sign in with: kept, or they could
+/// not run. Their shells see them too; that is an inherent limit.
+pub const AGENT_KEEPS: &[&str] = &[
+    "ANTHROPIC_API_KEY",
+    "ANTHROPIC_AUTH_TOKEN",
+    "CLAUDE_CODE_OAUTH_TOKEN",
+    "OPENAI_API_KEY",
+    "GEMINI_API_KEY",
+    "GOOGLE_API_KEY",
+];
+
+/// The help text of the credential rule, for Settings → Airlock.
+pub const CREDENTIAL_VARS_HELP: &str = "While the Airlock is on, agents do not get environment variables whose \
+names look like credentials: any name containing TOKEN, SECRET, PASSWORD, PASSWD, APIKEY, API_KEY, \
+CREDENTIAL or PRIVATE_KEY, or ending in _KEY, and AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_KEY, \
+AWS_SESSION_TOKEN, AZURE_CLIENT_SECRET, GOOGLE_APPLICATION_CREDENTIALS, NPM_TOKEN, NODE_AUTH_TOKEN, \
+HF_TOKEN and PGPASSWORD. The agents' own sign-in keys (ANTHROPIC_API_KEY, ANTHROPIC_AUTH_TOKEN, \
+CLAUDE_CODE_OAUTH_TOKEN, OPENAI_API_KEY, GEMINI_API_KEY, GOOGLE_API_KEY) stay, or they could not run.";
+
 /// OS notification on staging. Default true.
 pub const NOTIFY_KEY: &str = "notify.airlock";
 
@@ -611,13 +674,15 @@ fn inherit() -> String {
 }
 
 /// The help text of Settings → Airlock: what it covers and what it cannot.
-pub const LIMITS_HELP: &str = "Airlock stops git push, the gh CLI and GitHub MCP tools of agents and \
+pub const LIMITS_HELP: &str =
+    "Airlock stops git push, the gh CLI and GitHub MCP tools of agents and \
 holds them for you; Aura runs them with your credentials when you confirm. It is a guard, not \
 a sandbox: agents run as you, so curl or other HTTP clients, GitHub SDKs, direct SSH, your \
 credential helpers and keychain, remotes on hosts not listed here, scripts and MCP servers \
 that never ask, and changes to Aura's own files are not stopped. GitHub tokens in the \
 environment (GH_TOKEN, GITHUB_TOKEN and their Enterprise forms) are removed from agents while \
-it is on. Agent CLIs run in terminal mode are covered only partly.";
+it is on, with every variable whose name looks like a credential (see below). Agent CLIs run \
+in terminal mode are covered only partly.";
 
 /// Settings only Aura's window may change: the Airlock's own.
 pub fn window_only_setting(key: &str) -> bool {

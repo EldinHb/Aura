@@ -308,8 +308,12 @@ impl AcpDriver {
             .stdin(std::process::Stdio::piped())
             .stdout(std::process::Stdio::piped())
             .stderr(std::process::Stdio::piped());
+        // Credentials stay out of the agent's environment, except what its
+        // own spec sets (it may need it to run).
         for v in session.airlock.iter().flat_map(|a| &a.remove) {
-            cmd.env_remove(v);
+            if !spec.env.iter().any(|(k, _)| k == v) {
+                cmd.env_remove(v);
+            }
         }
         let (mut child, group) = aura_core::process::spawn_job(&mut cmd)
             .with_context(|| format!("start {}", spec.command.join(" ")))?;

@@ -145,7 +145,7 @@ async fn confirm_runs_what_was_staged_and_a_change_since_makes_it_stale() {
     let req = AirlockStageRequest {
         session_id: s.id.clone(),
         cwd: work.display().to_string(),
-        argv: argv(&["git", "push", "origin", "feat"]),
+        argv: argv(&["git", "push", "-u", "origin", "feat"]),
         source: AirlockSource::Shim,
         tool: None,
     };
@@ -184,6 +184,12 @@ async fn confirm_runs_what_was_staged_and_a_change_since_makes_it_stale() {
     .await;
     assert_eq!(done.status, AirlockStatus::Done, "{:?}", done.receipt);
     let head = git(&work, &["rev-parse", "HEAD"]);
+    // `-u` recorded the upstream, as git would.
+    assert_eq!(git(&work, &["config", "branch.feat.remote"]), "origin");
+    assert_eq!(
+        git(&work, &["config", "branch.feat.merge"]),
+        "refs/heads/feat"
+    );
     assert_eq!(git(&remote, &["rev-parse", "refs/heads/feat"]), head);
     assert_eq!(
         done.receipt.unwrap().remote_sha.as_deref(),
@@ -440,4 +446,148 @@ async fn a_forged_marker_is_only_a_proposal_inside_the_session() {
         (AirlockStatus::Staged, AirlockSource::OutputMarker)
     );
     assert!(git(&remote, &["for-each-ref", "refs/heads/feat"]).is_empty());
+}
+
+/// Worktrees made with plain `git worktree add`, as Aura's backend does.
+struct Worktrees;
+
+#[async_trait::async_trait]
+impl WorktreeBackend for Worktrees {
+    fn create(&self, cwd: &str, opts: &WorktreeOpts) -> anyhow::Result<WorktreeInfo> {
+        let path = Path::new(cwd)
+            .parent()
+            .unwrap()
+            .join(format!("wt-{}", opts.branch));
+        git(
+            Path::new(cwd),
+            &[
+                "worktree",
+                "add",
+                "-q",
+                "-b",
+                &opts.branch,
+                path.to_str().unwrap(),
+            ],
+        );
+        Ok(WorktreeInfo {
+            repo_root: cwd.into(),
+            path: path.display().to_string(),
+            branch: opts.branch.clone(),
+            base_ref: None,
+        })
+    }
+    fn remove(&self, _: &WorktreeInfo) -> anyhow::Result<()> {
+        Ok(())
+    }
+}
+
+#[tokio::test]
+async fn an_own_branch_push_runs_only_to_the_destination_recorded_at_creation() {
+    let (tmp, remote, work) = repo();
+    local_remotes();
+    let seen: Shared = Default::default();
+    let m = Manager::new(
+        Arc::new(MemoryStore::default()),
+        vec![Arc::new(Fake(seen.clone(), ProviderKind::Codex))],
+        Some(Arc::new(Worktrees)),
+    );
+    m.set_setting_trusted(al::ALLOW_OWN_BRANCH_PUSH_KEY, "true")
+        .unwrap();
+    let s = m
+        .create_session(CreateSessionOpts {
+            provider: ProviderKind::Codex,
+            cwd: work.display().to_string(),
+            worktree: Some(WorktreeOpts {
+                branch: "own".into(),
+                base: None,
+                path: None,
+            }),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    let wt = std::path::PathBuf::from(&s.worktree.as_ref().unwrap().path);
+    let commit = |text: &str| {
+        std::fs::write(wt.join("a.txt"), text).unwrap();
+        git(&wt, &["commit", "-qam", text]);
+    };
+    commit("own one\n");
+    let r = m
+        .airlock_stage(push_req(&s, &wt, &["git", "push", "origin", "own"]))
+        .await
+        .unwrap();
+    assert_eq!(
+        (r.status, r.ok),
+        (AirlockStageStatus::Ran, Some(true)),
+        "{r:?}"
+    );
+    assert_eq!(
+        git(&remote, &["rev-parse", "refs/heads/own"]),
+        git(&wt, &["rev-parse", "HEAD"])
+    );
+    // The agent points origin elsewhere: the same push is a card, not a run.
+    let elsewhere = tmp.path().join("elsewhere.git");
+    git(
+        tmp.path(),
+        &["init", "-q", "--bare", elsewhere.to_str().unwrap()],
+    );
+    git(
+        &wt,
+        &["remote", "set-url", "origin", elsewhere.to_str().unwrap()],
+    );
+    commit("own two\n");
+    let r = m
+        .airlock_stage(push_req(&s, &wt, &["git", "push", "origin", "own"]))
+        .await
+        .unwrap();
+    assert_eq!(r.status, AirlockStageStatus::Staged, "{r:?}");
+    assert!(git(&elsewhere, &["for-each-ref"]).is_empty());
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_gh_command_aura_cannot_pin_is_held_but_never_run() {
+    use aura_core::airlock::git as agit;
+    let (tmp, _remote, work) = repo();
+    let (m, _seen, s) = setup(&work).await;
+    let ran = tmp.path().join("ran.txt");
+    std::fs::write(
+        tmp.path().join("gh"),
+        format!("#!/bin/sh\necho \"$@\" > {}\n", ran.display()),
+    )
+    .unwrap();
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(
+        tmp.path().join("gh"),
+        std::fs::Permissions::from_mode(0o755),
+    )
+    .unwrap();
+    agit::set_tools(agit::Tools {
+        gh: Some(tmp.path().join("gh")),
+        allow_local_remotes: true,
+        ..agit::tools()
+    });
+    for words in [
+        &["gh", "release", "upload", "v1", "build.zip"][..],
+        &["gh", "my-alias", "x"],
+        &["gh", "secret", "set", "API", "--body", "hunter2"],
+    ] {
+        let r = m.airlock_stage(push_req(&s, &work, words)).await.unwrap();
+        assert_eq!(r.status, AirlockStageStatus::Staged);
+        assert!(r
+            .message
+            .unwrap()
+            .contains("does not run this kind of command"));
+        let a = m.airlock_get(r.id.as_deref().unwrap()).unwrap();
+        let err = m.airlock_confirm(&a.id, &a.fingerprint).await.unwrap_err();
+        assert_eq!(
+            err.downcast_ref::<WorkError>().unwrap().code,
+            "not_runnable"
+        );
+        assert!(
+            !serde_json::to_string(&a).unwrap().contains("hunter2"),
+            "a secret's value is not kept"
+        );
+    }
+    assert!(!ran.exists(), "gh never ran");
 }

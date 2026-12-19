@@ -1100,6 +1100,10 @@ impl Manager {
         self.remember_group(&session);
         // Its default envelope (`envelope.default_usd` / `_minutes`), workers too.
         self.apply_envelope_defaults(&session).await;
+        // Its folder and push destination, for the Airlock, before its agent runs.
+        self.airlock_record_origin(&session).await;
+        // Its folder and push destination, for the Airlock, before its agent runs.
+        self.airlock_record_origin(&session).await;
 
         match session.mode {
             SessionMode::Terminal => {
@@ -1249,10 +1253,16 @@ impl Manager {
                 self.pty_input(id, &data)
             }
             SessionMode::Structured => {
-                // A reached envelope holds every turn until it is raised
-                // (checked again where every message is handed over).
-                if !input.steer {
-                    self.envelope_allows_turn(id)?;
+                // A reached envelope holds every message until it is raised
+                // (checked again where every message is handed over). A
+                // steer joins a running turn and never starts one.
+                self.envelope_allows_turn(id)?;
+                if input.steer && !self.has_running_turn(id) {
+                    return Err(crate::work::WorkError::new(
+                        "no_turn",
+                        "nothing to steer: no turn is running; send it as a message",
+                    )
+                    .into());
                 }
                 let driver = {
                     // Until the message is on its way, the agent is not
@@ -1275,16 +1285,22 @@ impl Manager {
         Ok(driver)
     }
 
+    fn has_running_turn(&self, id: &str) -> bool {
+        self.inner
+            .runtimes
+            .lock()
+            .get(id)
+            .is_some_and(|r| r.current_turn.is_some())
+    }
+
     async fn dispatch_input(&self, id: &str, driver: Arc<dyn Driver>, input: Input) -> Result<()> {
         // Every turn passes here (the user's, workers', reports, notes,
         // resumes): a reached envelope holds them all until it is raised.
-        if !input.steer {
-            if let Err(e) = self.envelope_allows_turn(id) {
-                if let Some(rt) = self.inner.runtimes.lock().get_mut(id) {
-                    rt.awaiting_turn = None;
-                }
-                return Err(e);
+        if let Err(e) = self.envelope_allows_turn(id) {
+            if let Some(rt) = self.inner.runtimes.lock().get_mut(id) {
+                rt.awaiting_turn = None;
             }
+            return Err(e);
         }
         self.stage_attachments(id, &input);
         let staged = (!input.images.is_empty()).then(|| input.text.clone());
