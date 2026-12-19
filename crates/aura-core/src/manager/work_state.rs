@@ -1257,35 +1257,21 @@ impl Manager {
         self.get_session(id)
     }
 
-    /// The latest turn that ended, from the stored history (after a restart),
-    /// reading at most [`SCAN_EVENTS`] events a page at a time.
+    /// The latest turn that ended, from the stored history (after a
+    /// restart), looked up from its end, with where that turn starts.
     fn find_last_turn(&self, id: &str) -> Option<(Turn, Option<u64>)> {
-        const PAGE: usize = 2000;
-        let mut after = 0;
-        let mut read = 0;
-        let mut found: Option<(Turn, Option<u64>)> = None;
-        let mut starts: HashMap<String, u64> = HashMap::new();
-        while read < SCAN_EVENTS {
-            let page = self.inner.store.events(id, after, PAGE).ok()?;
-            let last = page.last().map(|e| e.seq)?;
-            read += page.len();
-            after = last;
-            for e in &page {
-                match &e.event {
-                    Event::TurnStarted { turn, .. } => {
-                        starts.insert(turn.id.clone(), e.seq);
-                    }
-                    Event::TurnCompleted { turn, .. } => {
-                        found = Some((turn.clone(), starts.get(&turn.id).copied()));
-                    }
-                    _ => {}
-                }
-            }
-            if page.len() < PAGE {
-                break;
-            }
-        }
-        found
+        let store = &self.inner.store;
+        let done = store.last_event(id, "turn_completed", None).ok()??;
+        let Event::TurnCompleted { turn, .. } = done.event else {
+            return None;
+        };
+        let start = store
+            .last_event(id, "turn_started", Some(done.seq))
+            .ok()
+            .flatten()
+            .filter(|e| matches!(&e.event, Event::TurnStarted { turn: t, .. } if t.id == turn.id))
+            .map(|e| e.seq);
+        Some((turn, start))
     }
 
     // ------------------------------------------------------------ PRs
