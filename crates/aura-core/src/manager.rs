@@ -1387,12 +1387,50 @@ impl Manager {
         sent
     }
 
+    /// Stop the running turn. What it waits on the user for is answered
+    /// first, as cancelled (approvals) or dismissed (questions): an agent
+    /// asking stays asking otherwise (Claude, Codex), and the session would
+    /// stay waiting with the turn stopped.
     pub async fn interrupt(&self, id: &str) -> Result<()> {
         let s = self.get_session(id)?;
         match s.mode {
             SessionMode::Terminal => self.pty_input(id, b"\x03"),
             SessionMode::Structured => match self.driver(id) {
-                Some(d) => d.interrupt().await,
+                Some(d) => {
+                    let (approvals, inputs): (Vec<String>, Vec<String>) = self
+                        .inner
+                        .runtimes
+                        .lock()
+                        .get(id)
+                        .map(|rt| {
+                            (
+                                rt.pending_approvals.keys().cloned().collect(),
+                                rt.pending_inputs.keys().cloned().collect(),
+                            )
+                        })
+                        .unwrap_or_default();
+                    for approval_id in approvals {
+                        let cancel = ApprovalDecision {
+                            option: ApprovalOption::Cancel,
+                            updated_input: None,
+                            message: Some("The user stopped the turn.".into()),
+                        };
+                        if let Err(e) = self.respond_approval(id, &approval_id, cancel).await {
+                            tracing::debug!("cancel approval {approval_id} on interrupt: {e:#}");
+                        }
+                    }
+                    for request_id in inputs {
+                        let dismissed = UserInputResponse {
+                            request_id: request_id.clone(),
+                            answers: Default::default(),
+                            declined: true,
+                        };
+                        if let Err(e) = self.respond_input(id, dismissed).await {
+                            tracing::debug!("dismiss question {request_id} on interrupt: {e:#}");
+                        }
+                    }
+                    d.interrupt().await
+                }
                 None => Ok(()),
             },
         }
