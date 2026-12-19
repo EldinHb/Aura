@@ -619,6 +619,13 @@ async fn accept_and_merge_close_the_loop_and_viewing_changes_nothing() {
     w.m.report_pr(&s.id, pr(PrState::Open, ChecksState::Pending), "pr-status")
         .await
         .unwrap();
+    // A merge reported with an older check than the fact kept is stale:
+    // it accepts nothing, however much the PR is the session's own.
+    let mut late = pr(PrState::Merged, ChecksState::Passing);
+    late.checked_at = now() - chrono::Duration::hours(1);
+    w.m.report_pr(&s.id, late, "pr-status").await.unwrap();
+    assert_eq!(w.m.get_session(&s.id).unwrap().acceptance, None);
+    assert!(w.m.session_verified_merges(&s.id).is_empty());
     assert_eq!(
         w.m.get_session(&s.id).unwrap().work_state,
         WorkState::Review
@@ -632,6 +639,7 @@ async fn accept_and_merge_close_the_loop_and_viewing_changes_nothing() {
     .unwrap();
     let done = w.m.get_session(&s.id).unwrap();
     assert_eq!(done.work_state, WorkState::Done);
+    assert_eq!(w.m.session_verified_merges(&s.id).len(), 1);
     assert_eq!(done.acceptance.unwrap().by, AcceptedBy::Merge);
     assert!(matches!(done.work_reason, WorkReason::Merged { .. }));
     let mut merged = None;
