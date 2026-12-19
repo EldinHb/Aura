@@ -10,7 +10,7 @@ import { computerName, useComputers } from "../../state/computers";
 import { fmtUsd } from "../transcript/format";
 import { dismissComeback, useRecap } from "../../state/recap";
 import { useStore } from "../../state/store";
-import { isFailure, reasonText, sinceText, whenText } from "../../state/work";
+import { isFailure, middleTruncate, reasonText, sinceText, whenText } from "../../state/work";
 import { envelopeOf, useWorkViews } from "../../state/workViews";
 import { openDesk } from "./Desk";
 import { EnvelopeMeter, envelopeShare } from "./WorkContext";
@@ -27,6 +27,14 @@ export function spendText(r: Recap): string {
   if (r.spend_usd !== null && r.spend_usd !== undefined) return fmtUsd(r.spend_usd) || "$0";
   const known = (r.spend_by_session ?? []).reduce((n, x) => n + x.cost_usd, 0);
   return known > 0 ? `at least ${fmtUsd(known)}` : "Cost unknown";
+}
+
+/** "184 active minutes", "under a minute active", "no active time". */
+export function activeText(minutes: number): string {
+  if (minutes <= 0) return "no active time";
+  if (minutes < 1) return "under a minute active";
+  const m = Math.round(minutes);
+  return `${m} active ${m === 1 ? "minute" : "minutes"}`;
 }
 
 /** The blocks' lists, from the recap. */
@@ -51,7 +59,7 @@ function Row({ e, computer }: { e: RecapEntry; computer?: string }) {
         {e.title}
       </button>
       {computer && <span className="chip computer">{computerName(computer)}</span>}
-      {text && <span className="dim"> · {text}</span>}
+      {text && <span className="dim" title={text}> · {middleTruncate(text, 90)}</span>}
     </li>
   );
 }
@@ -109,7 +117,7 @@ export function Handover() {
         <section aria-labelledby="ho-spend">
           <h3 id="ho-spend">Spend</h3>
           <p className="handover-big">{spendText(r)}</p>
-          <p className="dim">{Math.round(r.active_minutes ?? 0)} active minutes</p>
+          <p className="dim">{activeText(r.active_minutes ?? 0)}</p>
           {(r.spend_by_session ?? []).length > 0 && (
             <ul className="handover-spend">
               {(r.spend_by_session ?? []).slice(0, 3).map((x) => (

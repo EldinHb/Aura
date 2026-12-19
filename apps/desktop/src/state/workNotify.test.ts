@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Event, Recap, Session } from "../gen";
 import { recapCounts } from "../views/work/RecapStrip";
 import { comebackKind, mergeRecaps, recapEmpty, STRIP_AFTER_MS } from "./recap";
-import { spendText } from "../views/work/Handover";
+import { activeText, spendText } from "../views/work/Handover";
 import { useStore } from "./store";
 import { handleWorkChanged, resetWorkNotifyForTests, workNotification } from "./workNotify";
 import { parseWorkSetting, useWorkSettings, workSettingsDefaults } from "./workSettings";
@@ -96,6 +96,7 @@ describe("coming back", () => {
     expect(spendText(idleOnly)).toBe("at least $0.070");
     expect(spendText({ ...idleOnly, spend_by_session: [] })).toBe("Cost unknown");
     expect(spendText({ ...idleOnly, spend_usd: 7.42 })).toBe("$7.42");
+    expect([activeText(0), activeText(0.4), activeText(1.2), activeText(184)]).toEqual(["no active time", "under a minute active", "1 active minute", "184 active minutes"]);
   });
 
   it("counts by state, merged PRs by number", () => {

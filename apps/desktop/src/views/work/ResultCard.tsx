@@ -17,6 +17,7 @@ import { runCommand } from "../../lib/commands";
 import { formatKeys } from "../../lib/keymap";
 import { isMac } from "../../lib/platform";
 import { ExternalLink } from "../../components/ExternalLink";
+import { errorCode } from "../../lib/rpc";
 import { fetchResult, gapKindText, gapText, storeResult, useTurnResult } from "../../state/results";
 import { rollupOf, useStore } from "../../state/store";
 import { WORK_LABEL, WORK_WORD, stateIcon } from "../../state/work";
@@ -48,7 +49,8 @@ function Criteria({ session, result }: { session: Session; result: TurnResult })
     try {
       storeResult(session.id, await client.workSetCriterion(session.id, result.summary.turn_id, c.index, c.status !== "checked"));
     } catch (e) {
-      toast(`Could not tick it: ${e instanceof Error ? e.message : String(e)}`, "error");
+      const code = errorCode(e);
+      toast(code === "no_criterion" ? "That criterion is gone: the result changed. Look again." : code === "not_reviewable" ? "This result has no criteria to tick." : `Could not tick it: ${e instanceof Error ? e.message : String(e)}`, "error");
     }
   };
   return (

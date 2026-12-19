@@ -116,7 +116,8 @@ function upcomingText(): string {
  * queue opens after a moment, which Esc cancels; an empty queue says so.
  */
 export function advanceAfter(id: string, from: { queue: QueueKind; index: number } | null) {
-  if (!from) return;
+  // The Desk moves on by itself (views/work/Desk.tsx); opening a session would close it.
+  if (!from || st().deskOpen) return;
   cancelNext();
   const queue = selectWorkQueues(st())[from.queue];
   if (queue.some((s) => s.id === id)) return;
@@ -234,7 +235,8 @@ export async function acceptWork(id: string, opts: { force?: boolean; gapsSeen?:
   const from = positionOf(id);
   const checked = proof ? proof.criteria.filter((c) => c.status === "checked").map((c) => c.index) : [];
   try {
-    st().upsertSession(await client().workAccept(id, { force: !!opts.force, acknowledged_gaps: kinds, checked_criteria: checked }));
+    // Serious gaps the user confirmed count as forced, as a blocker does (the daemon refuses them without).
+    st().upsertSession(await client().workAccept(id, { force: !!opts.force || (!!opts.gapsSeen && serious.length > 0), acknowledged_gaps: kinds, checked_criteria: checked }));
   } catch (e) {
     const code = errorCode(e);
     if (code === "needs_force" && !opts.force) {
@@ -304,6 +306,7 @@ export async function reviewWhatsThere(id: string): Promise<void> {
       no_turn: "It has no finished turn to review yet.",
       pending_open: "Answer the open approval or question first.",
       archived: "It is archived: unarchive it to review.",
+      not_reviewable: `${failure(e)[0].toUpperCase()}${failure(e).slice(1)}.`,
     };
     st().toast((code && words[code]) ?? `Could not review it: ${failure(e)}`, "error");
   }

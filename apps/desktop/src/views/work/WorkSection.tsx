@@ -1,6 +1,7 @@
 import { useMemo } from "react";
 import type { Session } from "../../gen";
 import { useStore } from "../../state/store";
+import { errorCode } from "../../lib/rpc";
 import { ResultCard } from "./ResultCard";
 
 /** Turn the session's critic on or off (Proof v1, opt-in): a read-only review of each result, at a cost. */
@@ -13,7 +14,7 @@ function CriticToggle({ s }: { s: Session }) {
     try {
       useStore.getState().upsertSession(await client.workSetCritic(s.id, enabled, s.critic?.provider ?? null, s.critic?.model ?? null));
     } catch (e) {
-      toast(`Could not change the critic: ${e instanceof Error ? e.message : String(e)}`, "error");
+      toast(errorCode(e) === "unsupported" ? "The critic runs on Claude Code only, for now." : `Could not change the critic: ${e instanceof Error ? e.message : String(e)}`, "error");
     }
   };
   return (

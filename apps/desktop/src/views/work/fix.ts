@@ -75,7 +75,8 @@ export function startFix(id: string) {
       title: `Fix: ${s.title}`,
       brief: fixBrief(s, firstPrompt(items), full, pr),
       choiceKey: s.provider === "acp" && s.agent ? `acp:${s.agent}` : s.provider,
-      base: s.worktree?.base_ref ?? "the default branch",
+      // The branch the merged pull request went into, else the worktree's base.
+      base: pr.base_ref ?? s.worktree?.base_ref ?? "the default branch",
     },
   });
 }

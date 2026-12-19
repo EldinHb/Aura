@@ -100,7 +100,8 @@ describe("the card", () => {
     expect(dialog.kind === "confirm" && dialog.title).toBe("Accept with 1 open gap?");
     expect(workAccept).not.toHaveBeenCalled();
     await act(async () => { if (dialog.kind === "confirm") dialog.onConfirm(); });
-    expect(workAccept).toHaveBeenCalledWith("s", { force: false, acknowledged_gaps: ["sensitive_path", "no_tests_ran"], checked_criteria: [] });
+    // Confirmed serious gaps are sent as forced: the daemon refuses them otherwise.
+    expect(workAccept).toHaveBeenCalledWith("s", { force: true, acknowledged_gaps: ["sensitive_path", "no_tests_ran"], checked_criteria: [] });
   });
 
   it("asks before accepting over a failed turn", () => {
