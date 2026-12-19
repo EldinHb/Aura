@@ -1365,3 +1365,4 @@ input[type=checkbox], input[type=radio] { accent-color: var(--md-primary); }
 .desk-elsewhere .card-head, .result-card .card-head .chip.computer { display: flex; gap: 8px; align-items: center; }
 .desk-elsewhere-approval pre { margin: 6px 0; padding: 6px 8px; border-radius: var(--shape-sm, 6px); background: var(--bg-elev); white-space: pre-wrap; }
 .desk-elsewhere-approval .row-controls, .desk-elsewhere .row-controls { display: flex; gap: 6px; }
+.handover-unpriced { font-size: var(--fs-label-m); }

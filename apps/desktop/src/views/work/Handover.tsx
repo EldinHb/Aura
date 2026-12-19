@@ -4,7 +4,8 @@
  * still runs, what shipped. Its counts stay as they were when it opened.
  * Enter starts at the Desk; Esc dismisses it; either moves the marker.
  */
-import { useEffect, useRef } from "react";
+import { useEffect, useRef, useState } from "react";
+import { usage } from "../../features/usage/state";
 import type { Recap, RecapEntry, Session } from "../../gen";
 import { computerName, useComputers } from "../../state/computers";
 import { fmtUsd } from "../transcript/format";
@@ -35,6 +36,30 @@ export function activeText(minutes: number): string {
   if (minutes < 1) return "under a minute active";
   const m = Math.round(minutes);
   return `${m} active ${m === 1 ? "minute" : "minutes"}`;
+}
+
+/**
+ * "2 turns unpriced — set prices in Settings → Usage": why the total is only a
+ * floor, from the usage history of the time away.
+ */
+function Unpriced({ since }: { since: string }) {
+  const [n, setN] = useState<number | null>(null);
+  useEffect(() => {
+    let on = true;
+    usage.summary({ from: new Date(since), to: new Date(), limit: 1 }).then((s) => on && setN(s.totals.unpricedTurns), () => on && setN(null));
+    return () => {
+      on = false;
+    };
+  }, [since]);
+  if (!n) return null;
+  return (
+    <span className="dim handover-unpriced">
+      {" · "}{n} {n === 1 ? "turn" : "turns"} unpriced —{" "}
+      <button type="button" className="linkish" data-command="settings.open" onClick={() => { dismissComeback(); useStore.getState().openDialog({ kind: "settings", tab: "usage" }); }}>
+        set prices in Settings → Usage
+      </button>
+    </span>
+  );
 }
 
 /** The blocks' lists, from the recap. */
@@ -116,7 +141,10 @@ export function Handover() {
       <div className="handover-grid">
         <section aria-labelledby="ho-spend">
           <h3 id="ho-spend">Spend</h3>
-          <p className="handover-big">{spendText(r)}</p>
+          <p className="handover-big">
+            {spendText(r)}
+            {(r.spend_usd === null || r.spend_usd === undefined) && <Unpriced since={r.since} />}
+          </p>
           <p className="dim">{activeText(r.active_minutes ?? 0)}</p>
           {(r.spend_by_session ?? []).length > 0 && (
             <ul className="handover-spend">

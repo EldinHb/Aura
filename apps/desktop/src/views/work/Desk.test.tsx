@@ -7,7 +7,8 @@ import { useWorkViews } from "../../state/workViews";
 import { useResults } from "../../state/results";
 import { AirlockCard } from "./AirlockCard";
 import { DESK_NEXT_MS, Desk, deskItems, nextAfter } from "./Desk";
-import { handoverBlocks } from "./Handover";
+import { Handover, handoverBlocks } from "./Handover";
+import { useRecap } from "../../state/recap";
 
 function session(id: string, patch: Partial<Session> = {}): Session {
   return { id, title: id.toUpperCase(), cwd: `/work/${id}`, provider: "claude", status: "idle", mode: "structured", archived: false, pinned: false, pending_count: 0, orchestrator_id: null,
@@ -147,4 +148,18 @@ it("hands over in blocks: judgement, ready, merged, failed", () => {
   ] };
   const b = handoverBlocks(r);
   expect([b.judgement.length, b.ready.length, b.merged.length, b.failed.length]).toEqual([2, 1, 1, 1]);
+});
+
+it("says how many turns are unpriced when the total is only a floor, with a link to the prices", async () => {
+  const summary = vi.fn(async () => ({ totals: { unpricedTurns: 2 } }));
+  useStore.setState({ client: { call: summary, state: "open" } as unknown as RpcClient, computer: "local", sessions: {}, dialog: { kind: "none" } });
+  useRecap.setState({ shown: { kind: "handover", shownAt: "", computerOf: {}, recap: { since: new Date(Date.now() - 5 * 3_600_000).toISOString(), needs_you: 0, review: 1, done: 0, merged: 0, failed: 0, entries: [],
+    spend_usd: null, active_minutes: 3, running: [], airlock_staged: 0, envelopes_warned: [], spend_by_session: [{ session_id: "a", title: "A", cost_usd: 0.07, estimated: false }] } } });
+  render(<Handover />);
+  await act(async () => { await Promise.resolve(); });
+  expect(document.querySelector(".handover-big")?.textContent).toBe("at least $0.070 · 2 turns unpriced — set prices in Settings → Usage");
+  fireEvent.click(screen.getByRole("button", { name: "set prices in Settings → Usage" }));
+  expect(useStore.getState().dialog).toEqual({ kind: "settings", tab: "usage" });
+  cleanup();
+  useRecap.setState({ shown: null });
 });

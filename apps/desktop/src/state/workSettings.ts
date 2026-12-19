@@ -32,7 +32,8 @@ export type WorkSettings = {
   "airlock.confirm_style": "hold" | "dialog";
 };
 
-export const TEST_PATTERNS_DEFAULT = ["test", "pytest", "jest", "vitest", "cargo test", "cargo nextest", "go test", "dotnet test", "mvn test", "gradle test", "npm run test", "pnpm test", "yarn test", "bun test"];
+/** The daemon's default `work.test_patterns` (aura-core work.rs), mirrored. */
+export const TEST_PATTERNS_DEFAULT = ["test", "pytest", "jest", "vitest", "cargo test", "cargo nextest", "go test", "dotnet test", "mvn test", "gradle test", "npm test", "npm run test", "pnpm test", "yarn test", "bun test", "deno test"];
 
 export const workSettingsDefaults: WorkSettings = {
   "notify.needs_you": true,
