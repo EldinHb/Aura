@@ -5,7 +5,10 @@
  * so the card in the transcript, the Inspector and the Desk say the same.
  */
 import type { CriticResult, Evidence, FileStat, PrFact, ResultSummary, TestRun, TurnResult } from "../../gen";
-import { prStaleText } from "../../state/work";
+import { middleTruncate, prStaleText } from "../../state/work";
+
+/** A test command as the card shows it: a long compound line is cut in the middle. */
+const cmd = (c: string) => middleTruncate(c.replace(/\s+/g, " ").trim(), 48);
 
 export type ResultLine = {
   key: "files" | "since" | "tests" | "git" | "pr";
@@ -28,18 +31,21 @@ export function topFiles(stats: FileStat[], max = TOP_FILES): { text: string; mo
 
 /** "pnpm test ✓", "cargo test ✗ (exit 101)". */
 export function testRunText(t: TestRun): string {
-  return t.exit_code === 0 ? `${t.command} ✓` : `${t.command} ✗${t.exit_code === null ? "" : ` (exit ${t.exit_code})`}`;
+  return t.exit_code === 0 ? `${cmd(t.command)} ✓` : `${cmd(t.command)} ✗${t.exit_code === null ? "" : ` (exit ${t.exit_code})`}`;
 }
 
 /** An evidence line in words (addendum §2.2). */
 export function evidenceText(e: Evidence): string {
   switch (e.kind) {
     case "failed_then_passed":
-      return `✓ ${e.command} failed before, passes now`;
+      return `✓ ${cmd(e.command)} failed before, passes now`;
     case "passes":
-      return `✓ ${e.command} passes`;
+      return `✓ ${cmd(e.command)} passes`;
     case "fails":
-      return `✗ ${e.command} fails${e.exit_code === null ? "" : ` (exit ${e.exit_code})`}`;
+      return `✗ ${cmd(e.command)} fails${e.exit_code === null ? "" : ` (exit ${e.exit_code})`}`;
+    case "unknown":
+      // No exit code: never a pass.
+      return `? ${cmd(e.command)} — outcome unknown`;
   }
 }
 
@@ -89,7 +95,7 @@ export function resultLines(summary: ResultSummary, full: TurnResult | null, opt
   }
   const evidence = full?.proof?.evidence;
   if (evidence?.length) {
-    out.push({ key: "tests", label: "Tests", text: evidence.map(evidenceText).join(" · "), gap: evidence.some((e) => e.kind === "fails") });
+    out.push({ key: "tests", label: "Tests", text: evidence.map(evidenceText).join(" · "), gap: evidence.some((e) => e.kind === "fails" || e.kind === "unknown") });
   } else if (full?.tests.length) {
     out.push({ key: "tests", label: "Tests", text: full.tests.map(testRunText).join(" · "), gap: full.tests.some((t) => t.exit_code !== 0) });
   } else if (summary.tests_run > 0) {
@@ -109,7 +115,7 @@ export function resultLines(summary: ResultSummary, full: TurnResult | null, opt
 /** The test run "Show output" opens: the first failing one, else the last. */
 export function outputItem(full: TurnResult | null): string | null {
   const ev = full?.proof?.evidence;
-  if (ev?.length) return (ev.find((e) => e.kind === "fails") ?? ev[ev.length - 1]).item_id;
+  if (ev?.length) return (ev.find((e) => e.kind === "fails") ?? ev.find((e) => e.kind === "unknown") ?? ev[ev.length - 1]).item_id;
   const tests = full?.tests ?? [];
   return tests.length ? (tests.find((t) => t.exit_code !== 0) ?? tests[tests.length - 1]).item_id : null;
 }

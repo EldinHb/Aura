@@ -140,6 +140,27 @@ describe("the card", () => {
     expect(useStore.getState().toasts.at(-1)?.message).toBe("It has no finished turn to review yet.");
   });
 
+  it("never counts a test run without an exit code as a pass", () => {
+    const proof = { criteria: [], gaps: [], critic: { status: "off" as const, error: null, findings: [], cost_usd: null },
+      evidence: [{ kind: "unknown" as const, command: "pnpm test", exit_code: null, item_id: "c9", before_item_id: null }] };
+    const tests = resultLines(summary, full({ proof }), { folderless: false, loading: false }).find((l) => l.key === "tests")!;
+    expect(tests).toMatchObject({ text: "? pnpm test — outcome unknown", gap: true });
+  });
+
+  it("waits for the Proof when the daemon is still checking, says so, and accepts once it is in", async () => {
+    const pendingThenOk = vi.fn()
+      .mockRejectedValueOnce(new RpcError("checking", -32000, { code: "proof_pending" }))
+      .mockResolvedValueOnce(session({ work_state: "done", work_reason: { kind: "accepted" } }));
+    useStore.setState({ client: { workAccept: pendingThenOk, workResult: vi.fn(async () => full()) } as unknown as RpcClient });
+    render(<ResultCard session={session()} place="transcript" />);
+    await act(async () => { await acceptWork("s"); });
+    expect(screen.getByRole("button", { name: /Checking the result…/ })).toHaveProperty("disabled", true);
+    await act(async () => { useStore.getState().applyEvent({ type: "result_updated", session_id: "s", turn_id: "t1" }); });
+    await act(async () => { await new Promise((r) => setTimeout(r, 0)); });
+    expect(pendingThenOk).toHaveBeenCalledTimes(2);
+    expect(screen.queryByRole("button", { name: /Checking the result…/ })).toBeNull();
+  });
+
   it("says when it could not read the changes, with Retry", () => {
     useResults.setState({ entries: { "s:t1": { status: "error", error: "no_result" } } });
     render(<ResultCard session={session()} place="transcript" />);

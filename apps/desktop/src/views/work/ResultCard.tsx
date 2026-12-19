@@ -21,7 +21,7 @@ import { errorCode } from "../../lib/rpc";
 import { fetchResult, gapKindText, gapText, storeResult, useTurnResult } from "../../state/results";
 import { rollupOf, useStore } from "../../state/store";
 import { WORK_LABEL, WORK_WORD, stateIcon } from "../../state/work";
-import { acceptWork, forceReason } from "../../state/workQueue";
+import { acceptWork, forceReason, useAcceptChecking } from "../../state/workQueue";
 import { folderOf } from "../../lib/sessionFolder";
 import { ReportBody } from "../transcript/FeatureCards";
 import { fmtDuration, fmtUsd } from "../transcript/format";
@@ -167,6 +167,7 @@ export function ResultCard({ session, place, onAsk }: { session: Session; place:
   const summary = session.result;
   const entry = useTurnResult(session.id, summary?.turn_id);
   const state = useStore((s) => rollupOf(session, s.sessions));
+  const checking = useAcceptChecking((s) => !!s.ids[session.id]);
   const [showAll, setShowAll] = useState(false);
   if (!summary || !entry) return null;
   const full = entry.status === "ok" ? entry.result : null;
@@ -205,11 +206,12 @@ export function ResultCard({ session, place, onAsk }: { session: Session; place:
             className="btn small primary"
             data-command="work.accept"
             data-primary
-            disabled={session.pending_count > 0}
-            title={session.pending_count > 0 ? `Answer the open ${pendingWord} first.` : "Accept the result"}
+            disabled={session.pending_count > 0 || checking}
+            aria-busy={checking}
+            title={session.pending_count > 0 ? `Answer the open ${pendingWord} first.` : checking ? "Aura is still checking the result; it accepts once that is done" : "Accept the result"}
             onClick={() => void acceptWork(session.id)}
           >
-            Accept <kbd>{k(KEYS.accept)}</kbd>
+            {checking ? "Checking the result…" : <>Accept <kbd>{k(KEYS.accept)}</kbd></>}
           </button>
         )}
         <button type="button" className="btn small" data-command="focus.composer" title="Ask a follow-up question; the next result replaces this one" onClick={() => {
@@ -250,7 +252,7 @@ export function ResultCard({ session, place, onAsk }: { session: Session; place:
         )
       )}
 
-      {full && !actionsOnly && <Criteria session={session} result={full} />}
+      {full && <Criteria session={session} result={full} />}
 
       {!actionsOnly && <div className="result-lines">
         {lines.map((l) => (

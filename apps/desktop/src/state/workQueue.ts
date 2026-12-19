@@ -9,8 +9,8 @@ import { create } from "zustand";
 import type { Session, WorkState } from "../gen";
 import { errorCode } from "../lib/rpc";
 import { forestOf } from "./forest";
-import { SERIOUS_GAPS, cachedResult, gapKindText, gapText } from "./results";
-import { useStore, type AppState } from "./store";
+import { SERIOUS_GAPS, cachedResult, fetchResult, gapKindText, gapText } from "./results";
+import { onWorkEvent, useStore, type AppState } from "./store";
 import { QUEUES, isFailure, nextUpcoming, queuePosition, reasonText, whenText, workQueues, type QueueKind } from "./work";
 
 /** How long the session acted on stays on screen before the next item opens. */
@@ -234,6 +234,7 @@ export async function acceptWork(id: string, opts: { force?: boolean; gapsSeen?:
   }
   const from = positionOf(id);
   const checked = proof ? proof.criteria.filter((c) => c.status === "checked").map((c) => c.index) : [];
+  if (useAcceptChecking.getState().ids[id]) return;
   try {
     // Serious gaps the user confirmed count as forced, as a blocker does (the daemon refuses them without).
     st().upsertSession(await client().workAccept(id, { force: !!opts.force || (!!opts.gapsSeen && serious.length > 0), acknowledged_gaps: kinds, checked_criteria: checked }));
@@ -245,12 +246,35 @@ export async function acceptWork(id: string, opts: { force?: boolean; gapsSeen?:
       return;
     }
     if (code === "stale") return void refreshStale(id);
+    if (code === "proof_pending") {
+      // The Proof is still being worked out: Accept waits for it, then tries again (see onWorkEvent below).
+      useAcceptChecking.setState((s) => ({ ids: { ...s.ids, [id]: opts } }));
+      return;
+    }
     st().toast(code === "pending_open" ? "Answer the open approval or question first." : code === "working" ? "It is still working: accept once its turn ends." : code === "archived" ? "It is archived: unarchive it to accept." : `Could not accept: ${failure(e)}`, "error");
     return;
   }
   st().toast(`Accepted “${s.title}”`, "info", { actions: [{ label: "Undo", run: () => void unacceptWork(id) }] });
   advanceAfter(id, from);
 }
+
+/** Accepts waiting for their result's Proof (`proof_pending`), by session, with the options they were made with. */
+export const useAcceptChecking = create<{ ids: Record<string, { force?: boolean; gapsSeen?: boolean }> }>(() => ({ ids: {} }));
+
+// The Proof is in: an Accept that waited for it goes again; its gaps may ask first now.
+onWorkEvent((ev) => {
+  if (ev.type !== "result_updated") return;
+  const waiting = useAcceptChecking.getState().ids[ev.session_id];
+  if (!waiting) return;
+  useAcceptChecking.setState((s) => {
+    const { [ev.session_id]: _done, ...rest } = s.ids;
+    void _done;
+    return { ids: rest };
+  });
+  const s = st().sessions[ev.session_id];
+  const fetched = s?.result ? fetchResult(ev.session_id, s.result.turn_id) : Promise.resolve();
+  void fetched.then(() => acceptWork(ev.session_id, { force: waiting.force }));
+});
 
 /** Put `id`'s accepted result back in Ready for review. */
 export async function unacceptWork(id: string): Promise<void> {

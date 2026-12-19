@@ -70,6 +70,8 @@ describe("the Desk's queue", () => {
       render(<Desk />);
       act(() => useStore.setState({ sessions: { n2, r1 } }));
       expect(screen.getByRole("status").textContent).toContain("Done ✓");
+      // The daemon's updates keep coming meanwhile: the next item still comes up.
+      act(() => { vi.advanceTimersByTime(200); useStore.setState({ sessions: { n2: { ...n2 }, r1 } }); });
       act(() => { vi.advanceTimersByTime(DESK_NEXT_MS); });
       expect(document.querySelector(".desk-row.on")?.getAttribute("data-desk-key")).toBe("s:n2");
     });

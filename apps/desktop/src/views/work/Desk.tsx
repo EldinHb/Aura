@@ -235,7 +235,12 @@ export function Desk() {
     if (current) last.current = { item: current, index: items.filter((i) => i.group === current.group).indexOf(current) };
   }, [current, items]);
 
-  // Next after acting: the item left the queue; show it resolved for a moment, then move on.
+  // Next after acting: the item left the queue; show it resolved for a moment, then move on to
+  // the next of its group in the queue as it is then. The sessions update several times meanwhile,
+  // so the timer is the Desk's, not this effect run's; Esc cancels it.
+  const nextTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const latest = useRef(items);
+  latest.current = items;
   useEffect(() => {
     if (current || held || !cursor || !last.current) {
       if (!cursor && items.length) setCursor(items[0].key);
@@ -243,13 +248,16 @@ export function Desk() {
     }
     const gone = last.current;
     setHeld(gone.item);
-    const timer = setTimeout(() => {
+    nextTimer.current = setTimeout(() => {
+      nextTimer.current = null;
       setHeld(null);
       setAsking(false);
-      setCursor(nextAfter(items, gone.item.group, gone.index)?.key ?? null);
+      setCursor(nextAfter(latest.current, gone.item.group, gone.index)?.key ?? null);
     }, DESK_NEXT_MS);
-    return () => clearTimeout(timer);
   }, [current, cursor, items]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => () => {
+    if (nextTimer.current) clearTimeout(nextTimer.current);
+  }, []);
 
   // Seen after a second on screen, not by moving past (on the computer shown; another one keeps its own).
   useEffect(() => {
@@ -263,9 +271,15 @@ export function Desk() {
     root.current?.querySelector<HTMLElement>(".desk-row.on")?.focus({ preventScroll: false });
   }, [cursor]);
 
+  /** The user moves on themselves: no next item comes up after them. */
+  const stopNext = () => {
+    if (nextTimer.current) clearTimeout(nextTimer.current);
+    nextTimer.current = null;
+    setHeld(null);
+  };
   const move = (d: number) => {
     if (!items.length) return;
-    setHeld(null);
+    stopNext();
     setAsking(false);
     const i = current ? items.indexOf(current) : -1;
     setCursor(items[Math.max(0, Math.min(items.length - 1, i + d))].key);
@@ -286,10 +300,13 @@ export function Desk() {
     const key = e.key;
     let handled = true;
     if (key === "Escape") {
-      if (held) setHeld(null);
+      if (nextTimer.current) {
+        // Stay: the resolved item stays shown until the user moves.
+        clearTimeout(nextTimer.current);
+        nextTimer.current = null;
+      } else if (held) setHeld(null);
       else if (target.closest(".desk-card")) root.current?.querySelector<HTMLElement>(".desk-row.on")?.focus();
       else useStore.getState().setDeskOpen(false);
-      if (held && last.current) setCursor(null);
     } else if (inQuestion) {
       handled = false;
     } else if (key === "j" || key === "ArrowDown") move(1);
@@ -375,7 +392,7 @@ export function Desk() {
                 return (
                   <div key={g} role="group" aria-label={GROUP_LABEL[g]}>
                     <div className="desk-group">{GROUP_LABEL[g]} <span className="dim">{list.length}</span></div>
-                    {list.map((i) => <QueueRow key={i.key} item={i} on={i.key === cursor} onPick={() => { setHeld(null); setCursor(i.key); }} />)}
+                    {list.map((i) => <QueueRow key={i.key} item={i} on={i.key === cursor} onPick={() => { stopNext(); setCursor(i.key); }} />)}
                   </div>
                 );
               })}
