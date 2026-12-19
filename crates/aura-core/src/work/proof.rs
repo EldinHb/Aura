@@ -207,6 +207,92 @@ pub fn normalise_test(command: &str) -> String {
         .join(" ")
 }
 
+/// What a test runner's own output says of its run: Some(true) when it
+/// reports success and no failure, Some(false) for a failure, None when
+/// it says neither (or this is not a runner's output).
+pub fn runner_succeeded(output: &str) -> Option<bool> {
+    let failed_count = output
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .windows(2)
+        .any(|w| {
+            w[0].chars().all(|c| c.is_ascii_digit())
+                && w[0] != "0"
+                && matches!(
+                    w[1].trim_end_matches([',', '.', ';', ')']),
+                    "failed" | "fail" | "failing" | "errors" | "error"
+                )
+        });
+    let failure = failed_count
+        || [
+            "test result: FAILED",
+            "FAILED",
+            "\nFAIL ",
+            "BUILD FAILURE",
+            "BUILD FAILED",
+            "Failed!",
+            "npm ERR!",
+            "ERR_PNPM",
+            "error: test failed",
+        ]
+        .iter()
+        .any(|m| output.contains(m))
+        || output.starts_with("FAIL ");
+    if failure {
+        return Some(false);
+    }
+    let lines = || output.lines().map(str::trim);
+    let success = output.contains("test result: ok.")
+        || output.contains("BUILD SUCCESS")
+        || output.contains("Passed!")
+        || lines().any(|l| {
+            let lower = l.to_ascii_lowercase();
+            // jest/vitest ("Tests: 4 passed"), pytest ("== 3 passed in"),
+            // bun ("4 pass"), deno ("ok | 4 passed | 0 failed"), go ("ok  pkg").
+            ((lower.starts_with("tests")
+                || lower.starts_with("test files")
+                || lower.starts_with("="))
+                && lower.contains("passed"))
+                || (lower.starts_with("ok |") && lower.contains("passed"))
+                || l.starts_with("ok \t")
+                || l.starts_with("ok  ")
+                || lower
+                    .split_whitespace()
+                    .collect::<Vec<_>>()
+                    .windows(2)
+                    .any(|w| {
+                        w[0].chars().all(|c| c.is_ascii_digit()) && w[0] != "0" && w[1] == "pass"
+                    })
+        });
+    success.then_some(true)
+}
+
+/// The test runs among a turn's items: each command that runs tests (by
+/// `patterns`), shown as its test part. A test inside a compound line
+/// (`; && || |`) counts as passing only when its runner's own output says
+/// so, whatever the line's exit code; otherwise its outcome is unknown.
+pub fn test_runs(items: &[Item], patterns: &[String]) -> Vec<TestRun> {
+    items
+        .iter()
+        .filter(|i| i.kind == ItemKind::CommandExec)
+        .filter_map(|i| {
+            let command = crate::work::command_of(i)?;
+            let (part, compound) = crate::work::test_part(&command, patterns)?;
+            let exit_code = if compound {
+                let output = i.data.get("output").and_then(|o| o.as_str()).unwrap_or("");
+                (runner_succeeded(output) == Some(true)).then_some(0)
+            } else {
+                crate::work::exit_code_of(i)
+            };
+            Some(TestRun {
+                command: part,
+                exit_code,
+                item_id: i.id.clone(),
+            })
+        })
+        .collect()
+}
+
 /// Evidence lines from test runs in order (oldest first): earlier runs (the
 /// previous iteration's result) and this result's. Commands that last ran
 /// before this result only show when they never ran in it.
@@ -478,6 +564,62 @@ mod tests {
             ]
         );
         assert!(extract_criteria("Rename the button.").is_empty());
+    }
+
+    #[test]
+    fn a_test_in_a_compound_line_passes_only_by_its_runners_word() {
+        let patterns = crate::work::test_patterns(None);
+        let item = |id: &str, command: &str, output: &str, exit: i32| {
+            Item::new("s", None, ItemKind::CommandExec)
+                .with_id(id)
+                .with_data(
+                    serde_json::json!({"command": command, "output": output, "exit_code": exit}),
+                )
+                .completed()
+        };
+        let runs = test_runs(
+            &[
+                // echo's exit 0 says nothing about the tests.
+                item(
+                    "a",
+                    "npm run test; echo \"EXIT=$?\"; ls",
+                    "> vitest run\nsh: vitest: not found\nEXIT=127\n",
+                    0,
+                ),
+                // The runner said it passed.
+                item(
+                    "b",
+                    "cd app && npm run test | tee log",
+                    " Test Files  3 passed (3)\n      Tests  12 passed (12)\n",
+                    0,
+                ),
+                // The runner said it failed, the pipe's exit is 0: not passing.
+                item(
+                    "c",
+                    "cargo test 2>&1 | tail -5",
+                    "test result: FAILED. 3 passed; 1 failed\n",
+                    0,
+                ),
+                // A plain test command keeps its own exit code.
+                item("d", "npm test", "", 1),
+                item("e", "ls && echo done", "", 0),
+            ],
+            &patterns,
+        );
+        let got: Vec<(&str, &str, Option<i32>)> = runs
+            .iter()
+            .map(|r| (r.item_id.as_str(), r.command.as_str(), r.exit_code))
+            .collect();
+        assert_eq!(
+            got,
+            vec![
+                ("a", "npm run test", None),
+                ("b", "npm run test", Some(0)),
+                ("c", "cargo test", None),
+                ("d", "npm test", Some(1)),
+            ]
+        );
+        assert_eq!(evidence(&[], &runs[..1])[0].kind, EvidenceKind::Unknown);
     }
 
     #[test]
