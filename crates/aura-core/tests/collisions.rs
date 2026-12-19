@@ -75,9 +75,21 @@ async fn same_file_overlapping_hunks_and_conflicts_are_told_apart() {
     std::fs::write(b.join("dirty.txt"), "b\n").unwrap();
 
     let base = co::default_base(&a).await.unwrap();
+    // What the restricted reader reports in the app.
+    let dirty = |d: &Path| {
+        let out = Command::new("git")
+            .args(["status", "--porcelain", "--untracked-files=all"])
+            .current_dir(d)
+            .output()
+            .unwrap();
+        String::from_utf8_lossy(&out.stdout)
+            .lines()
+            .map(|l| l[3..].to_string())
+            .collect()
+    };
     let (sa, sb) = (
-        co::side(&a, &base).await.unwrap(),
-        co::side(&b, &base).await.unwrap(),
+        co::side(&a, &base, dirty(&a)).await.unwrap(),
+        co::side(&b, &base, dirty(&b)).await.unwrap(),
     );
     let files = co::compare(&a, &sa, &b, &sb).await.unwrap();
     let sev = |p: &str| files.iter().find(|f| f.path == p).map(|f| f.severity);

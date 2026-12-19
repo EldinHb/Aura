@@ -85,6 +85,9 @@ async fn main() -> Result<()> {
     // user's shell profile, so aurad inherits a bare PATH. Fix it here, before
     // anything is spawned: providers, PTY shells and git all inherit from us.
     aura_core::which::adopt_login_path();
+    // The Airlock runs only these git and gh, found now on that PATH, with
+    // the user's own credential and SSH settings (never a repository's).
+    aura_core::airlock::git::init();
 
     // Refuse to start twice. daemon.json gives the nicer message (it knows the
     // pid and port), but it is advisory: the lock below is what actually keeps a

@@ -54,6 +54,13 @@ pub trait WorktreeBackend: Send + Sync {
     fn repo_root(&self, _cwd: &str) -> Option<String> {
         None
     }
+    /// The files with uncommitted changes in the worktree at `dir`,
+    /// untracked ones included, read without running anything the
+    /// repository configures (no filters, fsmonitor or hooks). None when
+    /// they cannot be read that way.
+    fn dirty_files(&self, _dir: &str) -> Option<Vec<String>> {
+        None
+    }
 }
 
 /// Feature-record namespace of the group registry, keyed by group name.

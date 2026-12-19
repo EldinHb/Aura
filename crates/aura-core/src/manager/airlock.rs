@@ -11,7 +11,7 @@ use crate::airlock::{
 use crate::work::WorkError;
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use serde_json::Value;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 /// Feature-record namespace of the Airlock's actions, by id.
 const ACTIONS: &str = "airlock_actions";
@@ -283,7 +283,11 @@ impl Manager {
                 if al::parse::gated(&req.argv).is_none() {
                     return Ok(not_gated());
                 }
-                let ctx = ResolveContext { prs: s.prs.clone() };
+                let ctx = ResolveContext {
+                    prs: s.prs.clone(),
+                    root: self.session_root(&s).await,
+                    marker: req.source == AirlockSource::OutputMarker,
+                };
                 resolve::resolve(&req.argv, Path::new(&cwd), &ctx)
                     .await
                     .map_err(|e| {
@@ -294,8 +298,11 @@ impl Manager {
                     })?
             }
         };
-        // An own-branch push the user lets through: Aura runs it, keeping a receipt.
-        let own_push = allow_own && self.is_own_branch_push(&s, &resolved, &cwd).await;
+        // An own-branch push the user lets through: Aura runs it, keeping a
+        // receipt. Never for a marker, which is only a proposal.
+        let own_push = allow_own
+            && req.source != AirlockSource::OutputMarker
+            && self.is_own_branch_push(&s, &resolved).await;
         // The same action, still waiting: the same card.
         if !own_push {
             let existing = self
@@ -363,20 +370,40 @@ impl Manager {
         Ok(staged(&action))
     }
 
-    /// A push of only the session's own worktree branch (not the default
-    /// branch), not forced and deleting nothing.
-    async fn is_own_branch_push(&self, s: &Session, r: &Resolved, cwd: &str) -> bool {
-        let Some(wt) = &s.worktree else { return false };
-        let AirlockPayload::Push { refs, remote, .. } = &r.payload else {
+    /// A plain push of the session's own worktree branch, from that branch,
+    /// at its current commit, to the remote it tracks (else `origin`), and
+    /// not to the default branch.
+    async fn is_own_branch_push(&self, s: &Session, r: &Resolved) -> bool {
+        let (Some(wt), Some(own)) = (&s.worktree, &r.own) else {
             return false;
         };
-        let own = format!("refs/heads/{}", wt.branch);
-        let default = resolve::default_branch(Path::new(cwd), remote).await;
-        !refs.is_empty()
+        let dir = Path::new(&wt.path);
+        let branch_ref = format!("refs/heads/{}", wt.branch);
+        let remote = al::git::opt(dir, &["config", &format!("branch.{}.remote", wt.branch)])
+            .await
+            .unwrap_or_else(|| "origin".into());
+        let url = al::git::opt(dir, &["remote", "get-url", "--push", &remote]).await;
+        let head = al::git::opt(dir, &["rev-parse", "--verify", "--quiet", &branch_ref]).await;
+        let default = resolve::default_branch(dir, &remote).await;
+        own.local_ref == branch_ref
+            && r.push_refs == [branch_ref.clone()]
+            && own.remote.as_deref() == Some(remote.as_str())
+            && url.as_deref() == Some(own.url.as_str())
+            && head.as_deref() == Some(own.new_sha.as_str())
             && default.as_deref() != Some(wt.branch.as_str())
-            && refs
-                .iter()
-                .all(|p| p.remote_ref == own && !p.force && p.new_sha != resolve::ZERO_SHA)
+    }
+
+    /// The session's folder, canonical: its repository's top when it is in one.
+    pub(super) async fn session_root(&self, s: &Session) -> std::path::PathBuf {
+        let dir = s
+            .worktree
+            .as_ref()
+            .map(|w| w.path.clone())
+            .unwrap_or_else(|| s.cwd.clone());
+        let top = al::git::opt(Path::new(&dir), &["rev-parse", "--show-toplevel"])
+            .await
+            .unwrap_or(dir);
+        std::fs::canonicalize(&top).unwrap_or_else(|_| top.into())
     }
 
     fn take_allowance(&self, session: &str, fingerprint: &str) -> bool {
@@ -467,13 +494,17 @@ impl Manager {
                 } => Ok(resolve::mcp(server, tool, arguments)),
                 _ => Err(anyhow!("not an MCP action")),
             },
-            _ => {
-                let s = self.get_session(&a.session_id).ok();
-                let ctx = ResolveContext {
-                    prs: s.map(|s| s.prs).unwrap_or_default(),
-                };
-                resolve::resolve(&a.argv, Path::new(&a.cwd), &ctx).await
-            }
+            _ => match self.get_session(&a.session_id) {
+                Ok(s) => {
+                    let ctx = ResolveContext {
+                        prs: s.prs.clone(),
+                        root: self.session_root(&s).await,
+                        marker: a.source == AirlockSource::OutputMarker,
+                    };
+                    resolve::resolve(&a.argv, Path::new(&a.cwd), &ctx).await
+                }
+                Err(e) => Err(e),
+            },
         };
         let changed = match &fresh {
             Ok(r) => r.fingerprint != a.fingerprint,
@@ -535,38 +566,41 @@ impl Manager {
                 duration_ms: 0,
             }
         } else {
-            let timeout = self.setting_u64(al::RUN_TIMEOUT_S_KEY, al::RUN_TIMEOUT_S_DEFAULT);
-            let out = run_command(
-                &r.run,
-                Path::new(&a.cwd),
-                std::time::Duration::from_secs(timeout),
-            )
-            .await;
+            let timeout = std::time::Duration::from_secs(
+                self.setting_u64(al::RUN_TIMEOUT_S_KEY, al::RUN_TIMEOUT_S_DEFAULT),
+            );
+            let out = run_exec(&r.exec, timeout).await;
             let (code, stdout, stderr) = match out {
-                Ok(o) => o,
+                Ok(o) => (o.code, o.stdout, o.stderr),
                 Err(e) => (None, String::new(), format!("{e:#}")),
             };
-            let remote_sha = match (&a.payload, code) {
-                (
-                    AirlockPayload::Push {
-                        remote_url, refs, ..
-                    },
-                    Some(0),
-                ) => match refs.first() {
-                    Some(p) => {
-                        al::git::opt(Path::new(&a.cwd), &["ls-remote", remote_url, &p.remote_ref])
-                            .await
-                            .and_then(|l| l.split_whitespace().next().map(String::from))
+            // What the remote has now, read from the pinned URL.
+            let remote_sha = match (&r.exec, &a.payload, code) {
+                (resolve::Exec::Push { url, .. }, AirlockPayload::Push { refs, .. }, Some(0)) => {
+                    match refs.first() {
+                        Some(p) => match al::git::Shadow::empty().await {
+                            Ok(sh) => sh
+                                .network(
+                                    &["ls-remote".into(), url.clone(), p.remote_ref.clone()],
+                                    al::git::TIMEOUT,
+                                )
+                                .await
+                                .ok()
+                                .filter(|o| o.ok())
+                                .and_then(|o| o.stdout.split_whitespace().next().map(String::from)),
+                            Err(_) => None,
+                        },
+                        None => None,
                     }
-                    None => None,
-                },
+                }
                 _ => None,
             };
             AirlockReceipt {
                 exit_code: code,
                 url: find_url(&stdout).or_else(|| find_url(&stderr)),
-                stdout_tail: tail(&stdout),
-                stderr_tail: tail(&stderr),
+                // Output may carry what a remote or gh echoed: never kept whole.
+                stdout_tail: al::redact(&tail(&stdout)),
+                stderr_tail: al::redact(&tail(&stderr)),
                 remote_sha,
                 confirmed_at,
                 finished_at: crate::now(),
@@ -964,56 +998,30 @@ fn shell_quote(s: &str) -> String {
     }
 }
 
-/// Run a confirmed command in `cwd`, as the user, without the Airlock's env.
-async fn run_command(
-    argv: &[String],
-    cwd: &Path,
-    timeout: std::time::Duration,
-) -> Result<(Option<i32>, String, String)> {
-    let (prog, args) = argv.split_first().context("nothing to run")?;
-    let binary: PathBuf = match prog.as_str() {
-        "git" => al::git::git_binary().into(),
-        other => crate::which::find_binary(other, "", &[])
-            .unwrap_or_else(|| other.into())
-            .into(),
-    };
-    let mut cmd = tokio::process::Command::new(binary);
-    if prog == "git" {
-        // The repository is the agent's: its hooks and fsmonitor do not run
-        // with the user's credentials.
-        cmd.args(al::git::HARDENING);
-    }
-    cmd.args(args)
-        .current_dir(cwd)
-        .env("GIT_TERMINAL_PROMPT", "0")
-        .env("GH_PROMPT_DISABLED", "1")
-        .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::piped())
-        .kill_on_drop(true);
-    for v in al::git::AGENT_ENV {
-        cmd.env_remove(v);
-    }
-    for (k, _) in std::env::vars() {
-        if k.starts_with("GIT_CONFIG_KEY_") || k.starts_with("GIT_CONFIG_VALUE_") {
-            cmd.env_remove(k);
+/// Run what a confirmed action resolved to, with the trusted tools only.
+async fn run_exec(exec: &resolve::Exec, timeout: std::time::Duration) -> Result<al::git::Out> {
+    match exec {
+        resolve::Exec::Push { repo, args, .. } => {
+            let shadow = al::git::Shadow::of(repo).await?;
+            shadow.network(args, timeout).await
         }
+        resolve::Exec::Gh { args, input } => {
+            let mut args = args.clone();
+            // The `--input` body as it was staged, from a file of Aura's.
+            let _keep = match input {
+                Some(text) => {
+                    let shadow = al::git::Shadow::empty().await?;
+                    let file = shadow.path().join("input");
+                    std::fs::write(&file, text)?;
+                    args.push(format!("--input={}", file.display()));
+                    Some(shadow)
+                }
+                None => None,
+            };
+            al::git::gh(&args, timeout).await
+        }
+        resolve::Exec::Allow => bail!("nothing to run"),
     }
-    crate::process::hide_window_tokio(&mut cmd);
-    let child = crate::process::spawn_tokio(&mut cmd).with_context(|| format!("run {prog}"))?;
-    let out = tokio::time::timeout(timeout, child.wait_with_output())
-        .await
-        .map_err(|_| {
-            anyhow!(
-                "stopped after {}s (airlock.run_timeout_s)",
-                timeout.as_secs()
-            )
-        })??;
-    Ok((
-        out.status.code(),
-        String::from_utf8_lossy(&out.stdout).into_owned(),
-        String::from_utf8_lossy(&out.stderr).into_owned(),
-    ))
 }
 
 /// The last 4 KB of `s`, on a character boundary.

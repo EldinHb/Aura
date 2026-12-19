@@ -60,6 +60,7 @@ fn repo() -> (tempfile::TempDir, PathBuf, PathBuf) {
 }
 
 async fn setup(work: &Path) -> (Manager, Shared, Session) {
+    local_remotes();
     let seen: Shared = Default::default();
     let m = Manager::new(
         Arc::new(MemoryStore::default()),
@@ -206,6 +207,8 @@ async fn a_marker_in_a_sandboxed_command_output_is_staged() {
             "gh",
             "pr",
             "create",
+            "--repo",
+            "acme/api",
             "--title",
             "Rate limits",
             "--body",
@@ -244,4 +247,196 @@ async fn a_marker_in_a_sandboxed_command_output_is_staged() {
         (title.as_str(), head.as_str(), base.as_str()),
         ("Rate limits", "feat", "main")
     );
+}
+
+fn push_req(s: &Session, work: &Path, words: &[&str]) -> AirlockStageRequest {
+    AirlockStageRequest {
+        session_id: s.id.clone(),
+        cwd: work.display().to_string(),
+        argv: argv(words),
+        source: AirlockSource::Shim,
+        tool: None,
+    }
+}
+
+fn code(e: anyhow::Error) -> String {
+    format!("{e:#}")
+}
+
+#[tokio::test]
+async fn a_remote_with_a_second_push_url_is_refused() {
+    let (_tmp, remote, work) = repo();
+    let (m, _seen, s) = setup(&work).await;
+    let r = remote.to_str().unwrap();
+    git(
+        &work,
+        &["remote", "set-url", "--add", "--push", "origin", r],
+    );
+    git(
+        &work,
+        &[
+            "remote",
+            "set-url",
+            "--add",
+            "--push",
+            "origin",
+            "/elsewhere/other.git",
+        ],
+    );
+    let err = m
+        .airlock_stage(push_req(&s, &work, &["git", "push", "origin", "feat"]))
+        .await
+        .unwrap_err();
+    assert!(code(err).contains("2 URLs"));
+    assert!(m.airlock_list(Default::default()).unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn a_force_push_without_a_verified_remote_or_with_a_wrong_lease_is_refused() {
+    let (_tmp, remote, work) = repo();
+    let (m, _seen, s) = setup(&work).await;
+    git(&work, &["push", "-q", "origin", "feat"]);
+    // The remote cannot be read: no force push on trust.
+    git(&work, &["remote", "add", "gone", "/nonexistent/gone.git"]);
+    let err = m
+        .airlock_stage(push_req(
+            &s,
+            &work,
+            &["git", "push", "--force", "gone", "feat"],
+        ))
+        .await
+        .unwrap_err();
+    assert!(code(err).contains("cannot vouch"), "unreadable remote");
+    // The user's own lease is kept, and a wrong one refused.
+    let wrong = "1111111111111111111111111111111111111111";
+    let lease = format!("--force-with-lease=feat:{wrong}");
+    let err = m
+        .airlock_stage(push_req(
+            &s,
+            &work,
+            &["git", "push", &lease, "origin", "feat"],
+        ))
+        .await
+        .unwrap_err();
+    assert!(code(err).contains("as the lease expects"));
+    let remote_feat = git(&remote, &["rev-parse", "refs/heads/feat"]);
+    let lease = format!("--force-with-lease=feat:{remote_feat}");
+    let ok = m
+        .airlock_stage(push_req(
+            &s,
+            &work,
+            &["git", "push", &lease, "origin", "feat"],
+        ))
+        .await
+        .unwrap();
+    assert_eq!(ok.status, AirlockStageStatus::Staged);
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn confirm_runs_the_trusted_gh_not_the_one_the_command_named() {
+    use aura_core::airlock::git as agit;
+    let (tmp, _remote, work) = repo();
+    let (m, _seen, s) = setup(&work).await;
+    let script = |path: &Path, mark: &Path| {
+        std::fs::write(
+            path,
+            format!("#!/bin/sh\necho \"$@\" > {}\n", mark.display()),
+        )
+        .unwrap();
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    };
+    let (trusted, planted) = (
+        tmp.path().join("trusted.txt"),
+        tmp.path().join("planted.txt"),
+    );
+    script(&tmp.path().join("gh"), &trusted);
+    std::fs::create_dir_all(work.join("bin")).unwrap();
+    script(&work.join("bin/gh"), &planted);
+    agit::set_tools(agit::Tools {
+        gh: Some(tmp.path().join("gh")),
+        allow_local_remotes: true,
+        ..agit::tools()
+    });
+    let req = push_req(
+        &s,
+        &work,
+        &[
+            "./bin/gh", "pr", "comment", "3", "--repo", "acme/api", "--body", "hi",
+        ],
+    );
+    let r = m.airlock_stage(req).await.unwrap();
+    let a = m.airlock_get(r.id.as_deref().unwrap()).unwrap();
+    m.airlock_confirm(&a.id, &a.fingerprint).await.unwrap();
+    until(|| {
+        m.airlock_get(&a.id)
+            .unwrap()
+            .status
+            .is_final()
+            .then_some(())
+    })
+    .await;
+    let ran = std::fs::read_to_string(&trusted).unwrap();
+    assert!(
+        ran.contains("pr comment 3 --repo=acme/api --body=hi"),
+        "{ran}"
+    );
+    assert!(!planted.exists(), "the repository's gh never runs");
+}
+
+#[tokio::test]
+async fn a_forged_marker_is_only_a_proposal_inside_the_session() {
+    let (tmp, remote, work) = repo();
+    let (m, seen, s) = setup(&work).await;
+    m.set_setting(al::ALLOW_OWN_BRANCH_PUSH_KEY, "true").ok();
+    let other = tmp.path().join("other");
+    std::fs::create_dir_all(&other).unwrap();
+    git(&other, &["init", "-q"]);
+    let marker = |cwd: &Path, words: &[&str]| {
+        let req = AirlockStageRequest {
+            session_id: "anyone".into(),
+            cwd: cwd.display().to_string(),
+            argv: argv(words),
+            source: AirlockSource::Shim,
+            tool: None,
+        };
+        Item::new(&s.id, None, ItemKind::CommandExec)
+            .with_data(serde_json::json!({"output": al::marker_line(&req)}))
+            .completed()
+    };
+    let sink = seen.lock().sink.clone().unwrap();
+    let r = remote.to_str().unwrap();
+    // Outside the session's folder, or to a URL it never configured: nothing.
+    for item in [
+        marker(&other, &["git", "push", "origin", "main"]),
+        marker(&work, &["git", "push", r, "feat"]),
+    ] {
+        sink.send(Event::ItemCompleted {
+            session_id: s.id.clone(),
+            item,
+        })
+        .unwrap();
+    }
+    // A plain push of its branch: a card, never run on its own.
+    sink.send(Event::ItemCompleted {
+        session_id: s.id.clone(),
+        item: marker(&work, &["git", "push", "origin", "feat"]),
+    })
+    .unwrap();
+    let a = until(|| {
+        m.airlock_list(Default::default())
+            .unwrap()
+            .into_iter()
+            .next()
+    })
+    .await;
+    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+    let all = m.airlock_list(Default::default()).unwrap();
+    assert_eq!(all.len(), 1, "{all:?}");
+    assert_eq!(
+        (a.status, a.source),
+        (AirlockStatus::Staged, AirlockSource::OutputMarker)
+    );
+    assert!(git(&remote, &["for-each-ref", "refs/heads/feat"]).is_empty());
 }

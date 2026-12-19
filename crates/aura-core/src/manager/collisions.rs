@@ -139,7 +139,12 @@ impl Manager {
                 ),
                 None => continue,
             };
-            if repo.as_deref() != Some(root) || trees.iter().any(|t| t.dir == dir) {
+            // The worktree as it is on disk, a folder, not a link elsewhere.
+            let Ok(dir) = std::fs::canonicalize(&dir) else {
+                continue;
+            };
+            if repo.as_deref() != Some(root) || !dir.is_dir() || trees.iter().any(|t| t.dir == dir)
+            {
                 continue;
             }
             trees.push(Tree {
@@ -173,7 +178,10 @@ impl Manager {
         };
         for t in &trees {
             sides.push(match &base {
-                Some(base) => co::side(&t.dir, base).await.ok(),
+                Some(base) => match self.dirty_of(&t.dir).await {
+                    Some(dirty) => co::side(&t.dir, base, dirty).await.ok(),
+                    None => None,
+                },
                 None => None,
             });
         }
@@ -257,6 +265,19 @@ impl Manager {
                 collisions: found,
             });
         }
+    }
+}
+
+impl Manager {
+    /// A worktree's uncommitted files, from the restricted reader.
+    async fn dirty_of(&self, dir: &Path) -> Option<std::collections::BTreeSet<String>> {
+        let backend = self.inner.worktrees.clone()?;
+        let dir = dir.to_string_lossy().into_owned();
+        tokio::task::spawn_blocking(move || backend.dirty_files(&dir))
+            .await
+            .ok()
+            .flatten()
+            .map(|v| v.into_iter().collect())
     }
 }
 

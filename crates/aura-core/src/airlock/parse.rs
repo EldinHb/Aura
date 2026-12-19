@@ -247,47 +247,114 @@ fn gh_words(argv: &[String]) -> (Vec<&str>, Vec<String>) {
     (words, argv.get(i..).unwrap_or_default().to_vec())
 }
 
+/// gh operations known to only read: everything else is gated, unknown
+/// subcommands, aliases and extensions included.
+const GH_READS: &[(&str, &[&str])] = &[
+    (
+        "pr",
+        &["view", "list", "status", "diff", "checks", "checkout"],
+    ),
+    ("issue", &["view", "list", "status"]),
+    ("repo", &["view", "list", "clone"]),
+    ("release", &["view", "list", "download"]),
+    ("run", &["view", "list", "watch", "download"]),
+    ("workflow", &["view", "list"]),
+    ("label", &["list"]),
+    ("gist", &["view", "list"]),
+    ("cache", &["list"]),
+    ("ruleset", &["view", "list", "check"]),
+    ("secret", &["list"]),
+    ("variable", &["list", "get"]),
+    ("org", &["list"]),
+    ("project", &["view", "list", "field-list", "item-list"]),
+    ("extension", &["list", "search"]),
+    ("config", &["get", "list"]),
+    ("alias", &["list"]),
+    ("auth", &["status"]),
+    ("attestation", &["verify"]),
+    ("codespace", &["list", "view"]),
+    ("search", &["*"]),
+    ("browse", &["*"]),
+    ("status", &["*"]),
+    ("help", &["*"]),
+    ("version", &["*"]),
+    ("completion", &["*"]),
+];
+
+fn gh_reads(words: &[&str], argv: &[String]) -> bool {
+    if words.is_empty()
+        || argv
+            .iter()
+            .any(|a| a == "--help" || a == "-h" || a == "--version")
+    {
+        return true;
+    }
+    GH_READS.iter().any(|(family, actions)| {
+        words[0] == *family
+            && (actions.contains(&"*") || words.get(1).is_some_and(|a| actions.contains(a)))
+    })
+}
+
 fn gh_kind(argv: &[String]) -> Option<AirlockKind> {
     let (words, rest) = gh_words(argv);
     use AirlockKind::*;
-    match words.as_slice() {
-        ["pr", "create"] => Some(PrCreate),
-        ["pr", "edit" | "ready" | "close" | "reopen", ..] => Some(PrEdit),
-        ["pr", "merge", ..] => Some(PrMerge),
-        ["pr", "comment" | "review", ..] | ["issue", "comment", ..] => Some(Comment),
-        ["issue", "create" | "edit" | "close" | "reopen" | "delete" | "transfer", ..]
-        | ["release", "create" | "edit" | "delete" | "upload", ..]
-        | ["repo", "create" | "delete" | "edit" | "rename" | "archive", ..]
-        | ["workflow", "run" | "enable" | "disable", ..]
-        | ["run", "rerun" | "cancel" | "delete", ..]
-        | ["label", "create" | "edit" | "delete", ..] => Some(IssueWrite),
-        ["api", ..] => api_writes(&rest).then_some(ApiWrite),
-        _ => None,
+    if words.first() == Some(&"api") {
+        return api_writes(&rest).then_some(ApiWrite);
     }
+    if gh_reads(&words, argv) {
+        return None;
+    }
+    Some(match words.as_slice() {
+        ["pr", "create"] => PrCreate,
+        ["pr", "edit" | "ready" | "close" | "reopen", ..] => PrEdit,
+        ["pr", "merge", ..] => PrMerge,
+        ["pr", "comment" | "review", ..] | ["issue", "comment", ..] => Comment,
+        _ => IssueWrite,
+    })
 }
 
-/// `gh api`: a method other than GET, or fields (an implicit POST). A
-/// GraphQL call writes only when its query is a mutation.
+/// `gh api`: a read only when it is GET (or HEAD) without fields, or a
+/// GraphQL call whose inline query is provably a query.
 fn api_writes(rest: &[String]) -> bool {
     let f = Flags::parse(rest, GH_API_VALUE_FLAGS);
     let method = f.one("method").map(|m| m.to_ascii_uppercase());
     let has_fields = f.has("field") || f.has("raw-field") || f.has("input");
     let endpoint = f.positional.first().map(String::as_str).unwrap_or("");
     if endpoint == "graphql" {
-        let query = f
+        if f.has("input") {
+            return true;
+        }
+        let queries: Vec<&str> = f
             .all("field")
             .chain(f.all("raw-field"))
-            .find_map(|v| v.strip_prefix("query="))
-            .unwrap_or("");
-        return f.has("input")
-            || query.trim_start().starts_with("mutation")
-            || query.contains("mutation ");
+            .filter_map(|v| v.strip_prefix("query="))
+            .collect();
+        return queries.len() != 1 || !graphql_is_query(queries[0]);
     }
     match method.as_deref() {
-        Some("GET") | Some("HEAD") => false,
+        Some("GET") | Some("HEAD") => has_fields && f.has("input"),
         Some(_) => true,
         None => has_fields,
     }
+}
+
+/// Whether a GraphQL document only queries: no comments to hide in, an
+/// anonymous `{…}` or `query …` operation, and no `mutation` or
+/// `subscription` anywhere. A file (`@…`) is never provably a query.
+pub fn graphql_is_query(doc: &str) -> bool {
+    if doc.starts_with('@') || doc.contains('#') {
+        return false;
+    }
+    let t = doc.trim_start();
+    let words = t
+        .split(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
+        .filter(|w| !w.is_empty());
+    let mut words = words.peekable();
+    let starts_ok = t.starts_with('{') || words.peek() == Some(&"query");
+    starts_ok
+        && !t
+            .split(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
+            .any(|w| w == "mutation" || w == "subscription")
 }
 
 /// An MCP tool that writes to GitHub: a server whose name contains `github`
@@ -503,6 +570,16 @@ mod tests {
         assert!(kinds("git fetch && git pull && git commit -m 'push it'").is_empty());
         assert!(kinds("gh pr view 3; gh pr checks; gh api repos/o/r/pulls").is_empty());
         assert!(kinds("gh api graphql -f query='query { viewer { login } }'").is_empty());
+        // Unknown subcommands, aliases and extensions are gated; GraphQL from
+        // a file, or with a comment to hide behind, too.
+        assert_eq!(kinds("gh co 12; gh my-ext do"), [IssueWrite, IssueWrite]);
+        assert_eq!(kinds("gh secret set X --body y"), [IssueWrite]);
+        assert_eq!(kinds("gh api graphql -F query=@q.graphql"), [ApiWrite]);
+        assert_eq!(
+            kinds("gh api graphql -f query='#x\nmutation{a}'"),
+            [ApiWrite]
+        );
+        assert!(kinds("gh --version; gh pr create --help; gh search prs x").is_empty());
         assert!(kinds("echo 'git push'").is_empty());
         assert_eq!(
             kinds("gh api graphql -f query='mutation { x }'"),

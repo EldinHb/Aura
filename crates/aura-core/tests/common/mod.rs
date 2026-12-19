@@ -91,3 +91,12 @@ pub async fn until<T>(mut f: impl FnMut() -> Option<T>) -> T {
     }
     panic!("timed out");
 }
+
+/// Pushes to local bare repositories, as the tests use, are allowed.
+pub fn local_remotes() {
+    use aura_core::airlock::git;
+    git::set_tools(git::Tools {
+        allow_local_remotes: true,
+        ..git::tools()
+    });
+}

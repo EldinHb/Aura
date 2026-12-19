@@ -108,8 +108,13 @@ async fn exec_os(data_dir: &Path, name: &str, args: Vec<OsString>) -> Result<i32
     let argv: Vec<String> = std::iter::once(name.to_string())
         .chain(args.iter().map(|a| a.to_string_lossy().into_owned()))
         .collect();
-    let (Some(sid), Some(_)) = (session(), parse::gated(&argv)) else {
+    if parse::gated(&argv).is_none() {
         return exec_real(data_dir, name, &args);
+    }
+    // A gated command with no session to stage it for runs nowhere.
+    let Some(sid) = session() else {
+        eprintln!("Aura's airlock: no session for this command (AURA_SESSION_ID is not set), so it was not run");
+        return Ok(1);
     };
     let req = AirlockStageRequest {
         session_id: sid,
@@ -279,6 +284,8 @@ pub async fn remote_helper() -> Result<i32> {
     let mut out = std::io::stdout();
     let mut pushes: Vec<String> = vec![];
     let mut force = false;
+    // `--force-with-lease`, as git hands it over: per ref, with its expectation.
+    let mut leases: Vec<String> = vec![];
     let mut dry_run = false;
     for line in stdin.lock().lines() {
         let line = line?;
@@ -286,8 +293,11 @@ pub async fn remote_helper() -> Result<i32> {
         if line == "capabilities" {
             writeln!(out, "push\noption\n")?;
         } else if let Some(opt) = line.strip_prefix("option ") {
-            if opt == "force true" || opt.starts_with("cas ") {
+            if opt == "force true" {
                 force = true;
+            }
+            if let Some(cas) = opt.strip_prefix("cas ") {
+                leases.push(cas.trim_matches('"').to_string());
             }
             if opt == "dry-run true" {
                 dry_run = true;
@@ -302,7 +312,7 @@ pub async fn remote_helper() -> Result<i32> {
             if pushes.is_empty() {
                 break;
             }
-            let results = push(&data_dir, &remote, &url, &pushes, force, dry_run).await;
+            let results = push(&data_dir, &remote, &url, &pushes, force, &leases, dry_run).await;
             for (dst, result) in results {
                 match result {
                     Ok(()) => writeln!(out, "ok {dst}")?,
@@ -328,6 +338,7 @@ async fn push(
     url: &str,
     specs: &[String],
     force: bool,
+    leases: &[String],
     dry_run: bool,
 ) -> Vec<(String, Result<(), String>)> {
     let specs: Vec<String> = specs
@@ -358,10 +369,13 @@ async fn push(
     } else {
         remote
     };
-    let mut argv = vec!["git".to_string(), "push".to_string(), target.to_string()];
+    let mut argv = vec!["git".to_string(), "push".to_string()];
+    argv.extend(leases.iter().map(|l| format!("--force-with-lease={l}")));
+    argv.push(target.to_string());
     argv.extend(specs.iter().cloned());
     let Some(sid) = session() else {
-        return all(real_push(data_dir, url, &specs));
+        eprintln!("Aura's airlock: no session for this push (AURA_SESSION_ID is not set), so it was not run");
+        return all(Err("refused by Aura's airlock".into()));
     };
     let req = AirlockStageRequest {
         session_id: sid,

@@ -8,6 +8,28 @@
 
 pub mod git;
 pub mod parse;
+#[cfg(test)]
+mod credential_tests {
+    #[test]
+    fn credentials_are_found_and_redacted() {
+        for c in [
+            "ghp_0123456789abcdefghijABCDEFGHIJ",
+            "Authorization: token abc",
+            "https://bob:s3cret@github.com/a/b",
+            "-H 'authorization: Bearer abcdefghijkl'",
+        ] {
+            assert!(super::has_credential(c), "{c}");
+            assert!(!super::redact(c).contains("s3cret") && !super::redact(c).contains("ghp_0123"));
+        }
+        for fine in [
+            "git@github.com:a/b",
+            "https://github.com/a/b",
+            "Fix the token parser",
+        ] {
+            assert!(!super::has_credential(fine), "{fine}");
+        }
+    }
+}
 pub mod resolve;
 
 use crate::types::{PrFact, SessionId};
@@ -309,6 +331,41 @@ pub struct AirlockFilter {
     pub leader_id: Option<SessionId>,
     #[serde(default)]
     pub status: Option<AirlockStatus>,
+}
+
+// ------------------------------------------------------------ credentials
+
+fn credential_patterns() -> &'static [regex::Regex] {
+    static RE: std::sync::OnceLock<Vec<regex::Regex>> = std::sync::OnceLock::new();
+    RE.get_or_init(|| {
+        [
+            r"\bgh[pousr]_[A-Za-z0-9]{20,}",
+            r"\bgithub_pat_[A-Za-z0-9_]{20,}",
+            r"(?i)\bbearer\s+[A-Za-z0-9._~+/=-]{10,}",
+            r"(?i)\b(proxy-)?authorization\s*:\s*\S+",
+            r"(?i)\btoken\s+[A-Za-z0-9._~+/=-]{20,}",
+            r"(?i)\b[a-z][a-z0-9+.-]*://[^/\s:@]+:[^/\s@]+@",
+            r"(?i)x-access-token:[^@\s]+@",
+        ]
+        .iter()
+        .map(|p| regex::Regex::new(p).expect("credential pattern"))
+        .collect()
+    })
+}
+
+/// Whether `text` holds what looks like a credential: a GitHub token, a
+/// bearer or Authorization header, a password in a URL.
+pub fn has_credential(text: &str) -> bool {
+    credential_patterns().iter().any(|re| re.is_match(text))
+}
+
+/// `text` with what looks like a credential replaced by `***`.
+pub fn redact(text: &str) -> String {
+    let mut out = text.to_string();
+    for re in credential_patterns() {
+        out = re.replace_all(&out, "***").into_owned();
+    }
+    out
 }
 
 // ------------------------------------------------------- the agent's side
