@@ -686,6 +686,51 @@ pub fn changes_something(item: &Item) -> bool {
     }
 }
 
+/// A GitHub pull request's identity: `owner/repo` (lower case) and number,
+/// from a URL that is exactly `https://github.com/<owner>/<repo>/pull/<n>`
+/// (a trailing `/`, `#…` or `?…` allowed). Anything else is none.
+pub fn pr_identity(url: &str) -> Option<(String, u64)> {
+    let rest = url.trim().strip_prefix("https://github.com/")?;
+    let mut parts = rest.splitn(4, '/');
+    let (owner, repo, pull, tail) = (parts.next()?, parts.next()?, parts.next()?, parts.next()?);
+    let ok = |p: &str| {
+        !p.is_empty()
+            && p.chars()
+                .all(|c| c.is_ascii_alphanumeric() || "-_.".contains(c))
+    };
+    if !ok(owner) || !ok(repo) || pull != "pull" {
+        return None;
+    }
+    let digits: String = tail.chars().take_while(|c| c.is_ascii_digit()).collect();
+    let after = &tail[digits.len()..];
+    if digits.is_empty() || !(after.is_empty() || after.starts_with(['/', '#', '?'])) {
+        return None;
+    }
+    let number: u64 = digits.parse().ok().filter(|n| *n > 0)?;
+    Some((format!("{owner}/{repo}").to_ascii_lowercase(), number))
+}
+
+/// The pull requests a `gh pr create` printed: each output line that is
+/// only a PR URL.
+pub fn created_prs(output: &str) -> Vec<(String, u64)> {
+    output
+        .lines()
+        .filter_map(|l| pr_identity(l.trim()))
+        .collect()
+}
+
+/// A merge Aura verified as a session's own (see the manager's `owns_pr`):
+/// what cleaning up its worktree may rely on.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct VerifiedMerge {
+    pub repo: String,
+    pub number: u64,
+    /// The PR's head commit when it merged.
+    pub head_sha: Option<String>,
+    /// The branch it merged into.
+    pub base_ref: Option<String>,
+}
+
 /// The stop reasons with which an agent stopped without finishing.
 pub const STOPPED_REASONS: &[&str] = &["max_tokens", "refusal", "max_turn_requests"];
 
@@ -798,5 +843,29 @@ mod tests {
             serde_json::json!({"command": ["/bin/zsh", "-lc", "gh pr comment 7 --body 'ok'"]}),
         );
         assert!(is_outward_command(&command_of(&argv).unwrap()));
+    }
+
+    #[test]
+    fn pr_identities_are_exact() {
+        assert_eq!(
+            pr_identity("https://github.com/Acme/API/pull/7"),
+            Some(("acme/api".into(), 7))
+        );
+        assert_eq!(
+            pr_identity("https://github.com/acme/api/pull/7/files").map(|p| p.1),
+            Some(7)
+        );
+        for not in [
+            "https://github.com/acme/api/pull/77x",
+            "https://github.com/acme/api/issues/7",
+            "see https://github.com/acme/api/pull/7",
+            "https://github.com.evil/acme/api/pull/7",
+        ] {
+            assert_eq!(pr_identity(not), None, "{not}");
+        }
+        assert_eq!(
+            created_prs("Creating pull request\nhttps://github.com/acme/api/pull/77\n"),
+            vec![("acme/api".into(), 77)]
+        );
     }
 }

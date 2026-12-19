@@ -243,6 +243,9 @@ struct Inner {
     work: Mutex<()>,
     /// When the work log was last pruned.
     work_log_pruned: Mutex<Option<chrono::DateTime<chrono::Utc>>>,
+    /// Serialises changes to the evidence kept per session (branch tips,
+    /// PRs created, merges verified).
+    work_evidence: Mutex<()>,
 }
 
 #[derive(Clone)]
@@ -287,6 +290,7 @@ impl Manager {
             attachments_dir: Mutex::new(None),
             work: Mutex::new(()),
             work_log_pruned: Mutex::new(None),
+            work_evidence: Mutex::new(()),
         });
         let m = Self { inner };
         m.spawn_event_loop(sink_rx);

@@ -15,6 +15,17 @@ const KEEP_TURNS: usize = 50;
 const TURN_EVENTS: usize = 20_000;
 /// Events read looking for the `gh pr create` that opened a PR, at most.
 const SCAN_EVENTS: usize = 100_000;
+/// Feature-record namespace prefixes of evidence kept per session, key
+/// [`EVIDENCE`]: the commits its branch had as tip, the PRs its own `gh pr
+/// create` printed, and the merges verified as its own.
+const WORK_TIPS: &str = "work_tips";
+const WORK_CREATED: &str = "work_created";
+const WORK_MERGES: &str = "work_merges";
+const EVIDENCE: &str = "all";
+/// Tips, created PRs and verified merges kept per session, the latest.
+const KEEP_TIPS: usize = 500;
+const KEEP_CREATED: usize = 100;
+const KEEP_MERGES: usize = 50;
 /// Most files a turn's record keeps, by churn.
 const RECORD_FILES: usize = 200;
 /// How deep a session tree is followed.
@@ -403,6 +414,23 @@ impl Manager {
             | Event::UserInputRequested { .. }
             | Event::UserInputResolved { .. }
             | Event::ProcessExited { .. } => self.refresh_work(sid, Cause::Event),
+            // A PR the session's agent opened: evidence that it is its own.
+            Event::ItemCompleted { item, .. }
+                if item.kind == ItemKind::CommandExec
+                    && wk::exit_code_of(item) == Some(0)
+                    && wk::command_of(item)
+                        .is_some_and(|c| wk::runs_command(&c, "gh pr create")) =>
+            {
+                let prs = wk::created_prs(
+                    item.data
+                        .get("output")
+                        .and_then(|o| o.as_str())
+                        .unwrap_or(""),
+                );
+                if !prs.is_empty() {
+                    self.note_evidence(WORK_CREATED, sid, KEEP_CREATED, prs);
+                }
+            }
             _ => {}
         }
     }
@@ -423,6 +451,9 @@ impl Manager {
                 .await
                 .ok()
                 .flatten();
+            if let Some(h) = &head {
+                me.note_tip(&id, h);
+            }
             if let Some(rt) = me.inner.runtimes.lock().get_mut(&id) {
                 let current = rt.current_turn.as_ref().map(|t| t.id.as_str());
                 // Kept for the turn's end even when that came first.
@@ -782,6 +813,9 @@ impl Manager {
         let mut cut = false;
         if let Some(b) = &backend {
             record.head_after = b.head(&s.cwd);
+            if let Some(h) = &record.head_after {
+                self.note_tip(id, h);
+            }
             record.branch = b.branch(&s.cwd);
             if let Some(before) = &head_before {
                 if let Some((files, truncated)) = b.changes_since(&s.cwd, before) {
@@ -1295,6 +1329,19 @@ impl Manager {
                 .iter()
                 .any(|p| p.url.eq_ignore_ascii_case(&pr.url) && p.state == PrState::Merged);
         let owned = newly_merged && self.owns_pr(&s, &pr).await;
+        if owned {
+            self.note_evidence(
+                WORK_MERGES,
+                id,
+                KEEP_MERGES,
+                vec![wk::VerifiedMerge {
+                    repo: pr.repo.to_ascii_lowercase(),
+                    number: pr.number,
+                    head_sha: pr.head_sha.clone(),
+                    base_ref: pr.base_ref.clone(),
+                }],
+            );
+        }
         let merge_commit = pr.merge_commit.clone();
         self.change_session(id, false, |s| {
             if let Some(old) = s.prs.iter().find(|p| p.url == pr.url) {
@@ -1313,14 +1360,28 @@ impl Manager {
         self.get_session(id)
     }
 
-    /// Whether `pr` is the session's own: its repository and head branch are
-    /// the session's folder's, or the session's agent opened it (`gh pr
-    /// create` printed its URL). A URL an agent merely added is not.
+    /// Whether `pr` is the session's own, matched exactly by owner/repo and
+    /// number: its agent opened it (its `gh pr create` printed that very
+    /// URL), or it is from the session's repository and branch and its head
+    /// commit was a tip of the session's branch at some point (a branch
+    /// name reused for an old PR is not enough). A URL merely added is not.
     async fn owns_pr(&self, s: &Session, pr: &PrFact) -> bool {
+        let Some(identity) = wk::pr_identity(&pr.url) else {
+            return false;
+        };
+        if identity.0 != pr.repo.to_ascii_lowercase() || identity.1 != pr.number {
+            return false;
+        }
         let me = self.clone();
         let (s, pr) = (s.clone(), pr.clone());
         tokio::task::spawn_blocking(move || {
-            if let (Some(b), false) = (&me.inner.worktrees, s.folderless) {
+            let created: Vec<(String, u64)> = me.evidence(WORK_CREATED, &s.id);
+            if created.contains(&identity) {
+                return true;
+            }
+            if let (Some(b), false, Some(head)) =
+                (&me.inner.worktrees, s.folderless, pr.head_sha.as_deref())
+            {
                 let branch = s
                     .worktree
                     .as_ref()
@@ -1328,24 +1389,90 @@ impl Manager {
                     .or_else(|| b.branch(&s.cwd));
                 let same_repo = b
                     .github_repo(&s.cwd)
-                    .is_some_and(|r| r.eq_ignore_ascii_case(&pr.repo));
-                if same_repo && branch.is_some() && branch == pr.head_ref {
+                    .is_some_and(|r| r.to_ascii_lowercase() == identity.0);
+                if let Some(now) = b.head(&s.cwd) {
+                    me.note_tip(&s.id, &now);
+                }
+                let tips: Vec<String> = me.evidence(WORK_TIPS, &s.id);
+                if same_repo
+                    && branch.is_some()
+                    && branch == pr.head_ref
+                    && tips.iter().any(|t| t == head)
+                {
                     return true;
                 }
             }
-            let url = pr.url.to_ascii_lowercase();
+            // From before Aura kept what `gh pr create` printed.
             me.any_item(&s.id, |i| {
                 i.kind == ItemKind::CommandExec
                     && wk::exit_code_of(i) == Some(0)
                     && wk::command_of(i).is_some_and(|c| wk::runs_command(&c, "gh pr create"))
-                    && i.data
-                        .get("output")
-                        .and_then(|o| o.as_str())
-                        .is_some_and(|o| o.to_ascii_lowercase().contains(&url))
+                    && wk::created_prs(i.data.get("output").and_then(|o| o.as_str()).unwrap_or(""))
+                        .contains(&identity)
             })
         })
         .await
         .unwrap_or(false)
+    }
+
+    /// The commit `sha` is (or was) the tip of the session's branch.
+    fn note_tip(&self, id: &str, sha: &str) {
+        self.note_evidence(WORK_TIPS, id, KEEP_TIPS, vec![sha.to_string()]);
+    }
+
+    /// Add `new` to a session's evidence list `ns` (once each), keeping the latest `keep`.
+    fn note_evidence<T>(&self, ns: &str, id: &str, keep: usize, new: Vec<T>)
+    where
+        T: serde::Serialize + serde::de::DeserializeOwned + PartialEq,
+    {
+        let _guard = self.inner.work_evidence.lock();
+        let mut list: Vec<T> = self.evidence(ns, id);
+        let before = list.len();
+        for n in new {
+            if !list.contains(&n) {
+                list.push(n);
+            }
+        }
+        if list.len() == before {
+            return;
+        }
+        let drop = list.len().saturating_sub(keep);
+        list.drain(..drop);
+        let saved = serde_json::to_string(&list)
+            .map_err(anyhow::Error::from)
+            .and_then(|json| {
+                self.inner
+                    .store
+                    .save_feature_record(&format!("{ns}:{id}"), EVIDENCE, &json)
+            });
+        if let Err(e) = saved {
+            tracing::warn!("keep {ns} of {id}: {e:#}");
+        }
+    }
+
+    /// A session's evidence list `ns`.
+    fn evidence<T: serde::de::DeserializeOwned>(&self, ns: &str, id: &str) -> Vec<T> {
+        self.inner
+            .store
+            .feature_records(&format!("{ns}:{id}"))
+            .ok()
+            .and_then(|r| r.into_iter().find(|(k, _)| k == EVIDENCE))
+            .and_then(|(_, json)| serde_json::from_str(&json).ok())
+            .unwrap_or_default()
+    }
+
+    /// Merges verified as a session's own, for every session with a worktree:
+    /// what worktree cleanup may count as a squash merge.
+    pub fn verified_merges(&self) -> Vec<(WorktreeInfo, wk::VerifiedMerge)> {
+        self.list_sessions()
+            .into_iter()
+            .filter_map(|s| Some((s.worktree?, s.id)))
+            .flat_map(|(w, id)| {
+                self.evidence::<wk::VerifiedMerge>(WORK_MERGES, &id)
+                    .into_iter()
+                    .map(move |m| (w.clone(), m))
+            })
+            .collect()
     }
 
     /// A mod forgets a pull request of a session (Unlink).
